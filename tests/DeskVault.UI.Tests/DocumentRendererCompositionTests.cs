@@ -1,7 +1,7 @@
 using DeskVault.Application.Configurations;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Extraction;
 using DeskVault.Application.Documents.Parsing.Csv;
-using DeskVault.Application.Documents.Processing;
 using DeskVault.UI.Hosting;
 using DeskVault.UI.Rendering;
 using DeskVault.UI.Rendering.CsvDocumentRendering;

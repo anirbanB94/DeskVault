@@ -1,4 +1,5 @@
 using DeskVault.Application.Configurations;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Processing;
 using System.Security.Cryptography;
 using System.Text;
@@ -193,7 +194,7 @@ public sealed class YamlDocumentTextExtractor
 
             if (attemptedBytes > _maxDecryptedDocumentBytes)
             {
-                throw new ResourceLimitExceededException(
+                throw new DocumentResourceLimitExceededException(
                     _maxDecryptedDocumentBytes,
                     attemptedBytes);
             }

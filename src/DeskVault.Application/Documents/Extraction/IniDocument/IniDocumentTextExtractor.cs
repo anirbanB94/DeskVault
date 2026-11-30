@@ -1,4 +1,5 @@
 using DeskVault.Application.Configurations;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Processing;
 using IniParser.Model;
 using IniParser.Parser;
@@ -182,7 +183,7 @@ public sealed class IniDocumentTextExtractor
 
             if (attemptedBytes > _maxDecryptedDocumentBytes)
             {
-                throw new ResourceLimitExceededException(
+                throw new DocumentResourceLimitExceededException(
                     _maxDecryptedDocumentBytes,
                     attemptedBytes);
             }

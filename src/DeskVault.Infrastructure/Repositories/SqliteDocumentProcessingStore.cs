@@ -1,13 +1,14 @@
 using DeskVault.Application.Documents.Chunking;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Processing;
 using DeskVault.Application.Interfaces;
 using DeskVault.Domain.Documents;
 using DeskVault.Infrastructure.Persistence.Context;
 using DeskVault.Infrastructure.Persistence.Entities;
+using DeskVault.Shared.Extensions;
 using DeskVault.Shared.Resources;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
-using DeskVault.Shared.Extensions;
 using DiagnosticOperationCodes = DeskVault.Shared.Resources.DiagnosticOperationCodes;
 
 namespace DeskVault.Infrastructure.Repositories;
@@ -134,7 +135,7 @@ public sealed class SqliteDocumentProcessingStore
                 $"Document '{documentId}' was not found.");
         }
 
-        throw new StaleProcessingGenerationException(
+        throw new DocumentStaleProcessingGenerationException(
             documentId,
             processingGeneration,
             document.ProcessingGeneration);
@@ -180,7 +181,7 @@ public sealed class SqliteDocumentProcessingStore
             if (document.ProcessingGeneration !=
                 processingGeneration)
             {
-                throw new StaleProcessingGenerationException(
+                throw new DocumentStaleProcessingGenerationException(
                     documentId,
                     processingGeneration,
                     document.ProcessingGeneration);
@@ -236,7 +237,7 @@ public sealed class SqliteDocumentProcessingStore
                         $"Document '{documentId}' was not found.");
                 }
 
-                throw new StaleProcessingGenerationException(
+                throw new DocumentStaleProcessingGenerationException(
                     documentId,
                     processingGeneration,
                     currentDocument.ProcessingGeneration);
@@ -331,7 +332,7 @@ public sealed class SqliteDocumentProcessingStore
         if (document.ProcessingGeneration !=
             processingGeneration)
         {
-            throw new StaleProcessingGenerationException(
+            throw new DocumentStaleProcessingGenerationException(
                 documentId,
                 processingGeneration,
                 document.ProcessingGeneration);
@@ -380,7 +381,7 @@ public sealed class SqliteDocumentProcessingStore
                 $"Document '{documentId}' was not found.");
         }
 
-        throw new StaleProcessingGenerationException(
+        throw new DocumentStaleProcessingGenerationException(
             documentId,
             processingGeneration,
             currentDocument.ProcessingGeneration);
@@ -425,7 +426,7 @@ public sealed class SqliteDocumentProcessingStore
             if (document.ProcessingGeneration !=
                 processingGeneration)
             {
-                throw new StaleProcessingGenerationException(
+                throw new DocumentStaleProcessingGenerationException(
                     documentId,
                     processingGeneration,
                     document.ProcessingGeneration);

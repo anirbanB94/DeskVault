@@ -1,5 +1,5 @@
 using DeskVault.Application.Configurations;
-using DeskVault.Application.Documents.Processing;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Queries.ReconcileDocumentArtifacts;
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Tests.TestDoubles;
@@ -126,7 +126,7 @@ public sealed class ReconcileDocumentArtifactsHandlerTests
         var artifactEnumerator =
             new Mock<IDocumentArtifactEnumerator>();
 
-        ConfigureArtifactEnumeratorMock(artifactEnumerator, Array.Empty<string>());
+        ConfigureArtifactEnumeratorMock(artifactEnumerator, []);
 
         var reader =
             new Mock<IDocumentReader>();
@@ -398,7 +398,7 @@ public sealed class ReconcileDocumentArtifactsHandlerTests
                 maximumPlaintextBytes,
                 It.IsAny<CancellationToken>()))
             .ThrowsAsync(
-                new ResourceLimitExceededException(
+                new DocumentResourceLimitExceededException(
                     maximumPlaintextBytes,
                     maximumPlaintextBytes + 1));
 
@@ -775,7 +775,7 @@ public sealed class ReconcileDocumentArtifactsHandlerTests
         var artifactEnumerator =
             new Mock<IDocumentArtifactEnumerator>();
 
-        ConfigureArtifactEnumeratorMock(artifactEnumerator, Array.Empty<string>());
+        ConfigureArtifactEnumeratorMock(artifactEnumerator, []);
 
         var reader =
             new Mock<IDocumentReader>();
@@ -867,7 +867,7 @@ public sealed class ReconcileDocumentArtifactsHandlerTests
         var artifactEnumerator =
             new Mock<IDocumentArtifactEnumerator>();
 
-        ConfigureArtifactEnumeratorMock(artifactEnumerator, Array.Empty<string>());
+        ConfigureArtifactEnumeratorMock(artifactEnumerator, []);
 
         var reader =
             new Mock<IDocumentReader>();
@@ -1291,7 +1291,7 @@ public sealed class ReconcileDocumentArtifactsHandlerTests
         var artifactEnumerator =
             new Mock<IDocumentArtifactEnumerator>();
 
-        ConfigureArtifactEnumeratorMock(artifactEnumerator, Array.Empty<string>());
+        ConfigureArtifactEnumeratorMock(artifactEnumerator, []);
 
         var reader =
             new Mock<IDocumentReader>();
@@ -1494,7 +1494,7 @@ public sealed class ReconcileDocumentArtifactsHandlerTests
             new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
         Document[] documents =
-            Enumerable.Range(0, documentCount)
+            [.. Enumerable.Range(0, documentCount)
                 .Select(index =>
                 {
                     Guid documentId =
@@ -1515,8 +1515,7 @@ public sealed class ReconcileDocumentArtifactsHandlerTests
                         artifactPath,
                         importedAt.AddTicks(index),
                         DocumentStatus.Imported);
-                })
-                .ToArray();
+                })];
 
         var repository =
             new Mock<IDocumentRepository>();
@@ -1546,14 +1545,13 @@ public sealed class ReconcileDocumentArtifactsHandlerTests
                                  cursorDocumentId) > 0));
                     }
 
-                    IReadOnlyList<Document> page = query
+                    IReadOnlyList<Document> page = [.. query
                         .OrderByDescending(
                             document => document.ImportedAt)
                         .ThenBy(
                             document => document.Id.ToString(),
                             StringComparer.Ordinal)
-                        .Take(pageSize)
-                        .ToArray();
+                        .Take(pageSize)];
 
                     return Task.FromResult(page);
                 });
@@ -1573,9 +1571,7 @@ public sealed class ReconcileDocumentArtifactsHandlerTests
 
         ConfigureArtifactEnumeratorMock(
             artifactEnumerator,
-            documents
-                .Select(document => document.StoredFilePath)
-                .ToArray());
+            [.. documents.Select(document => document.StoredFilePath)]);
 
         var reader =
             new Mock<IDocumentReader>();

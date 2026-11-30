@@ -1,14 +1,14 @@
 using DeskVault.Application.Configurations;
 using DeskVault.Application.Documents.Chunking;
 using DeskVault.Application.Documents.Commands.ImportDocument;
-using DeskVault.Application.Documents.Processing;
+using DeskVault.Application.Documents.Exceptions;
+using DeskVault.Application.Documents.Extraction;
+using DeskVault.Application.Documents.Extraction.JsonDocument;
 using DeskVault.Application.Documents.Queries.SearchDocuments;
 using DeskVault.Domain.Documents;
 using DeskVault.Infrastructure.Persistence.Entities;
-using DeskVault.Application.Documents.Extraction;
 using System.Security.Cryptography;
 using System.Text;
-using DeskVault.Application.Documents.Extraction.JsonDocument;
 
 namespace DeskVault.Integration.Tests;
 

@@ -1,7 +1,7 @@
 using DeskVault.Application.Configurations;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Extraction;
 using DeskVault.Application.Documents.Extraction.MarkdownDocument;
-using DeskVault.Application.Documents.Processing;
 using DeskVault.Application.Documents.Provenance;
 using DeskVault.Application.Tests.TestInfrastructure;
 using System.Text;
@@ -163,7 +163,7 @@ public sealed class MarkdownDocumentTextExtractorTests
     }
 
     [Fact]
-    public async Task ExtractAsync_WhenProcessedTextExceedsLimit_ThrowsResourceLimitExceededException()
+    public async Task ExtractAsync_WhenProcessedTextExceedsLimit_ThrowsDocumentResourceLimitExceededException()
     {
         var extractor =
             new MarkdownDocumentTextExtractor(
@@ -176,8 +176,8 @@ public sealed class MarkdownDocumentTextExtractorTests
             new MemoryStream(
                 Encoding.UTF8.GetBytes("123456"));
 
-        ResourceLimitExceededException exception =
-            await Assert.ThrowsAsync<ResourceLimitExceededException>(
+        DocumentResourceLimitExceededException exception =
+            await Assert.ThrowsAsync<DocumentResourceLimitExceededException>(
                 () =>
                     extractor.ExtractAsync(stream, "document.md", TestContext.Current.CancellationToken));
 

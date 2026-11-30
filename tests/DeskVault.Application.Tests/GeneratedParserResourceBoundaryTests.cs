@@ -1,14 +1,14 @@
-using System.Text;
-using System.Text.Json;
-using System.Xml;
 using DeskVault.Application.Configurations;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Extraction;
 using DeskVault.Application.Documents.Extraction.CSVDocument;
 using DeskVault.Application.Documents.Extraction.IniDocument;
 using DeskVault.Application.Documents.Extraction.JsonDocument;
 using DeskVault.Application.Documents.Extraction.XmlDocument;
 using DeskVault.Application.Documents.Extraction.YamlDocument;
-using DeskVault.Application.Documents.Processing;
+using System.Text;
+using System.Text.Json;
+using System.Xml;
 using YamlDotNet.Core;
 
 namespace DeskVault.Application.Tests;
@@ -482,7 +482,7 @@ public sealed class GeneratedParserResourceBoundaryTests
     {
         // Arrange
         const int sourceLimitBytes = 64;
-        string payload = new string('x', 96);
+        string payload = new('x', 96);
 
         (ParserCase Parser, string Content)[] cases =
         [
@@ -618,8 +618,8 @@ public sealed class GeneratedParserResourceBoundaryTests
     private static async Task AssertSourceLimitExceededAsync(
         Task<DocumentTextExtractionResult> extractionTask)
     {
-        ResourceLimitExceededException exception =
-            await Assert.ThrowsAsync<ResourceLimitExceededException>(
+        DocumentResourceLimitExceededException exception =
+            await Assert.ThrowsAsync<DocumentResourceLimitExceededException>(
                 () => extractionTask);
 
         Assert.True(exception.AttemptedBytes > exception.LimitBytes);

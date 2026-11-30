@@ -1,8 +1,8 @@
-using System.Text;
 using DeskVault.Application.Configurations;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Extraction;
 using DeskVault.Application.Documents.Extraction.ConfigDocument;
-using DeskVault.Application.Documents.Processing;
+using System.Text;
 
 namespace DeskVault.Application.Tests;
 
@@ -244,7 +244,7 @@ public sealed class ConfigDocumentTextExtractorTests
     }
 
     [Fact]
-    public async Task ExtractAsync_WhenSeekableConfigExceedsDecryptedDocumentLimit_ThrowsResourceLimitExceededException()
+    public async Task ExtractAsync_WhenSeekableConfigExceedsDecryptedDocumentLimit_ThrowsDocumentResourceLimitExceededException()
     {
         var options =
             new DocumentProcessingOptions
@@ -261,8 +261,8 @@ public sealed class ConfigDocumentTextExtractorTests
                 "[appSettings]\nMode=Production",
                 TestContext.Current.CancellationToken);
 
-        ResourceLimitExceededException exception =
-            await Assert.ThrowsAsync<ResourceLimitExceededException>(
+        DocumentResourceLimitExceededException exception =
+            await Assert.ThrowsAsync<DocumentResourceLimitExceededException>(
                 () => extractionTask);
 
         Assert.Equal(
@@ -274,7 +274,7 @@ public sealed class ConfigDocumentTextExtractorTests
     }
 
     [Fact]
-    public async Task ExtractAsync_WhenNonSeekableConfigExceedsDecryptedDocumentLimit_ThrowsResourceLimitExceededException()
+    public async Task ExtractAsync_WhenNonSeekableConfigExceedsDecryptedDocumentLimit_ThrowsDocumentResourceLimitExceededException()
     {
         var options =
             new DocumentProcessingOptions
@@ -297,8 +297,8 @@ public sealed class ConfigDocumentTextExtractorTests
                 "document.config",
                 TestContext.Current.CancellationToken);
 
-        ResourceLimitExceededException exception =
-            await Assert.ThrowsAsync<ResourceLimitExceededException>(
+        DocumentResourceLimitExceededException exception =
+            await Assert.ThrowsAsync<DocumentResourceLimitExceededException>(
                 () => extractionTask);
 
         Assert.Equal(
@@ -310,7 +310,7 @@ public sealed class ConfigDocumentTextExtractorTests
     }
 
     [Fact]
-    public async Task ExtractAsync_WhenProcessedTextExceedsLimit_ThrowsResourceLimitExceededException()
+    public async Task ExtractAsync_WhenProcessedTextExceedsLimit_ThrowsDocumentResourceLimitExceededException()
     {
         var options =
             new DocumentProcessingOptions
@@ -330,7 +330,7 @@ public sealed class ConfigDocumentTextExtractorTests
                 """,
                 TestContext.Current.CancellationToken);
 
-        await Assert.ThrowsAsync<ResourceLimitExceededException>(
+        await Assert.ThrowsAsync<DocumentResourceLimitExceededException>(
             () => extractionTask);
     }
 

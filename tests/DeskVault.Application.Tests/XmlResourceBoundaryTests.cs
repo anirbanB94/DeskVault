@@ -1,7 +1,7 @@
 using DeskVault.Application.Configurations;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Extraction;
 using DeskVault.Application.Documents.Extraction.XmlDocument;
-using DeskVault.Application.Documents.Processing;
 using System.Text;
 using System.Xml;
 
@@ -44,8 +44,8 @@ public sealed class XmlResourceBoundaryTests
             ExtractAsync(xml, options);
 
         // Assert
-        ResourceLimitExceededException exception =
-            await Assert.ThrowsAsync<ResourceLimitExceededException>(
+        DocumentResourceLimitExceededException exception =
+            await Assert.ThrowsAsync<DocumentResourceLimitExceededException>(
                 () => extractionTask);
 
         Assert.Equal(7L, exception.LimitBytes);

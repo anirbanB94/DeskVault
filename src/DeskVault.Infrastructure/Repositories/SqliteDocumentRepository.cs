@@ -1,4 +1,4 @@
-using DeskVault.Application.Documents.Commands.ImportDocument;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Interfaces;
 using DeskVault.Domain.Documents;
 using DeskVault.Infrastructure.Persistence.Context;
