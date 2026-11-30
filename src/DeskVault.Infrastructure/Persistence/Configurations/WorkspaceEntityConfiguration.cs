@@ -4,9 +4,18 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace DeskVault.Infrastructure.Persistence.Configurations;
 
+/// <summary>
+/// Configures the database mapping for <see cref="WorkspaceEntity"/>.
+/// </summary>
 public sealed class WorkspaceEntityConfiguration
     : IEntityTypeConfiguration<WorkspaceEntity>
 {
+    /// <summary>
+    /// Configures the workspace table, keys, properties and database defaults.
+    /// </summary>
+    /// <param name="builder">
+    /// The entity type builder used to configure the workspace mapping.
+    /// </param>
     public void Configure(
         EntityTypeBuilder<WorkspaceEntity> builder)
     {
@@ -32,10 +41,15 @@ public sealed class WorkspaceEntityConfiguration
             .IsRequired();
 
         builder.Property(
-                workspace => workspace.LastActiveDocumentId);
+            workspace => workspace.LastActiveDocumentId);
 
         builder.Property(
                 workspace => workspace.LastUpdated)
+            .IsRequired();
+
+        builder.Property(
+                workspace => workspace.Revision)
+            .HasDefaultValue(0L)
             .IsRequired();
     }
 }

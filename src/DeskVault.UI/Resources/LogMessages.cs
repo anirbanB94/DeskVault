@@ -1,5 +1,8 @@
 namespace DeskVault.UI.Resources;
 
+/// <summary>
+/// Defines structured log messages used by the main application window and its presentations.
+/// </summary>
 public static class LogMessages
 {
     public const string ApplicationStarting =
@@ -346,6 +349,14 @@ public static class LogMessages
 
     public const string WorkspacePresentationActivateDocumentOperation =
         "activate document";
+
+    /// <summary>
+    /// Describes a workspace mutation rejected because its persisted revision
+    /// no longer matches the expected revision.
+    /// </summary>
+    public const string WorkspaceConcurrencyConflictDetected =
+        "Workspace mutation was rejected because its persisted revision changed. " +
+        "ExpectedRevision={ExpectedRevision}, CurrentRevision={CurrentRevision}.";
 
     public const string MainFormLoadStarted =
         "Main form load started.";

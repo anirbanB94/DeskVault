@@ -2,6 +2,9 @@ using DeskVault.Application.Documents;
 
 namespace DeskVault.UI.Resources;
 
+/// <summary>
+/// Defines user-facing text displayed by the main window, document presentations and workspace dialogs.
+/// </summary>
 public static class UiMessages
 {
     // Application
@@ -96,6 +99,10 @@ public static class UiMessages
     public const string SelectDocumentToImportTitle =
         "Select a document to import";
 
+    /// <summary>
+    /// Builds the file-picker filter from the extensions supported for document import.
+    /// </summary>
+    /// <value>A filter containing the supported document extensions.</value>
     public static string SupportedDocumentsFilter =>
         "Supported Documents|" +
         string.Join(
@@ -141,6 +148,11 @@ public static class UiMessages
     public const string CloseDocument =
         "Close Document";
 
+    /// <summary>
+    /// Creates the confirmation message for permanently removing an imported document.
+    /// </summary>
+    /// <param name="fileName">The name of the document to remove.</param>
+    /// <returns>The message displayed in the removal confirmation.</returns>
     public static string ConfirmRemoveDocument(
         string fileName)
     {
@@ -345,6 +357,32 @@ public static class UiMessages
     public const string DeleteWorkspace =
         "Delete Workspace";
 
+    /// <summary>
+    /// Provides the title displayed when a workspace revision conflict is reported.
+    /// </summary>
+    public const string WorkspaceChangedTitle =
+        "Workspace Changed";
+
+    /// <summary>
+    /// Creates the confirmation message for reloading a workspace after
+    /// a persisted revision conflict.
+    /// </summary>
+    /// <param name="workspaceName">The workspace being refreshed.</param>
+    /// <returns>A message explaining the conflict and refresh action.</returns>
+    public static string ConfirmRefreshWorkspace(
+        string workspaceName)
+    {
+        return
+            $"Workspace \"{workspaceName}\" has changed since it was opened.\n\n" +
+            "The attempted change was not saved. Reload the latest persisted " +
+            "version now? The failed operation will not be retried.";
+    }
+
+    /// <summary>
+    /// Creates the confirmation message for deleting a persistent workspace.
+    /// </summary>
+    /// <param name="workspaceName">The name of the workspace to delete.</param>
+    /// <returns>The message displayed in the deletion confirmation.</returns>
     public static string ConfirmDeleteWorkspace(
         string workspaceName)
     {

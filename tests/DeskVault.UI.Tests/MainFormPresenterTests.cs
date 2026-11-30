@@ -19,6 +19,7 @@ using DeskVault.Application.Workspaces.Commands.RenameWorkspace;
 using DeskVault.Application.Workspaces.Commands.SaveTemporaryWorkspace;
 using DeskVault.Application.Workspaces.Commands.UpdateWorkspaceDescription;
 using DeskVault.Application.Workspaces.Commands.UpdateWorkspaceLastActiveDocument;
+using DeskVault.Application.Workspaces.Exceptions;
 using DeskVault.Application.Workspaces.Queries.GetWorkspaces;
 using DeskVault.Domain.Documents;
 using DeskVault.Domain.Workspaces;
@@ -38,8 +39,14 @@ using DiagnosticOperationCodes = DeskVault.Shared.Resources.DiagnosticOperationC
 
 namespace DeskVault.UI.Tests;
 
+/// <summary>
+/// Covers main-form presenter behavior across security-session changes, initialization, search, document operations and workspace interactions.
+/// </summary>
 public sealed class MainFormPresenterTests
 {
+    /// <summary>
+    /// Verifies that locking the security session cancels an in-flight search and clears protected main-form content.
+    /// </summary>
     [Fact]
     public async Task SecuritySessionLocked_CancelsPendingSearchAndClearsMainPresentation()
     {
@@ -149,6 +156,9 @@ public sealed class MainFormPresenterTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies that a search completing after the session is locked cannot restore results while the lock notification is still queued for UI dispatch.
+    /// </summary>
     [Fact]
     public async Task SearchCompletion_BeforeQueuedLockNotificationIsApplied_DoesNotRestoreProtectedResults()
     {
@@ -272,6 +282,9 @@ public sealed class MainFormPresenterTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies that an outdated session notification is reconciled against the latest session snapshot before protected metadata is reloaded.
+    /// </summary>
     [Fact]
     public async Task StaleSessionNotification_AppliesLatestSnapshotAndReloadsFreshMetadata()
     {
@@ -415,6 +428,9 @@ public sealed class MainFormPresenterTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies that disposing the presenter detaches its security-session and view event handlers.
+    /// </summary>
     [Fact]
     public void Dispose_UnsubscribesFromSecuritySessionAndView()
     {
@@ -476,6 +492,9 @@ public sealed class MainFormPresenterTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies that disposal cancels a pending search but leaves its operation-owned cancellation source alive until the search completes.
+    /// </summary>
     [Fact]
     public async Task Dispose_WhenSearchIsPending_CancelsButDoesNotDisposeOperationOwnedTokenSourceUntilCompletion()
     {
@@ -586,6 +605,9 @@ public sealed class MainFormPresenterTests
         presenter.Dispose();
     }
 
+    /// <summary>
+    /// Verifies that a document-removal notification from an obsolete workspace revision does not trigger a document refresh.
+    /// </summary>
     [Fact]
     public async Task DocumentRemovedNotification_FromSupersededWorkspaceRevision_DoesNotStartDocumentRefresh()
     {
@@ -668,6 +690,9 @@ public sealed class MainFormPresenterTests
         stalePresentation.Dispose();
     }
 
+    /// <summary>
+    /// Verifies that workspace presentation events are detached before managed presentations are closed during disposal.
+    /// </summary>
     [Fact]
     public void Dispose_UnsubscribesFromWorkspacePresentationEventsBeforeClosingManagedPresentations()
     {
@@ -728,6 +753,9 @@ public sealed class MainFormPresenterTests
         presentation.Dispose();
     }
 
+    /// <summary>
+    /// Verifies that protected-presentation cleanup removes workspace event subscriptions before closing presentations.
+    /// </summary>
     [Fact]
     public void ClearProtectedPresentation_UnsubscribesWorkspaceEventsBeforeClosingManagedPresentations()
     {
@@ -794,6 +822,9 @@ public sealed class MainFormPresenterTests
         presentation.Dispose();
     }
 
+    /// <summary>
+    /// Verifies that a superseded workspace session is detached before its presentation is replaced in the manager.
+    /// </summary>
     [Fact]
     public void GetOrCreateWorkspacePresentation_DetachesSupersededSessionBeforeManagerReplacement()
     {
@@ -898,6 +929,9 @@ public sealed class MainFormPresenterTests
         replacement.Dispose();
     }
 
+    /// <summary>
+    /// Verifies that workspace event handlers are detached before the presentation manager processes a close request.
+    /// </summary>
     [Fact]
     public async Task WorkspaceCloseRequested_UnsubscribesWorkspaceEventsBeforeManagerClose()
     {
@@ -986,6 +1020,9 @@ public sealed class MainFormPresenterTests
         presentation.Dispose();
     }
 
+    /// <summary>
+    /// Verifies that workspace event handlers are detached before the presentation manager closes a deleted workspace.
+    /// </summary>
     [Fact]
     public async Task WorkspaceDeleteRequested_UnsubscribesWorkspaceEventsBeforeManagerClose()
     {
@@ -1013,6 +1050,7 @@ public sealed class MainFormPresenterTests
         workspaceRepository
             .Setup(x => x.DeleteAsync(
                 workspaceId,
+                workspace.Revision,
                 It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
 
@@ -1085,6 +1123,7 @@ public sealed class MainFormPresenterTests
         workspaceRepository.Verify(
             x => x.DeleteAsync(
                 workspaceId,
+                workspace.Revision,
                 It.IsAny<CancellationToken>()),
             Times.Once);
 
@@ -1100,6 +1139,9 @@ public sealed class MainFormPresenterTests
         presentation.Dispose();
     }
 
+    /// <summary>
+    /// Verifies that a lock followed by reauthentication before UI dispatch clears the old presentation and loads metadata for the new session.
+    /// </summary>
     [Fact]
     public async Task LockAndReauthenticationBeforeUiDispatch_ClearsOldPresentationAndReloadsFreshMetadata()
     {
@@ -1240,6 +1282,9 @@ public sealed class MainFormPresenterTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies that document results obtained during a lock transition are not published to the main form.
+    /// </summary>
     [Fact]
     public async Task InitializeAsync_WhenSessionLocksDuringDocumentRefresh_DoesNotShowStaleDocuments()
     {
@@ -1332,6 +1377,9 @@ public sealed class MainFormPresenterTests
             Times.AtLeastOnce);
     }
 
+    /// <summary>
+    /// Verifies that workspace lookup results are discarded when the security session locks before initialization can publish them.
+    /// </summary>
     [Fact]
     public async Task InitializeAsync_WhenSessionLocksDuringWorkspaceLookup_DoesNotShowStaleWorkspaces()
     {
@@ -1435,6 +1483,9 @@ public sealed class MainFormPresenterTests
             Times.AtLeastOnce);
     }
 
+    /// <summary>
+    /// Verifies that initialization does not publish workspace data when the session locks while workspace documents are being resolved.
+    /// </summary>
     [Fact]
     public async Task InitializeAsync_WhenSessionLocksDuringWorkspaceDocumentLookup_DoesNotShowStaleWorkspaces()
     {
@@ -1568,6 +1619,9 @@ public sealed class MainFormPresenterTests
             Times.Exactly(2));
     }
 
+    /// <summary>
+    /// Verifies that matching search chunks are presented as results in the main form.
+    /// </summary>
     [Fact]
     public async Task SearchRequested_MatchingChunks_DisplaysSearchResults()
     {
@@ -1648,6 +1702,9 @@ public sealed class MainFormPresenterTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies that an unrestricted search passes a null file-type filter to the search store.
+    /// </summary>
     [Fact]
     public async Task SearchRequested_WithoutFileTypeFilter_PassesNullFileTypes()
     {
@@ -1704,6 +1761,9 @@ public sealed class MainFormPresenterTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies that the selected file type is forwarded to the search store as the active filter.
+    /// </summary>
     [Fact]
     public async Task SearchRequested_WithFileTypeFilter_PassesSelectedFileType()
     {
@@ -1767,6 +1827,9 @@ public sealed class MainFormPresenterTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies that an empty search result set displays the empty state and disables actions that require a selected document.
+    /// </summary>
     [Fact]
     public async Task SearchRequested_NoMatches_ShowsEmptyStateAndDisablesDocumentActions()
     {
@@ -1835,6 +1898,9 @@ public sealed class MainFormPresenterTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies that a search-store failure is surfaced through the main-form error and failure-status presentation.
+    /// </summary>
     [Fact]
     public async Task SearchRequested_SearchStoreFails_ShowsErrorAndFailureStatus()
     {
@@ -1935,6 +2001,9 @@ public sealed class MainFormPresenterTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies that completion of an earlier search cannot overwrite results from a newer search request.
+    /// </summary>
     [Fact]
     public async Task SearchRequested_WhenOlderSearchCompletesAfterNewerSearch_DoesNotReplaceNewerResults()
     {
@@ -2086,6 +2155,9 @@ public sealed class MainFormPresenterTests
         _ = secondDocumentId;
     }
 
+    /// <summary>
+    /// Verifies that a load-more operation superseded by a new search cannot append results from the previous query.
+    /// </summary>
     [Fact]
     public async Task LoadMoreRequested_WhenSupersededByNewSearch_DoesNotAppendStaleResults()
     {
@@ -2230,6 +2302,9 @@ public sealed class MainFormPresenterTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies that a failed continuation request records a safe diagnostic and leaves pagination available for retry.
+    /// </summary>
     [Fact]
     public async Task LoadMoreRequested_WhenSearchStoreFails_LogsSafeDiagnosticAndKeepsRetryEnabled()
     {
@@ -2339,6 +2414,9 @@ public sealed class MainFormPresenterTests
             sensitiveMarkers);
     }
 
+    /// <summary>
+    /// Verifies that pagination uses the continuation returned by the preceding search and appends the next result batch.
+    /// </summary>
     [Fact]
     public async Task LoadMoreRequested_UsesReturnedContinuationAndAppendsResults()
     {
@@ -2447,6 +2525,9 @@ public sealed class MainFormPresenterTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies that subsequent result batches retain the file-type filter selected for the original search.
+    /// </summary>
     [Fact]
     public async Task LoadMoreRequested_WithFileTypeFilter_PreservesSelectedFileType()
     {
@@ -2531,6 +2612,9 @@ public sealed class MainFormPresenterTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies that pagination is disabled when the search store returns the final result batch.
+    /// </summary>
     [Fact]
     public async Task LoadMoreRequested_WhenFinalBatchIsReturned_DisablesLoadMore()
     {
@@ -2612,6 +2696,9 @@ public sealed class MainFormPresenterTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies that pagination is disabled and no additional search is issued when no continuation is available.
+    /// </summary>
     [Fact]
     public async Task LoadMoreRequested_WithoutContinuation_DisablesLoadMoreAndDoesNotSearch()
     {
@@ -2652,6 +2739,9 @@ public sealed class MainFormPresenterTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies that opening the selected document creates or activates its workspace presentation.
+    /// </summary>
     [Fact]
     public async Task OpenRequested_SelectedDocument_OpensDocumentInWorkspace()
     {
@@ -2897,6 +2987,9 @@ public sealed class MainFormPresenterTests
     }
 
 
+    /// <summary>
+    /// Verifies that a workspace presentation is not created when the security session locks during workspace creation.
+    /// </summary>
     [Fact]
     public async Task OpenRequested_WhenSessionLocksDuringWorkspaceCreation_DoesNotCreatePresentation()
     {
@@ -3027,6 +3120,9 @@ public sealed class MainFormPresenterTests
     }
 
 
+    /// <summary>
+    /// Verifies that an existing temporary workspace presentation is activated instead of creating a duplicate.
+    /// </summary>
     [Fact]
     public async Task OpenRequested_WhenTemporaryPresentationAlreadyExists_ActivatesExistingPresentationWithoutCreatingAnother()
     {
@@ -3189,6 +3285,9 @@ public sealed class MainFormPresenterTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies that an open request without a selected document does not start an open operation.
+    /// </summary>
     [Fact]
     public async Task OpenRequested_WithoutSelection_DoesNothing()
     {
@@ -3236,6 +3335,9 @@ public sealed class MainFormPresenterTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies that a document-opening failure is reported through the main-form error and status presentation.
+    /// </summary>
     [Fact]
     public async Task OpenRequested_WhenOpeningFails_ShowsErrorAndFailureStatus()
     {
@@ -3384,6 +3486,9 @@ public sealed class MainFormPresenterTests
         }
     }
 
+    /// <summary>
+    /// Verifies that importing a document with an existing content hash shows a duplicate warning without refreshing the document list.
+    /// </summary>
     [Fact]
     public async Task ImportRequested_WhenDocumentIsDuplicate_ShowsWarningAndDoesNotRefreshDocuments()
     {
@@ -3480,6 +3585,9 @@ public sealed class MainFormPresenterTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies that a successful import is processed and the refreshed document list is displayed.
+    /// </summary>
     [Fact]
     public async Task ImportRequested_WhenImportSucceeds_ProcessesDocumentAndRefreshesDocuments()
     {
@@ -3662,6 +3770,9 @@ public sealed class MainFormPresenterTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies that locking the security session during import prevents subsequent protected processing and presentation updates.
+    /// </summary>
     [Fact]
     public async Task ImportRequested_WhenSessionLocksDuringImport_DoesNotContinueProtectedWork()
     {
@@ -3829,6 +3940,9 @@ public sealed class MainFormPresenterTests
             Times.AtLeastOnce);
     }
 
+    /// <summary>
+    /// Verifies that an import without a registered text extractor skips processing but still refreshes the imported document list.
+    /// </summary>
     [Theory]
     [MemberData(nameof(ImportableFormatsWithoutExtractors))]
     public async Task ImportRequested_WhenNoExtractorIsAvailable_SkipsProcessingAndRefreshesDocuments(
@@ -4015,6 +4129,9 @@ public sealed class MainFormPresenterTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies that an imported document whose processing fails produces the generic unexpected-import error.
+    /// </summary>
     [Fact]
     public async Task ImportRequested_WhenProcessingFails_ShowsUnexpectedImportError()
     {
@@ -4209,6 +4326,9 @@ public sealed class MainFormPresenterTests
         }
     }
 
+    /// <summary>
+    /// Verifies that reprocessing failures produce a safe diagnostic and a generic user-facing error without exposing sensitive details.
+    /// </summary>
     [Fact]
     public async Task ReprocessRequested_WhenProcessingFails_LogsSafeDiagnosticAndShowsGenericError()
     {
@@ -4349,6 +4469,9 @@ public sealed class MainFormPresenterTests
                 value?.ToString() ?? string.Empty);
         }
     }
+    /// <summary>
+    /// Verifies that successful reprocessing refreshes the document list and presents a success notification.
+    /// </summary>
     [Fact]
     public async Task ReprocessRequested_WhenProcessingSucceeds_RefreshesDocumentsAndShowsSuccess()
     {
@@ -4457,6 +4580,9 @@ public sealed class MainFormPresenterTests
             Times.AtLeastOnce);
     }
 
+    /// <summary>
+    /// Verifies that processing completion after a session lock cannot publish success or re-enable protected document actions.
+    /// </summary>
     [Fact]
     public async Task ReprocessRequested_WhenSessionLocksDuringProcessing_DoesNotPublishStaleSuccessOrReenableControls()
     {
@@ -4586,6 +4712,9 @@ public sealed class MainFormPresenterTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies that a document without a supported text extractor cannot be reprocessed and has reprocessing disabled.
+    /// </summary>
     [Fact]
     public async Task ReprocessRequested_UnsupportedDocument_DisablesReprocessAndDoesNotProcess()
     {
@@ -4661,6 +4790,9 @@ public sealed class MainFormPresenterTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies that workspace-creation failures are logged safely and reported through a generic error.
+    /// </summary>
     [Fact]
     public async Task WorkspaceCreateRequested_WhenCreationThrows_LogsSafeDiagnosticAndShowsGenericError()
     {
@@ -4769,6 +4901,9 @@ public sealed class MainFormPresenterTests
         }
     }
 
+    /// <summary>
+    /// Verifies that workspace-close failures produce a safe diagnostic and a generic user-facing error.
+    /// </summary>
     [Fact]
     public async Task WorkspaceCloseRequested_WhenCloseThrows_LogsSafeDiagnosticAndShowsGenericError()
     {
@@ -4937,15 +5072,522 @@ public sealed class MainFormPresenterTests
         presentation.Dispose();
     }
 
+    /// <summary>
+    /// Verifies that a workspace revision conflict can trigger an explicit
+    /// refresh that reloads persisted state without retrying the failed mutation.
+    /// </summary>
+    [Fact]
+    public async Task WorkspaceConcurrencyConflict_WhenRefreshConfirmed_ReloadsPersistedWorkspaceWithoutRetryingMutation()
+    {
+        // Arrange
+        Guid workspaceId = Guid.NewGuid();
+
+        Workspace staleWorkspace =
+            Workspace.CreatePersistent(
+                workspaceId,
+                "Workspace",
+                "Original description")
+            .WithPersistedRevision(4L);
+
+        Workspace persistedWorkspace =
+            Workspace.CreatePersistent(
+                workspaceId,
+                "Workspace",
+                "Latest persisted description")
+            .WithPersistedRevision(5L);
+
+        Workspace? activeWorkspace =
+            staleWorkspace;
+
+        var activeWorkspaceRegistry =
+            new Mock<IActiveWorkspaceRegistry>();
+
+        activeWorkspaceRegistry
+            .Setup(registry => registry.Get(workspaceId))
+            .Returns(() => activeWorkspace);
+
+        activeWorkspaceRegistry
+            .Setup(registry => registry.Remove(workspaceId))
+            .Callback(() => activeWorkspace = null)
+            .Returns(true);
+
+        activeWorkspaceRegistry
+            .Setup(registry => registry.Add(It.IsAny<Workspace>()))
+            .Callback<Workspace>(workspace => activeWorkspace = workspace);
+
+        var workspaceRepository =
+            new Mock<IWorkspaceRepository>();
+
+        workspaceRepository
+            .Setup(repository => repository.UpdateWithRevisionAsync(
+                It.Is<Workspace>(candidate =>
+                    candidate.Revision == 4L &&
+                    candidate.Description == "Attempted description"),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(
+                new WorkspaceConcurrencyConflictException(
+                    workspaceId,
+                    4L,
+                    5L));
+
+        workspaceRepository
+            .Setup(repository => repository.GetByIdAsync(
+                workspaceId,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(persistedWorkspace);
+
+        var securitySession =
+            new Mock<IApplicationSecuritySession>();
+
+        securitySession
+            .SetupGet(session => session.CurrentSnapshot)
+            .Returns(
+                new ApplicationSecuritySessionSnapshot(
+                    ApplicationSecuritySessionState.Authenticated,
+                    0));
+
+        var dialogService =
+            new Mock<IWorkspaceDialogService>();
+
+        dialogService
+            .Setup(dialog => dialog.ShowWorkspaceDetails(
+                "Workspace",
+                "Original description",
+                UiMessages.UpdateWorkspaceDetailsTitle,
+                0))
+            .Returns(
+                new WorkspaceDetailsDialogResult(
+                    "Workspace",
+                    "Attempted description"));
+
+        var staleWorkspaceView =
+            new Mock<IWorkspacePresentationView>();
+
+        using WorkspacePresentation stalePresentation =
+            CreateWorkspacePresentationForCloseTesting(
+                workspaceId,
+                staleWorkspace.Name,
+                staleWorkspace.Description,
+                staleWorkspaceView,
+                workspaceRepository,
+                activeWorkspaceRegistry,
+                securitySession,
+                dialogService);
+
+        var refreshedWorkspaceView =
+            new Mock<IWorkspacePresentationView>();
+
+        using WorkspacePresentation refreshedPresentation =
+            CreateWorkspacePresentationForCloseTesting(
+                workspaceId,
+                persistedWorkspace.Name,
+                persistedWorkspace.Description,
+                refreshedWorkspaceView,
+                workspaceRepository,
+                activeWorkspaceRegistry,
+                securitySession);
+
+        var refreshedPresentationCreated =
+            new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var workspacePresentationManager =
+            new Mock<IWorkspacePresentationManager>();
+
+        MainFormPresenter? presenter = null;
+
+        workspacePresentationManager
+            .Setup(manager => manager.Close(workspaceId))
+            .Callback(() =>
+            {
+                // The presenter must detach all callbacks before disposing
+                // the stale presentation.
+                AssertWorkspacePresentationUnsubscribed(
+                    stalePresentation,
+                    presenter!);
+
+                stalePresentation.Dispose();
+            })
+            .Returns(true);
+
+        workspacePresentationManager
+            .Setup(manager => manager.GetOrCreate(
+                workspaceId,
+                WorkspaceType.Persistent,
+                "Workspace",
+                "Latest persisted description",
+                0))
+            .Returns(() =>
+            {
+                refreshedPresentationCreated.TrySetResult(true);
+
+                return refreshedPresentation;
+            });
+
+        var mainView =
+            new Mock<IMainFormView>();
+
+        mainView
+            .Setup(view => view.ConfirmWorkspaceRefresh(
+                "Workspace",
+                0))
+            .Returns(true);
+
+        using (presenter = CreatePresenter(
+            mainView,
+            new Mock<IDocumentSearchStore>(),
+            workspacePresentationManager: workspacePresentationManager,
+            workspaceRepository: workspaceRepository,
+            activeWorkspaceRegistry: activeWorkspaceRegistry,
+            applicationSecuritySession: securitySession))
+        {
+            SubscribeWorkspacePresentationForTest(
+                presenter,
+                stalePresentation);
+
+            // Act: update the stale workspace description.
+            // Persistence rejects the mutation and raises the conflict event.
+            staleWorkspaceView.Raise(
+                view => view.UpdateWorkspaceDetailsRequested += null,
+                EventArgs.Empty);
+
+            await refreshedPresentationCreated.Task.WaitAsync(
+                TimeSpan.FromSeconds(5),
+                TestContext.Current.CancellationToken);
+
+            await WaitForBackgroundOperationAsync();
+
+            // Assert: the failed mutation was attempted exactly once.
+            workspaceRepository.Verify(
+                repository => repository.UpdateWithRevisionAsync(
+                    It.Is<Workspace>(candidate =>
+                        candidate.Revision == 4L &&
+                        candidate.Description == "Attempted description"),
+                    It.IsAny<CancellationToken>()),
+                Times.Once);
+
+            // The latest persisted aggregate was loaded after closing the stale one.
+            workspaceRepository.Verify(
+                repository => repository.GetByIdAsync(
+                    workspaceId,
+                    It.IsAny<CancellationToken>()),
+                Times.Once);
+
+            Assert.NotNull(activeWorkspace);
+
+            Assert.Equal(
+                5L,
+                activeWorkspace.Revision);
+
+            Assert.Equal(
+                "Latest persisted description",
+                activeWorkspace.Description);
+
+            mainView.Verify(
+                view => view.ConfirmWorkspaceRefresh(
+                    "Workspace",
+                    0),
+                Times.Once);
+
+            workspacePresentationManager.Verify(
+                manager => manager.Close(workspaceId),
+                Times.Once);
+
+            workspacePresentationManager.Verify(
+                manager => manager.GetOrCreate(
+                    workspaceId,
+                    WorkspaceType.Persistent,
+                    "Workspace",
+                    "Latest persisted description",
+                    0),
+                Times.Once);
+
+            Assert.True(stalePresentation.IsDisposed);
+
+            AssertWorkspacePresentationUnsubscribed(
+                stalePresentation,
+                presenter);
+
+            AssertWorkspacePresentationSubscribed(
+                refreshedPresentation,
+                presenter);
+        }
+    }
+
+    /// <summary>
+    /// Verifies that a stale workspace deletion can be explicitly refreshed
+    /// without retrying the rejected deletion.
+    /// </summary>
+    [Fact]
+    public async Task WorkspaceDeleteConcurrencyConflict_WhenRefreshConfirmed_ReloadsPersistedWorkspaceWithoutRetryingDelete()
+    {
+        // Arrange
+        Guid workspaceId = Guid.NewGuid();
+
+        Workspace staleWorkspace =
+            Workspace.CreatePersistent(
+                workspaceId,
+                "Workspace",
+                "Original description")
+            .WithPersistedRevision(4L);
+
+        Workspace persistedWorkspace =
+            Workspace.CreatePersistent(
+                workspaceId,
+                "Workspace",
+                "Latest persisted description")
+            .WithPersistedRevision(5L);
+
+        Workspace? activeWorkspace =
+            staleWorkspace;
+
+        var activeWorkspaceRegistry =
+            new Mock<IActiveWorkspaceRegistry>();
+
+        activeWorkspaceRegistry
+            .Setup(registry => registry.Get(workspaceId))
+            .Returns(() => activeWorkspace);
+
+        activeWorkspaceRegistry
+            .Setup(registry => registry.Remove(workspaceId))
+            .Callback(() => activeWorkspace = null)
+            .Returns(true);
+
+        activeWorkspaceRegistry
+            .Setup(registry => registry.Add(It.IsAny<Workspace>()))
+            .Callback<Workspace>(workspace => activeWorkspace = workspace);
+
+        var workspaceRepository =
+            new Mock<IWorkspaceRepository>();
+
+        workspaceRepository
+            .Setup(repository => repository.DeleteAsync(
+                workspaceId,
+                4L,
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(
+                new WorkspaceConcurrencyConflictException(
+                    workspaceId,
+                    4L,
+                    5L));
+
+        workspaceRepository
+            .Setup(repository => repository.GetByIdAsync(
+                workspaceId,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(persistedWorkspace);
+
+        workspaceRepository
+            .Setup(repository => repository.GetAllAsync(
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync([persistedWorkspace]);
+
+        var securitySession =
+            new Mock<IApplicationSecuritySession>();
+
+        securitySession
+            .SetupGet(session => session.CurrentSnapshot)
+            .Returns(
+                new ApplicationSecuritySessionSnapshot(
+                    ApplicationSecuritySessionState.Authenticated,
+                    0));
+
+        var staleWorkspaceView =
+            new Mock<IWorkspacePresentationView>();
+
+        using WorkspacePresentation stalePresentation =
+            CreateWorkspacePresentationForCloseTesting(
+                workspaceId,
+                staleWorkspace.Name,
+                staleWorkspace.Description,
+                staleWorkspaceView,
+                workspaceRepository,
+                activeWorkspaceRegistry,
+                securitySession);
+
+        var refreshedWorkspaceView =
+            new Mock<IWorkspacePresentationView>();
+
+        using WorkspacePresentation refreshedPresentation =
+            CreateWorkspacePresentationForCloseTesting(
+                workspaceId,
+                persistedWorkspace.Name,
+                persistedWorkspace.Description,
+                refreshedWorkspaceView,
+                workspaceRepository,
+                activeWorkspaceRegistry,
+                securitySession);
+
+        var refreshedPresentationCreated =
+            new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var workspacePresentationManager =
+            new Mock<IWorkspacePresentationManager>();
+
+        MainFormPresenter? presenterForCloseAssertion = null;
+
+        workspacePresentationManager
+            .Setup(manager => manager.Close(workspaceId))
+            .Callback(() =>
+            {
+                // Detach presenter callbacks before disposing the stale presentation.
+                AssertWorkspacePresentationUnsubscribed(
+                    stalePresentation,
+                    presenterForCloseAssertion!);
+
+                stalePresentation.Dispose();
+            })
+            .Returns(true);
+
+        workspacePresentationManager
+            .Setup(manager => manager.GetOrCreate(
+                workspaceId,
+                WorkspaceType.Persistent,
+                "Workspace",
+                "Latest persisted description",
+                0))
+            .Returns(() =>
+            {
+                refreshedPresentationCreated.TrySetResult(true);
+
+                return refreshedPresentation;
+            });
+
+        var mainView =
+            new Mock<IMainFormView>();
+
+        mainView
+            .Setup(view => view.ConfirmWorkspaceRemoval(
+                "Workspace",
+                0))
+            .Returns(true);
+
+        mainView
+            .Setup(view => view.ConfirmWorkspaceRefresh(
+                "Workspace",
+                0))
+            .Returns(true);
+
+        MainFormPresenter presenter =
+            CreatePresenter(
+                mainView,
+                new Mock<IDocumentSearchStore>(),
+                workspacePresentationManager: workspacePresentationManager,
+                workspaceRepository: workspaceRepository,
+                activeWorkspaceRegistry: activeWorkspaceRegistry,
+                applicationSecuritySession: securitySession);
+
+        presenterForCloseAssertion = presenter;
+
+        using (presenter)
+        {
+            SubscribeWorkspacePresentationForTest(
+                presenter,
+                stalePresentation);
+
+            // Act: request deletion through the real workspace presentation event.
+            // The repository rejects the stale revision; the user confirms refresh.
+            staleWorkspaceView.Raise(
+                view => view.DeleteWorkspaceRequested += null,
+                EventArgs.Empty);
+
+            await refreshedPresentationCreated.Task.WaitAsync(
+                TimeSpan.FromSeconds(5),
+                TestContext.Current.CancellationToken);
+
+            await WaitForBackgroundOperationAsync();
+
+            // Assert: deletion was attempted once using the stale expected revision.
+            workspaceRepository.Verify(
+                repository => repository.DeleteAsync(
+                    workspaceId,
+                    4L,
+                    It.IsAny<CancellationToken>()),
+                Times.Once);
+
+            // The authoritative aggregate was fetched after removing the stale
+            // process-local active workspace.
+            workspaceRepository.Verify(
+                repository => repository.GetByIdAsync(
+                    workspaceId,
+                    It.IsAny<CancellationToken>()),
+                Times.Once);
+
+            activeWorkspaceRegistry.Verify(
+                registry => registry.Remove(workspaceId),
+                Times.Once);
+
+            activeWorkspaceRegistry.Verify(
+                registry => registry.Add(It.Is<Workspace>(
+                    workspace =>
+                        workspace.Id == workspaceId &&
+                        workspace.Revision == 5L &&
+                        workspace.Description ==
+                            "Latest persisted description")),
+                Times.Once);
+
+            Workspace restoredWorkspace =
+                Assert.IsType<Workspace>(activeWorkspace);
+
+            Assert.Equal(5L, restoredWorkspace.Revision);
+            Assert.Equal(
+                "Latest persisted description",
+                restoredWorkspace.Description);
+
+            // The user confirmed both the original deletion and the separate refresh.
+            mainView.Verify(
+                view => view.ConfirmWorkspaceRemoval("Workspace", 0),
+                Times.Once);
+
+            mainView.Verify(
+                view => view.ConfirmWorkspaceRefresh("Workspace", 0),
+                Times.Once);
+
+            // The stale presentation was detached before close and replaced.
+            workspacePresentationManager.Verify(
+                manager => manager.Close(workspaceId),
+                Times.Once);
+
+            workspacePresentationManager.Verify(
+                manager => manager.GetOrCreate(
+                    workspaceId,
+                    WorkspaceType.Persistent,
+                    "Workspace",
+                    "Latest persisted description",
+                    0),
+                Times.Once);
+
+            Assert.True(stalePresentation.IsDisposed);
+
+            AssertWorkspacePresentationUnsubscribed(
+                stalePresentation,
+                presenter);
+
+            AssertWorkspacePresentationSubscribed(
+                refreshedPresentation,
+                presenter);
+        }
+    }
+
+    /// <summary>
+    /// Lists the workspace presentation events whose presenter subscriptions are checked by lifecycle tests.
+    /// </summary>
     private static readonly string[] WorkspacePresentationEventNames =
     [
         "DocumentRemoved",
         "WorkspaceDetailsUpdated",
+        "WorkspaceConcurrencyConflict",
         "WorkspaceDeleteRequested",
         "WorkspaceDocumentsUpdated",
         "WorkspaceCloseRequested"
     ];
 
+    /// <summary>
+    /// Invokes the presenter's non-public workspace subscription routine for a test presentation.
+    /// </summary>
+    /// <param name="presenter">The presenter whose event handlers are subscribed.</param>
+    /// <param name="presentation">The workspace presentation supplied to the subscription routine.</param>
     private static void SubscribeWorkspacePresentationForTest(
         MainFormPresenter presenter,
         WorkspacePresentation presentation)
@@ -4962,6 +5604,13 @@ public sealed class MainFormPresenterTests
             [presentation]);
     }
 
+    /// <summary>
+    /// Determines whether the presenter is registered in the specified workspace event's invocation list.
+    /// </summary>
+    /// <param name="presentation">The presentation whose event backing field is inspected.</param>
+    /// <param name="presenter">The presenter instance being searched for among the event handlers.</param>
+    /// <param name="eventName">The name of the non-public event backing field to inspect.</param>
+    /// <returns><see langword="true"/> when the presenter owns a handler for the event; otherwise, <see langword="false"/>.</returns>
     private static bool HasWorkspacePresentationSubscription(
         WorkspacePresentation presentation,
         MainFormPresenter presenter,
@@ -4985,6 +5634,11 @@ public sealed class MainFormPresenterTests
                     presenter)) == true;
     }
 
+    /// <summary>
+    /// Asserts that the presenter is subscribed to every workspace event listed for lifecycle verification.
+    /// </summary>
+    /// <param name="presentation">The workspace presentation whose event subscriptions are checked.</param>
+    /// <param name="presenter">The presenter expected to own each event handler.</param>
     private static void AssertWorkspacePresentationSubscribed(
         WorkspacePresentation presentation,
         MainFormPresenter presenter)
@@ -5000,6 +5654,11 @@ public sealed class MainFormPresenterTests
         }
     }
 
+    /// <summary>
+    /// Asserts that the presenter has no remaining subscription to any workspace event listed for lifecycle verification.
+    /// </summary>
+    /// <param name="presentation">The workspace presentation whose event subscriptions are checked.</param>
+    /// <param name="presenter">The presenter expected to have detached all event handlers.</param>
     private static void AssertWorkspacePresentationUnsubscribed(
         WorkspacePresentation presentation,
         MainFormPresenter presenter)
@@ -5015,6 +5674,18 @@ public sealed class MainFormPresenterTests
         }
     }
 
+    /// <summary>
+    /// Creates a persistent workspace presentation with mocked collaborators for close and lifecycle tests.
+    /// </summary>
+    /// <param name="workspaceId">The identifier assigned to the presentation.</param>
+    /// <param name="workspaceName">The optional workspace name displayed by the presentation.</param>
+    /// <param name="description">The optional workspace description displayed by the presentation.</param>
+    /// <param name="view">The mocked view receiving presentation updates.</param>
+    /// <param name="workspaceRepository">The mocked repository used by workspace command handlers.</param>
+    /// <param name="activeWorkspaceRegistry">The mocked registry used by workspace command handlers.</param>
+    /// <param name="workspaceSecuritySession">The security session supplied to the presentation.</param>
+    /// <param name="dialogService">The optional dialog service; a mock is created when omitted.</param>
+    /// <returns>A persistent workspace presentation configured with the supplied test collaborators.</returns>
     private static WorkspacePresentation CreateWorkspacePresentationForCloseTesting(
         Guid workspaceId,
         string? workspaceName,
@@ -5022,9 +5693,10 @@ public sealed class MainFormPresenterTests
         Mock<IWorkspacePresentationView> view,
         Mock<IWorkspaceRepository> workspaceRepository,
         Mock<IActiveWorkspaceRegistry> activeWorkspaceRegistry,
-        Mock<IApplicationSecuritySession> workspaceSecuritySession)
+        Mock<IApplicationSecuritySession> workspaceSecuritySession,
+        Mock<IWorkspaceDialogService>? dialogService = null)
     {
-        var dialogService =
+        dialogService ??=
             new Mock<IWorkspaceDialogService>();
 
         var documentPresentationFactory =
@@ -5107,6 +5779,9 @@ public sealed class MainFormPresenterTests
             0L);
     }
 
+    /// <summary>
+    /// Verifies that a document-removal handler failure is logged without sensitive details and shown as a generic error.
+    /// </summary>
     [Fact]
     public async Task RemoveDocumentRequested_WhenHandlerThrows_LogsSafeDiagnosticAndShowsGenericError()
     {
@@ -5249,6 +5924,9 @@ public sealed class MainFormPresenterTests
         }
     }
 
+    /// <summary>
+    /// Verifies that locking the session during removal confirmation prevents the removal handler from being invoked.
+    /// </summary>
     [Fact]
     public async Task RemoveDocumentRequested_WhenSessionLocksDuringConfirmation_DoesNotInvokeRemovalHandler()
     {
@@ -5337,6 +6015,9 @@ public sealed class MainFormPresenterTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies that workspace-deletion failures are logged safely and reported through a generic error.
+    /// </summary>
     [Fact]
     public async Task DeleteWorkspaceRequested_WhenDeletionThrows_LogsSafeDiagnosticAndShowsGenericError()
     {
@@ -5372,6 +6053,7 @@ public sealed class MainFormPresenterTests
         workspaceRepository
             .Setup(x => x.DeleteAsync(
                 workspaceId,
+                workspace.Revision,
                 It.IsAny<CancellationToken>()))
             .ThrowsAsync(
                 new InvalidOperationException(exceptionMessage));
@@ -5411,6 +6093,7 @@ public sealed class MainFormPresenterTests
         workspaceRepository.Verify(
             x => x.DeleteAsync(
                 workspaceId,
+                workspace.Revision,
                 It.IsAny<CancellationToken>()),
             Times.Once);
 
@@ -5478,6 +6161,9 @@ public sealed class MainFormPresenterTests
         }
     }
 
+    /// <summary>
+    /// Verifies that a session lock during workspace-deletion confirmation prevents the revision-checked delete operation.
+    /// </summary>
     [Fact]
     public async Task DeleteWorkspaceRequested_WhenSessionLocksDuringConfirmation_DoesNotDeleteWorkspace()
     {
@@ -5494,6 +6180,7 @@ public sealed class MainFormPresenterTests
         workspaceRepository
             .Setup(x => x.DeleteAsync(
                 workspaceId,
+                workspace.Revision,
                 It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
 
@@ -5567,6 +6254,7 @@ public sealed class MainFormPresenterTests
         workspaceRepository.Verify(
             x => x.DeleteAsync(
                 workspaceId,
+                workspace.Revision,
                 It.IsAny<CancellationToken>()),
             Times.Never);
 
@@ -5575,6 +6263,9 @@ public sealed class MainFormPresenterTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies that a workspace presentation is not created when the session locks while the persisted workspace is being loaded.
+    /// </summary>
     [Fact]
     public async Task WorkspaceOpenRequested_WhenSessionLocksDuringWorkspaceLookup_DoesNotCreatePresentation()
     {
@@ -5703,6 +6394,9 @@ public sealed class MainFormPresenterTests
             Times.AtLeastOnce);
     }
 
+    /// <summary>
+    /// Verifies that workspace-opening failures are logged safely and reported through a generic user-facing error.
+    /// </summary>
     [Fact]
     public async Task WorkspaceOpenRequested_WhenOpeningThrows_LogsSafeDiagnosticAndShowsGenericError()
     {
@@ -5829,6 +6523,9 @@ public sealed class MainFormPresenterTests
         }
     }
 
+    /// <summary>
+    /// Verifies that the persisted last-active document is restored only after all workspace members have been presented.
+    /// </summary>
     [Fact]
     public async Task WorkspaceOpenRequested_RestoresPersistedLastActiveDocumentAfterAllMembersArePresented()
     {
@@ -6098,6 +6795,9 @@ public sealed class MainFormPresenterTests
         }
     }
 
+    /// <summary>
+    /// Verifies that an initialization failure from the document repository produces a safe diagnostic and a generic error.
+    /// </summary>
     [Fact]
     public async Task InitializeAsync_WhenDocumentRepositoryThrows_LogsSafeDiagnosticAndShowsGenericError()
     {
@@ -6192,6 +6892,9 @@ public sealed class MainFormPresenterTests
         }
     }
 
+    /// <summary>
+    /// Verifies that an exception from a search-cancellation callback does not prevent the locked state from being posted to the UI.
+    /// </summary>
     [Fact]
     public async Task LockNotification_WhenSearchCancellationCallbackThrows_StillPostsLockedStateForUiApplication()
     {
@@ -6326,6 +7029,9 @@ public sealed class MainFormPresenterTests
         }
     }
 
+    /// <summary>
+    /// Verifies that a workspace-disposal exception does not interrupt the remaining protected UI cleanup.
+    /// </summary>
     [Fact]
     public void LockNotification_WhenWorkspaceDisposalThrows_StillCompletesProtectedUiCleanup()
     {
@@ -6409,6 +7115,9 @@ public sealed class MainFormPresenterTests
         presenter.Dispose();
     }
 
+    /// <summary>
+    /// Verifies that a delete request from a superseded workspace session cannot display a confirmation dialog.
+    /// </summary>
     [Fact]
     public void WorkspaceDeleteRequested_WhenSenderBelongsToSupersededSession_DoesNotShowConfirmation()
     {
@@ -6460,6 +7169,9 @@ public sealed class MainFormPresenterTests
         stalePresentation.Dispose();
     }
 
+    /// <summary>
+    /// Verifies that a close request from a superseded workspace session cannot start closing the current presentation.
+    /// </summary>
     [Fact]
     public void WorkspaceCloseRequested_WhenSenderBelongsToSupersededSession_DoesNotStartClose()
     {
@@ -6524,6 +7236,12 @@ public sealed class MainFormPresenterTests
         stalePresentation.Dispose();
     }
 
+    /// <summary>
+    /// Asserts that a search failure is logged with its safe operation metadata and without sensitive diagnostic values.
+    /// </summary>
+    /// <param name="logger">The recording logger containing the operation's diagnostic entries.</param>
+    /// <param name="operationCode">The operation code expected in the recorded failure message.</param>
+    /// <param name="sensitiveMarkers">Values that must not appear in the message or structured log properties.</param>
     private static void AssertSafeSearchFailureLog(
         RecordingLogger<MainFormPresenter> logger,
         string operationCode,
@@ -6561,6 +7279,12 @@ public sealed class MainFormPresenterTests
         }
     }
 
+    /// <summary>
+    /// Creates two search-result samples with distinct document identifiers and processed-content matches.
+    /// </summary>
+    /// <param name="firstDocumentId">The identifier assigned to the security-policy result.</param>
+    /// <param name="secondDocumentId">The identifier assigned to the incident-response result.</param>
+    /// <returns>The two search results used by main-form search tests.</returns>
     private static IReadOnlyList<SearchDocumentsResult> CreateSearchResults(
         Guid firstDocumentId,
         Guid secondDocumentId)
@@ -6598,6 +7322,11 @@ public sealed class MainFormPresenterTests
         ];
     }
 
+    /// <summary>
+    /// Creates a requested number of synthetic search results for pagination and continuation tests.
+    /// </summary>
+    /// <param name="count">The number of distinct search results to create.</param>
+    /// <returns>The generated results in their display order.</returns>
     private static IReadOnlyList<SearchDocumentsResult>
         CreateSearchResultsForBatching(
             int count)
@@ -6609,6 +7338,11 @@ public sealed class MainFormPresenterTests
                     $"Search Result {index:D2}"))];
     }
 
+    /// <summary>
+    /// Creates one synthetic processed-content search result from a display name.
+    /// </summary>
+    /// <param name="displayName">The display name used to derive the result's file name and matching content.</param>
+    /// <returns>A search result containing one exact processed-content match.</returns>
     private static SearchDocumentsResult CreateResult(
         string displayName)
     {
@@ -6625,6 +7359,10 @@ public sealed class MainFormPresenterTests
             1);
     }
 
+    /// <summary>
+    /// Creates an import-validator mock that accepts every command with a successful validation result.
+    /// </summary>
+    /// <returns>The configured import-validator mock.</returns>
     private static Mock<IImportDocumentValidator>
         CreateSuccessfulImportValidator()
     {
@@ -6643,6 +7381,10 @@ public sealed class MainFormPresenterTests
         return validator;
     }
 
+    /// <summary>
+    /// Creates a text-extractor resolver backed by a mock that supports TXT, Markdown, and CSV files.
+    /// </summary>
+    /// <returns>The resolver configured with the mock extractor.</returns>
     private static DocumentTextExtractorResolver
         CreateDocumentTextExtractorResolver()
     {
@@ -6668,6 +7410,25 @@ public sealed class MainFormPresenterTests
             [extractor.Object]);
     }
 
+    /// <summary>
+    /// Constructs a main-form presenter and its handler dependencies using supplied mocks or test defaults.
+    /// </summary>
+    /// <param name="view">The mocked main-form view used by the presenter.</param>
+    /// <param name="searchStore">The mocked search store used by the search handler.</param>
+    /// <param name="repository">The optional document repository mock; a default mock is created when omitted.</param>
+    /// <param name="documentReader">The optional document reader mock; a default mock is created when omitted.</param>
+    /// <param name="hashService">The optional content-hash service mock; a default mock is created when omitted.</param>
+    /// <param name="importValidator">The optional import validator mock; a successful default mock is created when omitted.</param>
+    /// <param name="storageService">The optional storage service mock; a default mock is created when omitted.</param>
+    /// <param name="processingService">The optional document-processing service mock; a default mock is created when omitted.</param>
+    /// <param name="documentTextExtractorResolver">The optional extractor resolver; a TXT, Markdown, and CSV test resolver is created when omitted.</param>
+    /// <param name="workspacePresentationManager">The optional workspace presentation manager mock; a default mock is created when omitted.</param>
+    /// <param name="workspaceRepository">The optional workspace repository mock; a default mock is created when omitted.</param>
+    /// <param name="activeWorkspaceRegistry">The optional active-workspace registry mock; a default mock is created when omitted.</param>
+    /// <param name="logger">The optional presenter logger; a null logger is used when omitted.</param>
+    /// <param name="applicationSecuritySession">The optional security-session mock; an authenticated test session is created when omitted.</param>
+    /// <param name="postToUi">The optional UI-dispatch callback; actions execute inline when omitted.</param>
+    /// <returns>A main-form presenter wired to the supplied or default test dependencies.</returns>
     private static MainFormPresenter CreatePresenter(
         Mock<IMainFormView> view,
         Mock<IDocumentSearchStore> searchStore,
@@ -6830,6 +7591,11 @@ public sealed class MainFormPresenterTests
             applicationSecuritySession.Object);
     }
 
+    /// <summary>
+    /// Creates a memory stream containing the UTF-8 representation of the supplied content.
+    /// </summary>
+    /// <param name="content">The text to encode into the stream.</param>
+    /// <returns>A memory stream containing the encoded content, positioned at its beginning.</returns>
     private static MemoryStream CreateContentStream(
         string content)
     {
@@ -6838,6 +7604,11 @@ public sealed class MainFormPresenterTests
                 content));
     }
 
+    /// <summary>
+    /// Reads all text from a stream after resetting its position to the beginning.
+    /// </summary>
+    /// <param name="stream">The readable stream whose contents are returned.</param>
+    /// <returns>The complete text read from the stream.</returns>
     private static string ReadStream(
         Stream stream)
     {
@@ -6851,11 +7622,18 @@ public sealed class MainFormPresenterTests
         return reader.ReadToEnd();
     }
 
+    /// <summary>
+    /// Yields briefly so event-triggered background operations can progress before their effects are asserted.
+    /// </summary>
     private static async Task WaitForBackgroundOperationAsync()
     {
         await Task.Delay(100);
     }
 
+    /// <summary>
+    /// Supplies supported file extensions for formats that do not provide text extraction.
+    /// </summary>
+    /// <returns>One theory data row for each supported extension without text-extraction capability.</returns>
     public static IEnumerable<object[]> ImportableFormatsWithoutExtractors()
     {
         foreach (string extension in SupportedFileTypes.GetAll())

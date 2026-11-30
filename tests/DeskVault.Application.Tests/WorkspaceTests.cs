@@ -2,8 +2,20 @@ using DeskVault.Domain.Workspaces;
 
 namespace DeskVault.Application.Tests;
 
+/// <summary>
+/// Contains unit tests for workspace creation, domain operations,
+/// aggregate restoration and persisted revision handling.
+/// </summary>
+/// <remarks>
+/// These tests verify workspace domain invariants independently of
+/// the persistence and application layers.
+/// </remarks>
 public sealed class WorkspaceTests
 {
+    /// <summary>
+    /// Verifies that creating a temporary workspace initializes an empty
+    /// workspace with the expected default state.
+    /// </summary>
     [Fact]
     public void CreateTemporary_CreatesEmptyTemporaryWorkspace()
     {
@@ -28,8 +40,13 @@ public sealed class WorkspaceTests
         Assert.Empty(workspace.Memberships);
         Assert.Null(workspace.LastActiveDocumentId);
         Assert.NotEqual(default, workspace.LastUpdated);
+        Assert.Equal(0, workspace.Revision);
     }
 
+    /// <summary>
+    /// Verifies that creating a persistent workspace initializes the
+    /// supplied name and the expected default state.
+    /// </summary>
     [Fact]
     public void CreatePersistent_CreatesNamedPersistentWorkspace()
     {
@@ -61,8 +78,16 @@ public sealed class WorkspaceTests
         Assert.NotEqual(
             default,
             workspace.LastUpdated);
+
+        Assert.Equal(
+            0,
+            workspace.Revision);
     }
 
+    /// <summary>
+    /// Verifies that adding documents assigns each membership the next
+    /// available order value.
+    /// </summary>
     [Fact]
     public void AddDocument_AddsMembershipWithNextOrder()
     {
@@ -102,6 +127,10 @@ public sealed class WorkspaceTests
             });
     }
 
+    /// <summary>
+    /// Verifies that adding a document that is already a workspace
+    /// member is rejected.
+    /// </summary>
     [Fact]
     public void AddDocument_RejectsDuplicateMembership()
     {
@@ -114,13 +143,16 @@ public sealed class WorkspaceTests
         workspace.AddDocument(documentId);
 
         // Act
-        Action action =
-            () => workspace.AddDocument(documentId);
+        void action() => workspace.AddDocument(documentId);
 
         // Assert
         Assert.Throws<InvalidOperationException>(action);
     }
 
+    /// <summary>
+    /// Verifies that the same document can belong to multiple workspaces
+    /// without violating workspace membership rules.
+    /// </summary>
     [Fact]
     public void AddDocument_AllowsSameDocumentInMultipleWorkspaces()
     {
@@ -149,6 +181,10 @@ public sealed class WorkspaceTests
             membership => membership.DocumentId == documentId);
     }
 
+    /// <summary>
+    /// Verifies that removing a document deletes its membership from
+    /// the workspace.
+    /// </summary>
     [Fact]
     public void RemoveDocument_RemovesMembership()
     {
@@ -167,6 +203,10 @@ public sealed class WorkspaceTests
         Assert.Empty(workspace.Memberships);
     }
 
+    /// <summary>
+    /// Verifies that removing the last active document clears the
+    /// workspace's last-active-document selection.
+    /// </summary>
     [Fact]
     public void RemoveDocument_ClearsLastActiveDocumentWhenRemoved()
     {
@@ -186,6 +226,10 @@ public sealed class WorkspaceTests
         Assert.Null(workspace.LastActiveDocumentId);
     }
 
+    /// <summary>
+    /// Verifies that a document cannot be selected as the last active
+    /// document unless it belongs to the workspace.
+    /// </summary>
     [Fact]
     public void SetLastActiveDocument_RequiresWorkspaceMembership()
     {
@@ -196,13 +240,16 @@ public sealed class WorkspaceTests
         Guid documentId = Guid.NewGuid();
 
         // Act
-        Action action =
-            () => workspace.SetLastActiveDocument(documentId);
+        void action() => workspace.SetLastActiveDocument(documentId);
 
         // Assert
         Assert.Throws<InvalidOperationException>(action);
     }
 
+    /// <summary>
+    /// Verifies that a workspace member can be selected as the
+    /// last active document.
+    /// </summary>
     [Fact]
     public void SetLastActiveDocument_AllowsWorkspaceMember()
     {
@@ -223,6 +270,9 @@ public sealed class WorkspaceTests
             workspace.LastActiveDocumentId);
     }
 
+    /// <summary>
+    /// Verifies that renaming a persistent workspace updates its name.
+    /// </summary>
     [Fact]
     public void Rename_PersistentWorkspaceChangesName()
     {
@@ -243,6 +293,9 @@ public sealed class WorkspaceTests
             workspace.Name);
     }
 
+    /// <summary>
+    /// Verifies that renaming a temporary workspace is rejected.
+    /// </summary>
     [Fact]
     public void Rename_TemporaryWorkspaceIsRejected()
     {
@@ -251,13 +304,16 @@ public sealed class WorkspaceTests
             Workspace.CreateTemporary(Guid.NewGuid());
 
         // Act
-        Action action =
-            () => workspace.Rename("Renamed");
+        void action() => workspace.Rename("Renamed");
 
         // Assert
         Assert.Throws<InvalidOperationException>(action);
     }
 
+    /// <summary>
+    /// Verifies that restoring a workspace with duplicate document
+    /// memberships is rejected.
+    /// </summary>
     [Fact]
     public void Restore_RejectsDuplicateDocumentMembership()
     {
@@ -275,8 +331,7 @@ public sealed class WorkspaceTests
                 1);
 
         // Act
-        Action action =
-            () => Workspace.Restore(
+        void action() => Workspace.Restore(
                 Guid.NewGuid(),
                 "Research",
                 null,
@@ -292,6 +347,10 @@ public sealed class WorkspaceTests
         Assert.Throws<ArgumentException>(action);
     }
 
+    /// <summary>
+    /// Verifies that restoring a workspace with duplicate membership
+    /// order values is rejected.
+    /// </summary>
     [Fact]
     public void Restore_RejectsDuplicateMembershipOrder()
     {
@@ -307,8 +366,7 @@ public sealed class WorkspaceTests
                 0);
 
         // Act
-        Action action =
-            () => Workspace.Restore(
+        void action() => Workspace.Restore(
                 Guid.NewGuid(),
                 "Research",
                 null,
@@ -324,6 +382,10 @@ public sealed class WorkspaceTests
         Assert.Throws<ArgumentException>(action);
     }
 
+    /// <summary>
+    /// Verifies that restoring a workspace with a last active document
+    /// that is not a workspace member is rejected.
+    /// </summary>
     [Fact]
     public void Restore_RejectsLastActiveDocumentThatIsNotAMember()
     {
@@ -336,8 +398,7 @@ public sealed class WorkspaceTests
         Guid nonMemberDocumentId = Guid.NewGuid();
 
         // Act
-        Action action =
-            () => Workspace.Restore(
+        void action() => Workspace.Restore(
                 Guid.NewGuid(),
                 "Research",
                 null,
@@ -350,6 +411,10 @@ public sealed class WorkspaceTests
         Assert.Throws<ArgumentException>(action);
     }
 
+    /// <summary>
+    /// Verifies that restoring a workspace preserves its metadata,
+    /// memberships, last active document and persisted revision.
+    /// </summary>
     [Fact]
     public void Restore_PreservesMembershipsAndLastActiveDocument()
     {
@@ -380,7 +445,8 @@ public sealed class WorkspaceTests
                     secondMembership
                 ],
                 secondDocumentId,
-                lastUpdated);
+                lastUpdated,
+                7);
 
         // Assert
         Assert.Equal(
@@ -398,6 +464,10 @@ public sealed class WorkspaceTests
         Assert.Equal(
             lastUpdated,
             workspace.LastUpdated);
+
+        Assert.Equal(
+            7,
+            workspace.Revision);
 
         Assert.Collection(
             workspace.Memberships,
@@ -425,5 +495,172 @@ public sealed class WorkspaceTests
         Assert.Equal(
             secondDocumentId,
             workspace.LastActiveDocumentId);
+    }
+
+    /// <summary>
+    /// Verifies that applying a persisted revision creates a new
+    /// workspace aggregate while preserving its existing business state.
+    /// </summary>
+    [Fact]
+    public void WithPersistedRevision_ReturnsCopyWithUpdatedRevisionAndPreservesAggregate()
+    {
+        // Arrange
+        Guid workspaceId = Guid.NewGuid();
+        Guid documentId = Guid.NewGuid();
+
+        Workspace workspace =
+            Workspace.CreatePersistent(
+                workspaceId,
+                "Research",
+                "Research workspace");
+
+        workspace.AddDocument(documentId);
+        workspace.SetLastActiveDocument(documentId);
+
+        DateTimeOffset originalLastUpdated =
+            workspace.LastUpdated;
+
+        // Act
+        Workspace updatedWorkspace =
+            workspace.WithPersistedRevision(5);
+
+        // Assert
+        Assert.NotSame(
+            workspace,
+            updatedWorkspace);
+
+        Assert.Equal(
+            workspaceId,
+            updatedWorkspace.Id);
+
+        Assert.Equal(
+            "Research",
+            updatedWorkspace.Name);
+
+        Assert.Equal(
+            "Research workspace",
+            updatedWorkspace.Description);
+
+        Assert.Equal(
+            WorkspaceType.Persistent,
+            updatedWorkspace.TypeOfWorkspace);
+
+        Assert.Equal(
+            5,
+            updatedWorkspace.Revision);
+
+        Assert.Equal(
+            originalLastUpdated,
+            updatedWorkspace.LastUpdated);
+
+        Assert.Equal(
+            documentId,
+            updatedWorkspace.LastActiveDocumentId);
+
+        Assert.Equal(
+            workspace.Memberships,
+            updatedWorkspace.Memberships);
+
+        // Applying a persisted revision must not mutate the original aggregate.
+        Assert.Equal(
+            0,
+            workspace.Revision);
+    }
+
+    /// <summary>
+    /// Verifies that applying a negative persisted revision is rejected
+    /// without changing the original workspace.
+    /// </summary>
+    [Fact]
+    public void WithPersistedRevision_RejectsNegativeRevision()
+    {
+        // Arrange
+        Workspace workspace =
+            Workspace.CreatePersistent(
+                Guid.NewGuid(),
+                "Research");
+
+        // Act
+        void action() => workspace.WithPersistedRevision(-1);
+
+        // Assert
+        Assert.Throws<ArgumentOutOfRangeException>(action);
+
+        Assert.Equal(
+            0,
+            workspace.Revision);
+    }
+
+    /// <summary>
+    /// Verifies that a temporary workspace cannot be assigned a
+    /// persisted revision.
+    /// </summary>
+    [Fact]
+    public void WithPersistedRevision_RejectsTemporaryWorkspace()
+    {
+        // Arrange
+        Workspace workspace =
+            Workspace.CreateTemporary(
+                Guid.NewGuid());
+
+        // Act
+        void action() => workspace.WithPersistedRevision(1);
+
+        // Assert
+        Assert.Throws<InvalidOperationException>(action);
+
+        Assert.Equal(
+            0,
+            workspace.Revision);
+    }
+
+    /// <summary>
+    /// Verifies that restoring a workspace with a negative revision
+    /// is rejected.
+    /// </summary>
+    [Fact]
+    public void Restore_RejectsNegativeRevision()
+    {
+        // Arrange
+        Guid workspaceId = Guid.NewGuid();
+
+        // Act
+        void action() => Workspace.Restore(
+                workspaceId,
+                "Research",
+                null,
+                WorkspaceType.Persistent,
+                [],
+                null,
+                DateTimeOffset.UtcNow,
+                -1);
+
+        // Assert
+        Assert.Throws<ArgumentOutOfRangeException>(action);
+    }
+
+    /// <summary>
+    /// Verifies that restoring a temporary workspace with a nonzero
+    /// persisted revision is rejected.
+    /// </summary>
+    [Fact]
+    public void Restore_RejectsPersistedRevisionForTemporaryWorkspace()
+    {
+        // Arrange
+        Guid workspaceId = Guid.NewGuid();
+
+        // Act
+        void action() => Workspace.Restore(
+                workspaceId,
+                null,
+                null,
+                WorkspaceType.Temporary,
+                [],
+                null,
+                DateTimeOffset.UtcNow,
+                1);
+
+        // Assert
+        Assert.Throws<ArgumentException>(action);
     }
 }

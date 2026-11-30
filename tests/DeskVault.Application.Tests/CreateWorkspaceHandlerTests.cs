@@ -7,8 +7,14 @@ using Moq;
 
 namespace DeskVault.Application.Tests;
 
+/// <summary>
+/// Covers temporary and persistent workspace creation, document membership initialization and persistence failures.
+/// </summary>
 public sealed class CreateWorkspaceHandlerTests
 {
+    /// <summary>
+    /// Verifies that a temporary workspace is registered in memory without being added to persistent storage.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_WhenCreatingTemporaryWorkspace_ReturnsAndRegistersWorkspaceWithoutPersistence()
     {
@@ -50,6 +56,9 @@ public sealed class CreateWorkspaceHandlerTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies that a persistent workspace starts at revision zero and is persisted before being registered as active.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_WhenCreatingPersistentWorkspace_PersistsAndRegistersWorkspace()
     {
@@ -79,6 +88,10 @@ public sealed class CreateWorkspaceHandlerTests
             workspace.TypeOfWorkspace);
 
         Assert.Equal(
+            0L,
+            workspace.Revision);
+
+        Assert.Equal(
             "My Workspace",
             workspace.Name);
 
@@ -99,6 +112,9 @@ public sealed class CreateWorkspaceHandlerTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies that existing documents become workspace memberships in the order supplied by the command.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_WhenDocumentsExist_AddsMembershipsInInputOrder()
     {
@@ -152,6 +168,9 @@ public sealed class CreateWorkspaceHandlerTests
             });
     }
 
+    /// <summary>
+    /// Verifies that a missing requested document prevents workspace creation, persistence and registry insertion.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_WhenDocumentIsMissing_ReturnsDocumentNotFoundAndDoesNotCreateWorkspace()
     {
@@ -199,6 +218,9 @@ public sealed class CreateWorkspaceHandlerTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies that duplicate document identifiers produce one membership and one repository lookup.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_WhenDocumentIdsContainDuplicates_CreatesSingleMembershipAndChecksDocumentOnce()
     {
@@ -239,6 +261,9 @@ public sealed class CreateWorkspaceHandlerTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies that a persistent workspace is not registered when its initial persistence operation fails.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_WhenPersistentWorkspacePersistenceFails_DoesNotRegisterWorkspace()
     {
@@ -271,6 +296,11 @@ public sealed class CreateWorkspaceHandlerTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Creates the handler and its mocked dependencies, configuring the supplied document identifiers as existing.
+    /// </summary>
+    /// <param name="existingDocumentIds">The document identifiers that should resolve to documents.</param>
+    /// <returns>The handler and its repository and registry mocks.</returns>
     private static CreateWorkspaceTestContext CreateContext(
         params Guid[] existingDocumentIds)
     {
@@ -308,6 +338,11 @@ public sealed class CreateWorkspaceHandlerTests
             registry);
     }
 
+    /// <summary>
+    /// Creates an imported document for mocked document-repository responses.
+    /// </summary>
+    /// <param name="documentId">The identifier assigned to the document.</param>
+    /// <returns>A restored imported document.</returns>
     private static Document CreateDocument(
         Guid documentId)
     {
@@ -321,6 +356,13 @@ public sealed class CreateWorkspaceHandlerTests
             DocumentStatus.Imported);
     }
 
+    /// <summary>
+    /// Holds the workspace-creation handler and its mocked dependencies.
+    /// </summary>
+    /// <param name="Handler">The handler under test.</param>
+    /// <param name="DocumentRepository">The mocked document repository.</param>
+    /// <param name="WorkspaceRepository">The mocked workspace repository.</param>
+    /// <param name="Registry">The mocked active workspace registry.</param>
     private sealed record CreateWorkspaceTestContext(
         CreateWorkspaceHandler Handler,
         Mock<IDocumentRepository> DocumentRepository,

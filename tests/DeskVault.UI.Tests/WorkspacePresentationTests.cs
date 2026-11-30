@@ -11,6 +11,7 @@ using DeskVault.Application.Workspaces.Commands.RenameWorkspace;
 using DeskVault.Application.Workspaces.Commands.SaveTemporaryWorkspace;
 using DeskVault.Application.Workspaces.Commands.UpdateWorkspaceDescription;
 using DeskVault.Application.Workspaces.Commands.UpdateWorkspaceLastActiveDocument;
+using DeskVault.Application.Workspaces.Exceptions;
 using DeskVault.Domain.Documents;
 using DeskVault.Domain.Workspaces;
 using DeskVault.UI.Presenters;
@@ -27,8 +28,15 @@ using DiagnosticOperationCodes = DeskVault.Shared.Resources.DiagnosticOperationC
 
 namespace DeskVault.UI.Tests;
 
+/// <summary>
+/// Verifies workspace presentation behavior, including document lifecycle,
+/// persistence coordination, security-session boundaries, and concurrency handling.
+/// </summary>
 public sealed class WorkspacePresentationTests
 {
+    /// <summary>
+    /// Confirms that a newly created persistent workspace starts in tab navigation mode.
+    /// </summary>
     [Fact]
     public void PersistentWorkspace_DefaultsToTabs()
     {
@@ -43,6 +51,9 @@ public sealed class WorkspacePresentationTests
             presentation.NavigationMode);
     }
 
+    /// <summary>
+    /// Confirms that a persistent workspace can switch between tab and sidebar navigation and updates its view for each change.
+    /// </summary>
     [Fact]
     public void PersistentWorkspace_CanSwitchBetweenTabsAndSidebar()
     {
@@ -81,6 +92,9 @@ public sealed class WorkspacePresentationTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Confirms that navigation changes reported by the view update the presentation state without sending the same change back to the view.
+    /// </summary>
     [Fact]
     public void NavigationModeChanged_FromView_UpdatesAuthoritativeNavigationMode()
     {
@@ -128,6 +142,9 @@ public sealed class WorkspacePresentationTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Confirms that a close request from a persistent workspace view is forwarded with the workspace presentation as its sender.
+    /// </summary>
     [Fact]
     public void PersistentWorkspace_CloseWorkspaceRequested_ForwardsRequest()
     {
@@ -165,6 +182,9 @@ public sealed class WorkspacePresentationTests
             requestSender);
     }
 
+    /// <summary>
+    /// Confirms that a delete request from a persistent workspace view is forwarded with the workspace presentation as its sender.
+    /// </summary>
     [Fact]
     public void PersistentWorkspace_DeleteWorkspaceRequested_ForwardsRequest()
     {
@@ -202,6 +222,9 @@ public sealed class WorkspacePresentationTests
             requestSender);
     }
 
+    /// <summary>
+    /// Confirms that a temporary workspace remains in tab mode and does not forward navigation-mode changes to its view.
+    /// </summary>
     [Fact]
     public void TemporaryWorkspace_DoesNotChangeNavigationMode()
     {
@@ -228,6 +251,9 @@ public sealed class WorkspacePresentationTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Confirms that a failed child-document open is logged without sensitive details, rethrows the original exception, and removes and disposes the partial presentation.
+    /// </summary>
     [Fact]
     public async Task OpenDocumentAsync_WhenPresenterFails_LogsSafeDiagnosticAndRethrows()
     {
@@ -359,6 +385,9 @@ public sealed class WorkspacePresentationTests
         presentation.Dispose();
     }
 
+    /// <summary>
+    /// Confirms that a hosting failure detaches the partial document view and disposes its owned presentation without activating it.
+    /// </summary>
     [Fact]
     public void OpenDocument_WhenViewAdditionFails_RemovesAndDisposesCreatedPresentation()
     {
@@ -451,6 +480,9 @@ public sealed class WorkspacePresentationTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Confirms that opening a document creates its child presentation, adds it to the workspace view, and makes it the active document.
+    /// </summary>
     [Fact]
     public void OpenDocument_CreatesAndActivatesDocumentPresentation()
     {
@@ -515,6 +547,11 @@ public sealed class WorkspacePresentationTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Confirms that document chrome is configured for the workspace type before the child presentation is hosted.
+    /// </summary>
+    /// <param name="workspaceType">The workspace type under test.</param>
+    /// <param name="expectedChromeVisible">Whether document chrome is expected to be visible.</param>
     [Theory]
     [InlineData(WorkspaceType.Persistent, true)]
     [InlineData(WorkspaceType.Temporary, false)]
@@ -633,6 +670,9 @@ public sealed class WorkspacePresentationTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Confirms that opening an already-presented document reuses its existing child presentation instead of creating another one.
+    /// </summary>
     [Fact]
     public void OpenDocument_WhenDocumentAlreadyPresented_ReusesExistingPresentation()
     {
@@ -699,6 +739,9 @@ public sealed class WorkspacePresentationTests
             Times.Exactly(2));
     }
 
+    /// <summary>
+    /// Confirms that multiple document presentations can remain open and that the active document can be switched between them.
+    /// </summary>
     [Fact]
     public void OpenMultipleDocuments_CanSwitchActiveDocument()
     {
@@ -778,6 +821,9 @@ public sealed class WorkspacePresentationTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Confirms that closing a document presentation removes it from the open set while retaining the document's workspace membership.
+    /// </summary>
     [Fact]
     public async Task CloseDocumentPresentation_RemovesPresentationButKeepsWorkspaceMembership()
     {
@@ -846,6 +892,9 @@ public sealed class WorkspacePresentationTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Confirms that a view-removal failure does not prevent the child presenter from being cleared and its owned view from being disposed.
+    /// </summary>
     [Fact]
     public async Task CloseDocumentPresentation_WhenViewRemovalThrows_StillDisposesOwnedPresentation()
     {
@@ -938,6 +987,9 @@ public sealed class WorkspacePresentationTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Confirms that a workspace member can be opened again with a new child presentation after its previous presentation is closed.
+    /// </summary>
     [Fact]
     public async Task ClosedWorkspaceDocument_CanBePresentedAgain()
     {
@@ -1039,6 +1091,9 @@ public sealed class WorkspacePresentationTests
             Times.Exactly(2));
     }
 
+    /// <summary>
+    /// Confirms that closing the active document presentation activates another document that remains open in the workspace.
+    /// </summary>
     [Fact]
     public void CloseDocumentPresentation_WhenMultipleDocumentsArePresented_ActivatesAnotherDocument()
     {
@@ -1110,6 +1165,9 @@ public sealed class WorkspacePresentationTests
             Times.Exactly(2));
     }
 
+    /// <summary>
+    /// Confirms that an activation event for a document outside workspace membership is ignored and does not create a presentation.
+    /// </summary>
     [Fact]
     public void DocumentActivated_ForNonMember_DoesNothing()
     {
@@ -1154,6 +1212,9 @@ public sealed class WorkspacePresentationTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Confirms that user activation of a persistent workspace member persists the last-active document and replaces the active registry entry.
+    /// </summary>
     [Fact]
     public async Task DocumentActivated_ForPersistentWorkspaceMember_PersistsLastActiveDocument()
     {
@@ -1189,10 +1250,12 @@ public sealed class WorkspacePresentationTests
             });
 
         workspaceRepository
-            .Setup(x => x.UpdateAsync(
+            .Setup(repository => repository.UpdateWithRevisionAsync(
                 It.IsAny<Workspace>(),
                 It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
+            .Returns((Workspace candidate, CancellationToken _) =>
+                Task.FromResult(
+                    candidate.WithPersistedRevision(candidate.Revision + 1)));
 
         WorkspacePresentationViewHarness view =
             CreateViewHarness();
@@ -1239,8 +1302,10 @@ public sealed class WorkspacePresentationTests
             documentId,
             updatedWorkspace.LastActiveDocumentId);
 
+        Assert.Equal(1L, updatedWorkspace.Revision);
+
         workspaceRepository.Verify(
-            x => x.UpdateAsync(
+            repository => repository.UpdateWithRevisionAsync(
                 It.Is<Workspace>(workspace =>
                     workspace.LastActiveDocumentId == documentId),
                 It.IsAny<CancellationToken>()),
@@ -1251,6 +1316,9 @@ public sealed class WorkspacePresentationTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Confirms that programmatic document activation changes presentation state without persisting a last-active selection.
+    /// </summary>
     [Fact]
     public void ProgrammaticDocumentActivation_DoesNotPersistLastActiveDocument()
     {
@@ -1293,7 +1361,7 @@ public sealed class WorkspacePresentationTests
 
         // Assert
         workspaceRepository.Verify(
-            x => x.UpdateAsync(
+            repository => repository.UpdateWithRevisionAsync(
                 It.IsAny<Workspace>(),
                 It.IsAny<CancellationToken>()),
             Times.Never);
@@ -1303,6 +1371,9 @@ public sealed class WorkspacePresentationTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Confirms that overlapping activation updates leave the most recent user selection as the persisted last-active document.
+    /// </summary>
     [Fact]
     public async Task DocumentActivated_WhenSelectionsOverlap_PersistsLatestSelectionLast()
     {
@@ -1337,13 +1408,18 @@ public sealed class WorkspacePresentationTests
 
         int updateCount = 0;
 
-        async Task WaitForFirstUpdateAsync(
+        async Task<Workspace> WaitForFirstUpdateAsync(
+            Workspace candidate,
             CancellationToken cancellationToken)
         {
             firstUpdateStarted.TrySetResult(true);
 
+            // Keep the first persistence result pending while the second selection is saved.
             await releaseFirstUpdate.Task.WaitAsync(
                 cancellationToken);
+
+            return candidate.WithPersistedRevision(
+                candidate.Revision + 1);
         }
 
         activeWorkspaceRegistry
@@ -1363,13 +1439,15 @@ public sealed class WorkspacePresentationTests
             });
 
         workspaceRepository
-            .Setup(x => x.UpdateAsync(
+            .Setup(repository => repository.UpdateWithRevisionAsync(
                 It.IsAny<Workspace>(),
                 It.IsAny<CancellationToken>()))
-            .Returns((Workspace _, CancellationToken cancellationToken) =>
+            .Returns((Workspace candidate, CancellationToken cancellationToken) =>
                 Interlocked.Increment(ref updateCount) == 1
-                    ? WaitForFirstUpdateAsync(cancellationToken)
-                    : Task.CompletedTask);
+                    ? WaitForFirstUpdateAsync(candidate, cancellationToken)
+                    : Task.FromResult(
+                        candidate.WithPersistedRevision(
+                            candidate.Revision + 1)));
 
         WorkspacePresentationViewHarness view =
             CreateViewHarness();
@@ -1443,9 +1521,13 @@ public sealed class WorkspacePresentationTests
             updateCount);
     }
 
+    /// <summary>
+    /// Confirms that removing a selected document removes its workspace membership and open presentation, persists the revised workspace, and updates the active workspace registry.
+    /// </summary>
     [Fact]
     public async Task RemoveDocuments_Successfully_RemovesMembershipAndPresentation()
     {
+        // Arrange
         Guid workspaceId = Guid.NewGuid();
         Guid documentId = Guid.NewGuid();
 
@@ -1472,6 +1554,8 @@ public sealed class WorkspacePresentationTests
 
         var workspaceRepository =
             new Mock<IWorkspaceRepository>();
+
+        ConfigureSuccessfulWorkspaceUpdate(workspaceRepository);
 
         var activeWorkspaceRegistry =
             new Mock<IActiveWorkspaceRegistry>();
@@ -1515,12 +1599,14 @@ public sealed class WorkspacePresentationTests
         presentation.WorkspaceDocumentsUpdated +=
             (_, _) => updateCompleted.TrySetResult(true);
 
+        // Act
         view.View.Raise(
             x => x.RemoveDocumentsRequested += null,
             EventArgs.Empty);
 
         await updateCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
+        // Assert
         Assert.DoesNotContain(
             documentId,
             presentation.WorkspaceDocumentIds);
@@ -1534,7 +1620,7 @@ public sealed class WorkspacePresentationTests
                 documentId));
 
         workspaceRepository.Verify(
-            x => x.UpdateAsync(
+            repository => repository.UpdateWithRevisionAsync(
                 It.Is<Workspace>(
                     updatedWorkspace =>
                         !updatedWorkspace.Memberships.Any(
@@ -1558,6 +1644,13 @@ public sealed class WorkspacePresentationTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Confirms that removing a document through its child presenter deletes the document and storage, updates workspace membership, raises removal and update notifications, and requests workspace closure only for a temporary workspace.
+    /// </summary>
+    /// <param name="workspaceType">The workspace type under test.</param>
+    /// <param name="expectedWorkspaceCloseRequest">
+    /// Whether removal should request that the temporary workspace close.
+    /// </param>
     [Theory]
     [InlineData(WorkspaceType.Persistent, false)]
     [InlineData(WorkspaceType.Temporary, true)]
@@ -1751,6 +1844,9 @@ public sealed class WorkspacePresentationTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Confirms that a temporary workspace forwards its removal request to the active document presenter without closing or removing an inactive document presentation.
+    /// </summary>
     [Fact]
     public async Task RemoveDocumentRequested_ForTemporaryWorkspace_DelegatesToActiveDocumentPresentation()
     {
@@ -1990,6 +2086,9 @@ public sealed class WorkspacePresentationTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Confirms that a close-document request from a temporary workspace view raises the workspace-close notification.
+    /// </summary>
     [Fact]
     public void TemporaryWorkspace_CloseDocumentRequested_RaisesWorkspaceCloseRequested()
     {
@@ -2017,6 +2116,9 @@ public sealed class WorkspacePresentationTests
             closeRequestedCount);
     }
 
+    /// <summary>
+    /// Confirms that a temporary workspace is identified as temporary, configures its temporary-document presentation, and does not set persistent workspace identity.
+    /// </summary>
     [Fact]
     public void TemporaryWorkspace_UsesTemporaryPresentation()
     {
@@ -2045,6 +2147,9 @@ public sealed class WorkspacePresentationTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Confirms that a lifetime cancellation callback failure is propagated without preventing retained workspace state from being cleared, the view from being disposed, or repeated disposal from remaining safe.
+    /// </summary>
     [Fact]
     public void Dispose_WhenLifetimeCancellationCallbackThrows_StillCompletesWorkspaceCleanup()
     {
@@ -2105,6 +2210,9 @@ public sealed class WorkspacePresentationTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Confirms that a lifetime cancellation callback failure during session revocation does not prevent workspace cleanup from being posted to the UI thread and completed.
+    /// </summary>
     [Fact]
     public void SessionRevocation_WhenLifetimeCancellationCallbackThrows_StillSchedulesWorkspaceCleanup()
     {
@@ -2185,6 +2293,9 @@ public sealed class WorkspacePresentationTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Confirms that disposal removes the workspace-view and application security-session event subscriptions established by the presentation.
+    /// </summary>
     [Fact]
     public void Dispose_UnsubscribesFromWorkspaceViewAndApplicationSecuritySessionEvents()
     {
@@ -2356,6 +2467,9 @@ public sealed class WorkspacePresentationTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Confirms that disposal clears retained workspace and document state, disposes the workspace view, and prevents retained child presentations from remaining usable.
+    /// </summary>
     [Fact]
     public async Task Dispose_ClearsRetainedWorkspaceStateAndDisposesView()
     {
@@ -2429,6 +2543,9 @@ public sealed class WorkspacePresentationTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Confirms that a child document-view disposal failure does not prevent cleanup of remaining presentations or clearing and disposing the workspace view.
+    /// </summary>
     [Fact]
     public async Task Dispose_WhenDocumentViewDisposalThrows_StillDisposesRemainingPresentationsAndClearsWorkspace()
     {
@@ -2550,6 +2667,9 @@ public sealed class WorkspacePresentationTests
         Assert.True(secondDocumentDisposeIndex > firstDocumentDisposeIndex);
     }
 
+    /// <summary>
+    /// Confirms that cancelling the save-as-workspace dialog leaves the temporary workspace unchanged.
+    /// </summary>
     [Fact]
     public void SaveAsWorkspace_Cancelled_DoesNotChangeTemporaryWorkspace()
     {
@@ -2606,6 +2726,9 @@ public sealed class WorkspacePresentationTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Confirms that saving a temporary workspace as persistent updates its identity and restores document chrome for every open child presentation before publishing the completed details update.
+    /// </summary>
     [Fact]
     public async Task SaveAsWorkspace_Success_RestoresDocumentChromeForAllOpenPresentations()
     {
@@ -2874,6 +2997,9 @@ public sealed class WorkspacePresentationTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Confirms that cancelling the workspace-details dialog leaves the workspace name and description unchanged.
+    /// </summary>
     [Fact]
     public void UpdateWorkspaceDetails_Cancelled_DoesNotChangeIdentity()
     {
@@ -2911,6 +3037,9 @@ public sealed class WorkspacePresentationTests
             presentation.WorkspaceDescription);
     }
 
+    /// <summary>
+    /// Confirms that cancelling the document-picker dialog does not add any document to workspace membership.
+    /// </summary>
     [Fact]
     public void AddDocuments_Cancelled_DoesNotChangeMembership()
     {
@@ -2942,6 +3071,9 @@ public sealed class WorkspacePresentationTests
             presentation.WorkspaceDocumentIds);
     }
 
+    /// <summary>
+    /// Confirms that cancelling the document-removal dialog preserves the document's existing workspace membership.
+    /// </summary>
     [Fact]
     public async Task RemoveDocuments_Cancelled_DoesNotChangeMembership()
     {
@@ -2977,6 +3109,9 @@ public sealed class WorkspacePresentationTests
             presentation.WorkspaceDocumentIds);
     }
 
+    /// <summary>
+    /// Confirms that document metadata returned after workspace disposal is not published to the workspace view.
+    /// </summary>
     [Fact]
     public async Task SetWorkspaceDocumentsAsync_WhenDisposedBeforeLookupCompletes_DoesNotUpdateView()
     {
@@ -3034,6 +3169,9 @@ public sealed class WorkspacePresentationTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Confirms that document metadata retrieved under an authenticated session is not published when the session locks before the lookup completes.
+    /// </summary>
     [Fact]
     public async Task SetWorkspaceDocumentsAsync_WhenSessionLocksDuringLookup_DoesNotPublishStaleWorkspaceDocuments()
     {
@@ -3121,6 +3259,9 @@ public sealed class WorkspacePresentationTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Confirms that disposing the workspace while the document lookup is pending prevents the add-document picker from being shown.
+    /// </summary>
     [Fact]
     public async Task AddDocumentsRequested_WhenDisposedDuringDocumentLookup_DoesNotShowPicker()
     {
@@ -3192,6 +3333,9 @@ public sealed class WorkspacePresentationTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Confirms that locking the application security session during the document lookup prevents stale document metadata from reaching the add-document picker.
+    /// </summary>
     [Fact]
     public async Task AddDocumentsRequested_WhenSessionLocksDuringDocumentLookup_DoesNotShowPicker()
     {
@@ -3291,6 +3435,9 @@ public sealed class WorkspacePresentationTests
         presentation.Dispose();
     }
 
+    /// <summary>
+    /// Confirms that disposing the workspace from the document-picker interaction prevents the pending selection from mutating workspace membership.
+    /// </summary>
     [Fact]
     public async Task AddDocumentsRequested_WhenDisposedByDocumentPicker_DoesNotMutateWorkspace()
     {
@@ -3316,11 +3463,7 @@ public sealed class WorkspacePresentationTests
         var workspaceRepository =
             new Mock<IWorkspaceRepository>();
 
-        workspaceRepository
-            .Setup(x => x.UpdateAsync(
-                It.IsAny<Workspace>(),
-                It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
+        ConfigureSuccessfulWorkspaceUpdate(workspaceRepository);
 
         var activeWorkspaceRegistry =
             new Mock<IActiveWorkspaceRegistry>();
@@ -3386,7 +3529,7 @@ public sealed class WorkspacePresentationTests
             Times.Once);
 
         workspaceRepository.Verify(
-            x => x.UpdateAsync(
+            repository => repository.UpdateWithRevisionAsync(
                 It.IsAny<Workspace>(),
                 It.IsAny<CancellationToken>()),
             Times.Never);
@@ -3398,6 +3541,9 @@ public sealed class WorkspacePresentationTests
         Assert.Empty(presentation.WorkspaceDocumentIds);
     }
 
+    /// <summary>
+    /// Confirms that disposing the workspace while an add-membership update is pending prevents the completed update from restoring membership, creating document presentations, or publishing an update event.
+    /// </summary>
     [Fact]
     public async Task AddDocumentsRequested_WhenDisposedDuringWorkspaceUpdate_DoesNotRestoreMembership()
     {
@@ -3441,12 +3587,19 @@ public sealed class WorkspacePresentationTests
             new Mock<IWorkspaceRepository>();
 
         workspaceRepository
-            .Setup(x => x.UpdateAsync(
+            .Setup(repository => repository.UpdateWithRevisionAsync(
                 It.IsAny<Workspace>(),
                 It.IsAny<CancellationToken>()))
-            .Callback<Workspace, CancellationToken>(
-                (_, _) => updateStarted.TrySetResult(true))
-            .Returns(updateRelease.Task);
+            .Returns(async (Workspace candidate, CancellationToken _) =>
+            {
+                updateStarted.TrySetResult(true);
+
+                // Keep persistence pending until the presentation is disposed.
+                await updateRelease.Task;
+
+                return candidate.WithPersistedRevision(
+                    candidate.Revision + 1);
+            });
 
         var activeWorkspaceRegistry =
             new Mock<IActiveWorkspaceRegistry>();
@@ -3520,6 +3673,9 @@ public sealed class WorkspacePresentationTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Confirms that disposing the workspace from the removal dialog prevents the selected removal from being persisted or replacing the active workspace snapshot.
+    /// </summary>
     [Fact]
     public async Task RemoveDocumentsRequested_WhenDisposedByRemovalDialog_DoesNotMutateWorkspace()
     {
@@ -3547,11 +3703,7 @@ public sealed class WorkspacePresentationTests
         var workspaceRepository =
             new Mock<IWorkspaceRepository>();
 
-        workspaceRepository
-            .Setup(x => x.UpdateAsync(
-                It.IsAny<Workspace>(),
-                It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
+        ConfigureSuccessfulWorkspaceUpdate(workspaceRepository);
 
         var activeWorkspaceRegistry =
             new Mock<IActiveWorkspaceRegistry>();
@@ -3611,7 +3763,7 @@ public sealed class WorkspacePresentationTests
             Times.Once);
 
         workspaceRepository.Verify(
-            x => x.UpdateAsync(
+            repository => repository.UpdateWithRevisionAsync(
                 It.IsAny<Workspace>(),
                 It.IsAny<CancellationToken>()),
             Times.Never);
@@ -3626,6 +3778,9 @@ public sealed class WorkspacePresentationTests
                 membership => membership.DocumentId));
     }
 
+    /// <summary>
+    /// Confirms that disposing the workspace while document metadata is being loaded prevents the document-removal dialog from being shown.
+    /// </summary>
     [Fact]
     public async Task RemoveDocumentsRequested_WhenDisposedDuringDocumentLookup_DoesNotShowRemovalDialog()
     {
@@ -3696,6 +3851,9 @@ public sealed class WorkspacePresentationTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Confirms that locking the application security session during document lookup prevents stale metadata from reaching the removal dialog.
+    /// </summary>
     [Fact]
     public async Task RemoveDocumentsRequested_WhenSessionLocksDuringDocumentLookup_DoesNotShowRemovalDialog()
     {
@@ -3786,6 +3944,9 @@ public sealed class WorkspacePresentationTests
         presentation.Dispose();
     }
 
+    /// <summary>
+    /// Confirms that disposing the workspace during a pending removal update prevents subsequent presentation removal and update notifications.
+    /// </summary>
     [Fact]
     public async Task RemoveDocumentsRequested_WhenDisposedDuringWorkspaceUpdate_DoesNotContinueRemoval()
     {
@@ -3825,12 +3986,19 @@ public sealed class WorkspacePresentationTests
             new Mock<IWorkspaceRepository>();
 
         workspaceRepository
-            .Setup(x => x.UpdateAsync(
+            .Setup(repository => repository.UpdateWithRevisionAsync(
                 It.IsAny<Workspace>(),
                 It.IsAny<CancellationToken>()))
-            .Callback<Workspace, CancellationToken>(
-                (_, _) => updateStarted.TrySetResult(true))
-            .Returns(updateRelease.Task);
+            .Returns(async (Workspace candidate, CancellationToken _) =>
+            {
+                updateStarted.TrySetResult(true);
+
+                // Keep persistence pending until the presentation is disposed.
+                await updateRelease.Task;
+
+                return candidate.WithPersistedRevision(
+                    candidate.Revision + 1);
+            });
 
         var activeWorkspaceRegistry =
             new Mock<IActiveWorkspaceRegistry>();
@@ -3910,6 +4078,9 @@ public sealed class WorkspacePresentationTests
             entry => entry.Level == LogLevel.Error);
     }
 
+    /// <summary>
+    /// Confirms that disposing the presentation from the workspace-details dialog prevents persistence, registry replacement, and workspace-identity updates.
+    /// </summary>
     [Fact]
     public async Task UpdateWorkspaceDetails_WhenDisposedByDialog_DoesNotUpdateWorkspace()
     {
@@ -3923,11 +4094,7 @@ public sealed class WorkspacePresentationTests
         var workspaceRepository =
             new Mock<IWorkspaceRepository>();
 
-        workspaceRepository
-            .Setup(x => x.UpdateAsync(
-                It.IsAny<Workspace>(),
-                It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
+        ConfigureSuccessfulWorkspaceUpdate(workspaceRepository);
 
         var activeWorkspaceRegistry =
             new Mock<IActiveWorkspaceRegistry>();
@@ -3982,7 +4149,7 @@ public sealed class WorkspacePresentationTests
             Times.Once);
 
         workspaceRepository.Verify(
-            x => x.UpdateAsync(
+            repository => repository.UpdateWithRevisionAsync(
                 It.IsAny<Workspace>(),
                 It.IsAny<CancellationToken>()),
             Times.Never);
@@ -3998,6 +4165,9 @@ public sealed class WorkspacePresentationTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Confirms that locking the application security session while the workspace-details dialog is open prevents the requested workspace update.
+    /// </summary>
     [Fact]
     public async Task UpdateWorkspaceDetails_WhenSessionLocksDuringDialog_DoesNotUpdateWorkspace()
     {
@@ -4011,11 +4181,7 @@ public sealed class WorkspacePresentationTests
         var workspaceRepository =
             new Mock<IWorkspaceRepository>();
 
-        workspaceRepository
-            .Setup(x => x.UpdateAsync(
-                It.IsAny<Workspace>(),
-                It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
+        ConfigureSuccessfulWorkspaceUpdate(workspaceRepository);
 
         var activeWorkspaceRegistry =
             new Mock<IActiveWorkspaceRegistry>();
@@ -4091,7 +4257,7 @@ public sealed class WorkspacePresentationTests
             Times.Once);
 
         workspaceRepository.Verify(
-            x => x.UpdateAsync(
+            repository => repository.UpdateWithRevisionAsync(
                 It.IsAny<Workspace>(),
                 It.IsAny<CancellationToken>()),
             Times.Never);
@@ -4112,6 +4278,9 @@ public sealed class WorkspacePresentationTests
         presentation.Dispose();
     }
 
+    /// <summary>
+    /// Confirms that disposing the temporary workspace from the save-as dialog prevents it from being persisted or published as a persistent workspace.
+    /// </summary>
     [Fact]
     public async Task SaveAsWorkspace_WhenDisposedByDialog_DoesNotSaveWorkspace()
     {
@@ -4198,6 +4367,9 @@ public sealed class WorkspacePresentationTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Confirms that locking the application security session while the save-as dialog is open prevents the temporary workspace from being saved.
+    /// </summary>
     [Fact]
     public async Task SaveAsWorkspace_WhenSessionLocksDuringDialog_DoesNotSaveWorkspace()
     {
@@ -4309,6 +4481,9 @@ public sealed class WorkspacePresentationTests
         presentation.Dispose();
     }
 
+    /// <summary>
+    /// Confirms that disposing the workspace while a document is rendering prevents the completed asynchronous open from reattaching or activating its child presentation.
+    /// </summary>
     [Fact]
     public async Task OpenDocumentAsync_WhenDisposedDuringRender_DoesNotReattachDocumentPresentation()
     {
@@ -4420,6 +4595,9 @@ public sealed class WorkspacePresentationTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Confirms that a delayed failure from a replaced child presentation cannot remove or clear the newer presentation registered for the same document.
+    /// </summary>
     [Fact]
     public async Task OpenDocumentAsync_WhenClosedPresentationFailsAfterReplacement_DoesNotRemoveReplacement()
     {
@@ -4576,6 +4754,9 @@ public sealed class WorkspacePresentationTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Confirms that locking the workspace security session during document rendering prevents the completed child presentation from being attached or activated.
+    /// </summary>
     [Fact]
     public async Task OpenDocumentAsync_WhenWorkspaceSessionLocksDuringRender_DoesNotAttachDocumentPresentation()
     {
@@ -4719,6 +4900,9 @@ public sealed class WorkspacePresentationTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Confirms that disposal clears retained workspace name, description, document membership, and active-document metadata from the presentation and its view.
+    /// </summary>
     [Fact]
     public void Dispose_ClearsRetainedWorkspaceMetadata()
     {
@@ -4750,6 +4934,9 @@ public sealed class WorkspacePresentationTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Confirms that disposing the workspace during the post-add metadata refresh prevents document presentation creation and further workspace-update publication.
+    /// </summary>
     [Fact]
     public async Task AddDocumentsRequested_WhenDisposedDuringWorkspaceRefresh_DoesNotContinueOpeningDocuments()
     {
@@ -4808,11 +4995,7 @@ public sealed class WorkspacePresentationTests
         var workspaceRepository =
             new Mock<IWorkspaceRepository>();
 
-        workspaceRepository
-            .Setup(x => x.UpdateAsync(
-                It.IsAny<Workspace>(),
-                It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
+        ConfigureSuccessfulWorkspaceUpdate(workspaceRepository);
 
         var activeWorkspaceRegistry =
             new Mock<IActiveWorkspaceRegistry>();
@@ -4899,6 +5082,9 @@ public sealed class WorkspacePresentationTests
             entry => entry.Level == LogLevel.Error);
     }
 
+    /// <summary>
+    /// Confirms that disposing the workspace during the post-removal metadata refresh prevents the workspace-updated event from being raised.
+    /// </summary>
     [Fact]
     public async Task RemoveDocumentsRequested_WhenDisposedDuringWorkspaceRefresh_DoesNotRaiseUpdatedEvent()
     {
@@ -4952,11 +5138,7 @@ public sealed class WorkspacePresentationTests
         var workspaceRepository =
             new Mock<IWorkspaceRepository>();
 
-        workspaceRepository
-            .Setup(x => x.UpdateAsync(
-                It.IsAny<Workspace>(),
-                It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
+        ConfigureSuccessfulWorkspaceUpdate(workspaceRepository);
 
         var activeWorkspaceRegistry =
             new Mock<IActiveWorkspaceRegistry>();
@@ -5029,6 +5211,9 @@ public sealed class WorkspacePresentationTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Confirms that a locked application security session rejects document opening before a child presentation is created or added to the workspace view.
+    /// </summary>
     [Fact]
     public void OpenDocument_WhenSessionIsLocked_RejectsPresentationCreation()
     {
@@ -5085,6 +5270,9 @@ public sealed class WorkspacePresentationTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Confirms that a locked application security session prevents an existing child document presentation from being activated.
+    /// </summary>
     [Fact]
     public void ActivateDocument_WhenSessionIsLocked_DoesNotActivateDocument()
     {
@@ -5146,6 +5334,9 @@ public sealed class WorkspacePresentationTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Confirms that a locked application security session prevents both workspace activation and child-document activation.
+    /// </summary>
     [Fact]
     public void Activate_WhenSessionIsLocked_DoesNotActivateWorkspaceOrDocument()
     {
@@ -5210,6 +5401,9 @@ public sealed class WorkspacePresentationTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Confirms that revoking the owning security-session revision cancels a pending last-active-document update and prevents the stale workspace snapshot from being published.
+    /// </summary>
     [Fact]
     public async Task DocumentActivated_WhenSessionIsRevokedDuringPersistence_CancelsUpdateWithoutPublishingWorkspace()
     {
@@ -5255,10 +5449,10 @@ public sealed class WorkspacePresentationTests
                 TaskCreationOptions.RunContinuationsAsynchronously);
 
         workspaceRepository
-            .Setup(repository => repository.UpdateAsync(
+            .Setup(repository => repository.UpdateWithRevisionAsync(
                 It.IsAny<Workspace>(),
                 It.IsAny<CancellationToken>()))
-            .Returns(async (Workspace _, CancellationToken cancellationToken) =>
+            .Returns(async (Workspace candidate, CancellationToken cancellationToken) =>
             {
                 updateStarted.TrySetResult(true);
 
@@ -5273,6 +5467,9 @@ public sealed class WorkspacePresentationTests
                     updateCancelled.TrySetResult(true);
                     throw;
                 }
+
+                return candidate.WithPersistedRevision(
+                    candidate.Revision + 1);
             });
 
         WorkspacePresentationViewHarness view =
@@ -5343,12 +5540,15 @@ public sealed class WorkspacePresentationTests
             Times.Never);
 
         workspaceRepository.Verify(
-            repository => repository.UpdateAsync(
+            repository => repository.UpdateWithRevisionAsync(
                 It.IsAny<Workspace>(),
                 It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
+    /// <summary>
+    /// Confirms that workspace activation reapplies navigation mode before activating the workspace and its active document presentation.
+    /// </summary>
     [Fact]
     public void Activate_ReappliesNavigationModeBeforeWorkspaceAndDocumentActivation()
     {
@@ -5412,6 +5612,9 @@ public sealed class WorkspacePresentationTests
             activationOrder);
     }
 
+    /// <summary>
+    /// Confirms that a locked application security session prevents a requested navigation-mode change from changing presentation state or updating the workspace view.
+    /// </summary>
     [Fact]
     public void SetNavigationMode_WhenSessionIsLocked_DoesNotChangeNavigationMode()
     {
@@ -5449,6 +5652,9 @@ public sealed class WorkspacePresentationTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Confirms that a document activation event received after the application security session locks does not replace the currently active document.
+    /// </summary>
     [Fact]
     public void DocumentActivated_WhenSessionIsLocked_DoesNotChangeActiveDocument()
     {
@@ -5529,6 +5735,9 @@ public sealed class WorkspacePresentationTests
         presentation.Dispose();
     }
 
+    /// <summary>
+    /// Confirms that a document-information request is delegated only to the active child document presentation and is not sent to an inactive open presentation.
+    /// </summary>
     [Fact]
     public async Task DocumentInformationRequested_DelegatesToActiveDocumentPresentation()
     {
@@ -5664,6 +5873,126 @@ public sealed class WorkspacePresentationTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies that a workspace description conflict is surfaced to the
+    /// owning presenter with both revision values and without replacing
+    /// the active workspace snapshot.
+    /// </summary>
+    [Fact]
+    public async Task UpdateWorkspaceDetailsRequested_WhenRevisionConflictOccurs_RaisesConflictEvent()
+    {
+        // Arrange
+        Guid workspaceId = Guid.NewGuid();
+
+        Workspace activeWorkspace =
+            Workspace.CreatePersistent(
+                workspaceId,
+                "Research",
+                "Original description")
+            .WithPersistedRevision(4L);
+
+        var workspaceRepository =
+            new Mock<IWorkspaceRepository>();
+
+        var activeWorkspaceRegistry =
+            new Mock<IActiveWorkspaceRegistry>();
+
+        activeWorkspaceRegistry
+            .Setup(registry => registry.Get(workspaceId))
+            .Returns(activeWorkspace);
+
+        var conflict =
+            new WorkspaceConcurrencyConflictException(
+                workspaceId,
+                4L,
+                5L);
+
+        workspaceRepository
+            .Setup(repository => repository.UpdateWithRevisionAsync(
+                It.IsAny<Workspace>(),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(conflict);
+
+        var dialogService =
+            new Mock<IWorkspaceDialogService>();
+
+        dialogService
+            .Setup(dialog => dialog.ShowWorkspaceDetails(
+                "Research",
+                "Original description",
+                UiMessages.UpdateWorkspaceDetailsTitle,
+                It.IsAny<long>()))
+            .Returns(
+                new WorkspaceDetailsDialogResult(
+                    "Research",
+                    "Updated description"));
+
+        WorkspacePresentationViewHarness view =
+            CreateViewHarness();
+
+        using WorkspacePresentation presentation =
+            CreatePresentation(
+                WorkspaceType.Persistent,
+                "Research",
+                "Original description",
+                view,
+                dialogService,
+                workspaceRepository,
+                activeWorkspaceRegistry,
+                workspaceId);
+
+        var conflictRaised =
+            new TaskCompletionSource<WorkspaceConcurrencyConflictEventArgs>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+        presentation.WorkspaceConcurrencyConflict +=
+            (_, eventArgs) =>
+                conflictRaised.TrySetResult(eventArgs);
+
+        // Act
+        view.View.Raise(
+            control => control.UpdateWorkspaceDetailsRequested += null,
+            EventArgs.Empty);
+
+        WorkspaceConcurrencyConflictEventArgs eventArgs =
+            await conflictRaised.Task.WaitAsync(
+                TimeSpan.FromSeconds(5),
+                TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.Equal(workspaceId, eventArgs.WorkspaceId);
+        Assert.Equal(4L, eventArgs.ExpectedRevision);
+        Assert.Equal(5L, eventArgs.CurrentRevision);
+
+        Assert.Same(
+            activeWorkspace,
+            activeWorkspaceRegistry.Object.Get(workspaceId));
+
+        Assert.Equal(
+            "Original description",
+            activeWorkspace.Description);
+
+        Assert.Equal(4L, activeWorkspace.Revision);
+
+        activeWorkspaceRegistry.Verify(
+            registry => registry.Replace(
+                It.IsAny<Workspace>()),
+            Times.Never);
+
+        workspaceRepository.Verify(
+            repository => repository.UpdateWithRevisionAsync(
+                It.Is<Workspace>(
+                    candidate =>
+                        candidate.Id == workspaceId &&
+                        candidate.Revision == 4L &&
+                        candidate.Description == "Updated description"),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    /// <summary>Gets the presentation lifetime token source for lifecycle assertions.</summary>
+    /// <param name="presentation">The presentation whose lifetime source is inspected.</param>
+    /// <returns>The presentation-owned lifetime cancellation source.</returns>
     private static CancellationTokenSource GetLifetimeCancellationTokenSource(
         WorkspacePresentation presentation)
     {
@@ -5680,6 +6009,42 @@ public sealed class WorkspacePresentationTests
                 "Workspace lifetime cancellation source had an unexpected type.");
     }
 
+    /// <summary>
+    /// Configures a successful revision-aware workspace update for tests that do not
+    /// need to control persistence timing or simulate a concurrency conflict.
+    /// </summary>
+    /// <param name="workspaceRepository">The workspace repository mock to configure.</param>
+    private static void ConfigureSuccessfulWorkspaceUpdate(
+        Mock<IWorkspaceRepository> workspaceRepository)
+    {
+        ArgumentNullException.ThrowIfNull(workspaceRepository);
+
+        workspaceRepository
+            .Setup(repository => repository.UpdateWithRevisionAsync(
+                It.IsAny<Workspace>(),
+                It.IsAny<CancellationToken>()))
+            // Model a committed update by returning the authoritative next revision.
+            .Returns((Workspace candidate, CancellationToken _) =>
+                Task.FromResult(
+                    candidate.WithPersistedRevision(
+                        checked(candidate.Revision + 1L))));
+    }
+
+    /// <summary>Creates a workspace presentation using configurable test doubles.</summary>
+    /// <param name="workspaceType">The kind of workspace to present.</param>
+    /// <param name="workspaceName">The workspace name, or <see langword="null"/> for unnamed workspaces.</param>
+    /// <param name="description">The workspace description, when available.</param>
+    /// <param name="view">The optional workspace view harness.</param>
+    /// <param name="dialogService">The optional workspace dialog service mock.</param>
+    /// <param name="workspaceRepository">The optional workspace repository mock.</param>
+    /// <param name="activeWorkspaceRegistry">The optional active-workspace registry mock.</param>
+    /// <param name="workspaceId">The optional workspace identity.</param>
+    /// <param name="documentPresentationFactory">The optional document-presentation factory mock.</param>
+    /// <param name="logger">The optional presentation logger.</param>
+    /// <param name="documentRepository">The optional document repository mock.</param>
+    /// <param name="applicationSecuritySession">The optional application security session.</param>
+    /// <param name="securitySessionRevision">The security-session revision owned by the presentation.</param>
+    /// <returns>A presentation wired to the supplied or default test doubles.</returns>
     private static WorkspacePresentation CreatePresentation(
         WorkspaceType workspaceType,
         string? workspaceName,
@@ -5794,6 +6159,15 @@ public sealed class WorkspacePresentationTests
             securitySessionRevision);
     }
 
+    /// <summary>Creates a document presentation backed by configurable test doubles.</summary>
+    /// <param name="documentId">The identity of the document being presented.</param>
+    /// <param name="openException">An optional exception to throw during document lookup.</param>
+    /// <param name="documentView">The optional document view mock.</param>
+    /// <param name="documentRepository">The optional document repository mock.</param>
+    /// <param name="documentReader">The optional document reader mock.</param>
+    /// <param name="securitySessionRevision">The security-session revision owned by the presenter.</param>
+    /// <param name="storageService">The optional document storage service mock.</param>
+    /// <returns>A document presentation wired to the supplied or default test doubles.</returns>
     private static WorkspaceDocumentPresentation CreateDocumentPresentation(
         Guid documentId,
         Exception? openException = null,
@@ -5875,6 +6249,9 @@ public sealed class WorkspacePresentationTests
             hostedDocumentView);
     }
 
+    /// <summary>Creates an authenticated application security session for presentation tests.</summary>
+    /// <param name="securitySessionRevision">The authenticated session revision to expose.</param>
+    /// <returns>An application security session mock with the requested snapshot.</returns>
     private static IApplicationSecuritySession CreateAuthenticatedApplicationSecuritySession(
         long securitySessionRevision = 0)
     {
@@ -5891,34 +6268,58 @@ public sealed class WorkspacePresentationTests
         return applicationSecuritySession.Object;
     }
 
+    /// <summary>Creates a mock-backed workspace presentation view harness.</summary>
+    /// <returns>A harness containing a mock workspace presentation view.</returns>
     private static WorkspacePresentationViewHarness CreateViewHarness()
     {
         return new WorkspacePresentationViewHarness();
     }
 
+    /// <summary>Provides the mock workspace view used by presentation tests.</summary>
     private sealed class WorkspacePresentationViewHarness
     {
+        /// <summary>Initializes the view harness with a mock view.</summary>
         public WorkspacePresentationViewHarness()
         {
             View =
                 new Mock<IWorkspacePresentationView>();
         }
 
+        /// <summary>Gets the mock workspace presentation view.</summary>
         public Mock<IWorkspacePresentationView> View { get; }
     }
 
+    /// <summary>Captures structured log entries emitted by the tested component.</summary>
     private sealed class RecordingLogger<TCategory> : ILogger<TCategory>
     {
+        /// <summary>
+        /// Stores captured log entries in write order for inspection by test assertions.
+        /// </summary>
         private readonly List<RecordedLogEntry> _entries = [];
 
+        /// <summary>Gets the captured log entries.</summary>
         public IReadOnlyList<RecordedLogEntry> Entries => _entries;
 
+        /// <summary>Returns a no-op scope because the test logger does not track scopes.</summary>
+        /// <typeparam name="TState">The scope state type.</typeparam>
+        /// <param name="state">The state associated with the requested logging scope.</param>
+        /// <returns>A shared no-op disposable.</returns>
         public IDisposable? BeginScope<TState>(TState state)
             where TState : notnull =>
                 NoopDisposable.Instance;
 
+        /// <summary>Indicates that all log levels are enabled for test capture.</summary>
+        /// <param name="logLevel">The level being queried.</param>
+        /// <returns><see langword="true"/> for every log level.</returns>
         public bool IsEnabled(LogLevel logLevel) => true;
 
+        /// <summary>Captures a formatted message and its structured properties.</summary>
+        /// <typeparam name="TState">The structured log-state type.</typeparam>
+        /// <param name="logLevel">The severity of the captured entry.</param>
+        /// <param name="eventId">The associated logging event identifier.</param>
+        /// <param name="state">The structured log state.</param>
+        /// <param name="exception">The optional exception associated with the entry.</param>
+        /// <param name="formatter">The formatter used to create the rendered message.</param>
         public void Log<TState>(
             LogLevel logLevel,
             EventId eventId,
@@ -5948,16 +6349,26 @@ public sealed class WorkspacePresentationTests
         }
     }
 
+    /// <summary>
+    /// Represents one log entry captured by <see cref="RecordingLogger{TCategory}"/>.
+    /// </summary>
+    /// <param name="Level">The severity of the entry.</param>
+    /// <param name="Message">The formatted log message.</param>
+    /// <param name="Exception">The optional exception associated with the entry.</param>
+    /// <param name="Properties">The structured properties captured with the entry.</param>
     private sealed record RecordedLogEntry(
         LogLevel Level,
         string Message,
         Exception? Exception,
         IReadOnlyDictionary<string, object?> Properties);
 
+    /// <summary>Provides the no-op disposable returned by the recording logger.</summary>
     private sealed class NoopDisposable : IDisposable
     {
+        /// <summary>Gets the shared no-op disposable instance.</summary>
         public static NoopDisposable Instance { get; } = new();
 
+        /// <summary>Completes disposal without performing any action.</summary>
         public void Dispose()
         {
         }
