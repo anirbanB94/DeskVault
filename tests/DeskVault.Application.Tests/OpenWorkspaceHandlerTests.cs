@@ -8,8 +8,14 @@ using Moq;
 
 namespace DeskVault.Application.Tests;
 
+/// <summary>
+/// Covers loading persistent workspaces into the active registry and reconciling their document memberships.
+/// </summary>
 public sealed class OpenWorkspaceHandlerTests
 {
+    /// <summary>
+    /// Verifies that opening an already active workspace returns it without querying persistent storage.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_ReturnsAlreadyActive_WhenWorkspaceIsAlreadyActive()
     {
@@ -43,6 +49,9 @@ public sealed class OpenWorkspaceHandlerTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies that a missing persisted workspace is not added to the active workspace registry.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_ReturnsWorkspaceNotFound_WhenWorkspaceDoesNotExist()
     {
@@ -72,6 +81,9 @@ public sealed class OpenWorkspaceHandlerTests
             context.ActiveWorkspaceRegistry.Get(workspaceId));
     }
 
+    /// <summary>
+    /// Verifies that a workspace is activated with its memberships, last-active document and persisted revision intact.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_ActivatesWorkspace_WhenAllDocumentsExist()
     {
@@ -88,6 +100,7 @@ public sealed class OpenWorkspaceHandlerTests
         workspace.AddDocument(firstDocumentId);
         workspace.AddDocument(secondDocumentId);
         workspace.SetLastActiveDocument(secondDocumentId);
+        workspace = workspace.WithPersistedRevision(8L);
 
         context.WorkspaceRepository
             .Setup(
@@ -132,6 +145,10 @@ public sealed class OpenWorkspaceHandlerTests
             secondDocumentId,
             result.Workspace.LastActiveDocumentId);
 
+        Assert.Equal(
+            8L,
+            result.Workspace.Revision);
+
         Assert.Empty(result.MissingDocumentIds);
 
         Assert.Same(
@@ -139,6 +156,9 @@ public sealed class OpenWorkspaceHandlerTests
             context.ActiveWorkspaceRegistry.Get(workspace.Id));
     }
 
+    /// <summary>
+    /// Verifies that available documents are retained in their original positions when other workspace documents are missing.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_OpensRemainingDocuments_WhenSomeDocumentsAreMissing()
     {
@@ -223,6 +243,9 @@ public sealed class OpenWorkspaceHandlerTests
             context.ActiveWorkspaceRegistry.Get(workspace.Id));
     }
 
+    /// <summary>
+    /// Verifies that the last-active reference is cleared when its document cannot be restored.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_ClearsLastActiveDocument_WhenLastActiveDocumentIsMissing()
     {
@@ -279,6 +302,9 @@ public sealed class OpenWorkspaceHandlerTests
             result.MissingDocumentIds.Single());
     }
 
+    /// <summary>
+    /// Verifies that opening a workspace preserves membership order values even when the sequence contains gaps.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_PreservesWorkspaceMembershipOrderIncludingGaps()
     {
@@ -343,6 +369,11 @@ public sealed class OpenWorkspaceHandlerTests
         Assert.Empty(result.MissingDocumentIds);
     }
 
+    /// <summary>
+    /// Creates the workspace-opening handler using the dependencies from the supplied test context.
+    /// </summary>
+    /// <param name="context">The repository mocks and active workspace registry used by the test.</param>
+    /// <returns>A handler configured with the supplied test dependencies.</returns>
     private static OpenWorkspaceHandler CreateHandler(
         TestContext context)
     {
@@ -353,6 +384,10 @@ public sealed class OpenWorkspaceHandlerTests
             NullLogger<OpenWorkspaceHandler>.Instance);
     }
 
+    /// <summary>
+    /// Creates empty repository mocks and an active workspace registry for a test case.
+    /// </summary>
+    /// <returns>The mocked repositories and in-memory active workspace registry.</returns>
     private static TestContext CreateContext()
     {
         return new TestContext(
@@ -361,6 +396,11 @@ public sealed class OpenWorkspaceHandlerTests
             new ActiveWorkspaceRegistry());
     }
 
+    /// <summary>
+    /// Creates an imported document for mocked document-repository responses.
+    /// </summary>
+    /// <param name="documentId">The identifier assigned to the document.</param>
+    /// <returns>A restored imported document.</returns>
     private static Document CreateDocument(Guid documentId)
     {
         return Document.Restore(
@@ -373,6 +413,12 @@ public sealed class OpenWorkspaceHandlerTests
             DocumentStatus.Imported);
     }
 
+    /// <summary>
+    /// Holds the mocked repositories and active registry shared by workspace-opening tests.
+    /// </summary>
+    /// <param name="DocumentRepository">The mocked document repository.</param>
+    /// <param name="WorkspaceRepository">The mocked persistent workspace repository.</param>
+    /// <param name="ActiveWorkspaceRegistry">The in-memory registry of active workspaces.</param>
     private sealed record TestContext(
         Mock<IDocumentRepository> DocumentRepository,
         Mock<IWorkspaceRepository> WorkspaceRepository,

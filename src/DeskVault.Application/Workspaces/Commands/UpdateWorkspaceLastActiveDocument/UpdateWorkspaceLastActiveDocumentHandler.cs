@@ -11,10 +11,33 @@ namespace DeskVault.Application.Workspaces.Commands.UpdateWorkspaceLastActiveDoc
 /// </summary>
 public sealed class UpdateWorkspaceLastActiveDocumentHandler
 {
+    /// <summary>
+    /// Persists last-active-document changes using optimistic concurrency.
+    /// </summary>
     private readonly IWorkspaceRepository _workspaceRepository;
+
+    /// <summary>
+    /// Provides access to active workspace snapshots and their persisted replacements.
+    /// </summary>
     private readonly IActiveWorkspaceRegistry _activeWorkspaceRegistry;
+
+    /// <summary>
+    /// Records last-active-document update diagnostics.
+    /// </summary>
     private readonly ILogger<UpdateWorkspaceLastActiveDocumentHandler> _logger;
 
+    /// <summary>
+    /// Initializes the handler with its repository, registry, and logger.
+    /// </summary>
+    /// <param name="workspaceRepository">
+    /// The repository used to persist workspace changes.
+    /// </param>
+    /// <param name="activeWorkspaceRegistry">
+    /// The registry containing active workspace snapshots.
+    /// </param>
+    /// <param name="logger">
+    /// The logger used for operation diagnostics.
+    /// </param>
     public UpdateWorkspaceLastActiveDocumentHandler(
         IWorkspaceRepository workspaceRepository,
         IActiveWorkspaceRegistry activeWorkspaceRegistry,
@@ -43,10 +66,20 @@ public sealed class UpdateWorkspaceLastActiveDocumentHandler
     /// already unchanged, or could not be updated.
     /// </returns>
     /// <remarks>
-    /// The updated workspace is persisted before replacing the active
-    /// workspace registry entry. A failed or cancelled persistence
-    /// operation therefore does not publish the updated workspace state.
+    /// The repository conditionally updates the aggregate using its loaded
+    /// revision and returns the authoritative new revision. The active
+    /// registry is updated only after persistence succeeds and the
+    /// cancellation fence has been passed.
     /// </remarks>
+    /// <exception cref="DeskVault.Application.Workspaces.Exceptions.WorkspaceNotFoundException">
+    /// The persistent workspace no longer exists.
+    /// </exception>
+    /// <exception cref="DeskVault.Application.Workspaces.Exceptions.WorkspaceConcurrencyConflictException">
+    /// The active workspace snapshot contains a stale persisted revision.
+    /// </exception>
+    /// <exception cref="OverflowException">
+    /// The persisted revision cannot be incremented without overflowing.
+    /// </exception>
     public async Task<UpdateWorkspaceLastActiveDocumentResult> HandleAsync(
         UpdateWorkspaceLastActiveDocumentCommand command,
         CancellationToken cancellationToken = default)
@@ -104,6 +137,8 @@ public sealed class UpdateWorkspaceLastActiveDocumentHandler
                 "The active document has not changed.");
         }
 
+        // Build a detached candidate retaining the loaded revision so a
+        // stale update cannot mutate the active workspace snapshot.
         Workspace updatedWorkspace =
             Workspace.Restore(
                 workspace.Id,
@@ -112,27 +147,33 @@ public sealed class UpdateWorkspaceLastActiveDocumentHandler
                 workspace.TypeOfWorkspace,
                 workspace.Memberships,
                 workspace.LastActiveDocumentId,
-                workspace.LastUpdated);
+                workspace.LastUpdated,
+                workspace.Revision);
 
         updatedWorkspace.SetLastActiveDocument(
             command.DocumentId);
 
-        await _workspaceRepository.UpdateAsync(
-            updatedWorkspace,
-            cancellationToken);
+        // Submit the revision from the loaded snapshot. A stale snapshot
+        // must be rejected before its workspace state can be overwritten.
+        Workspace persistedWorkspace =
+            await _workspaceRepository.UpdateWithRevisionAsync(
+                updatedWorkspace,
+                cancellationToken);
 
+        // Retain the existing cancellation fence before publishing state.
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Publish the new in-memory state only after persistence succeeds.
+        // Publish only the repository-returned aggregate with its
+        // authoritative new persisted revision.
         _activeWorkspaceRegistry.Replace(
-            updatedWorkspace);
+            persistedWorkspace);
 
         _logger.LogInformation(
             LogMessages.WorkspaceLastActiveDocumentUpdateCompleted);
 
         return new UpdateWorkspaceLastActiveDocumentResult(
             UpdateWorkspaceLastActiveDocumentResultStatus.Success,
-            updatedWorkspace,
+            persistedWorkspace,
             "The active workspace document was updated.");
     }
 }

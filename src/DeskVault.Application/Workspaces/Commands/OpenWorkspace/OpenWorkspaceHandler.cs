@@ -5,13 +5,36 @@ using Microsoft.Extensions.Logging;
 
 namespace DeskVault.Application.Workspaces.Commands.OpenWorkspace;
 
+/// <summary>
+/// Handles requests to open saved workspace aggregates.
+/// </summary>
 public sealed class OpenWorkspaceHandler
 {
+    /// <summary>
+    /// Resolves document metadata referenced by persisted workspace memberships.
+    /// </summary>
     private readonly IDocumentRepository _documentRepository;
+    /// <summary>
+    /// Retrieves persisted workspace aggregates.
+    /// </summary>
     private readonly IWorkspaceRepository _workspaceRepository;
+    /// <summary>
+    /// Registers restored workspace aggregates as active in the current process.
+    /// </summary>
     private readonly IActiveWorkspaceRegistry _activeWorkspaceRegistry;
+    /// <summary>
+    /// Records workspace-opening diagnostics.
+    /// </summary>
     private readonly ILogger<OpenWorkspaceHandler> _logger;
 
+    /// <summary>
+    /// Initializes the handler with its document repository, workspace repository,
+    /// active registry, and logger.
+    /// </summary>
+    /// <param name="documentRepository">The repository used to resolve workspace documents.</param>
+    /// <param name="workspaceRepository">The repository used to retrieve persisted workspaces.</param>
+    /// <param name="activeWorkspaceRegistry">The registry used to register restored workspace aggregates.</param>
+    /// <param name="logger">The logger used for operation diagnostics.</param>
     public OpenWorkspaceHandler(
         IDocumentRepository documentRepository,
         IWorkspaceRepository workspaceRepository,
@@ -24,6 +47,16 @@ public sealed class OpenWorkspaceHandler
         _logger = logger;
     }
 
+    /// <summary>
+    /// Opens a saved workspace and registers its restored aggregate as active.
+    /// </summary>
+    /// <param name="command">The workspace-opening request.</param>
+    /// <param name="cancellationToken">The token used to cancel the operation.</param>
+    /// <returns>The result describing the workspace-opening outcome.</returns>
+    /// <remarks>
+    /// The persisted revision is retained in the restored aggregate so
+    /// subsequent mutations can be checked against the state that was loaded.
+    /// </remarks>
     public async Task<OpenWorkspaceResult> HandleAsync(
         OpenWorkspaceCommand command,
         CancellationToken cancellationToken = default)
@@ -62,6 +95,8 @@ public sealed class OpenWorkspaceHandler
                 "The workspace could not be found.");
         }
 
+        // Resolve persisted membership before publishing the aggregate.
+        // Missing documents are omitted and reported to the caller.
         var validMemberships = new List<WorkspaceDocumentMembership>();
         var missingDocumentIds = new List<Guid>();
 
@@ -83,6 +118,8 @@ public sealed class OpenWorkspaceHandler
             validMemberships.Add(membership);
         }
 
+        // Retain the last-active reference only when its document remains
+        // part of the membership restored for the active workspace.
         Guid? lastActiveDocumentId =
             workspace.LastActiveDocumentId;
 
@@ -95,6 +132,8 @@ public sealed class OpenWorkspaceHandler
             lastActiveDocumentId = null;
         }
 
+        // Preserve the persisted revision in the active snapshot for
+        // subsequent revision-checked workspace mutations.
         Workspace restoredWorkspace =
             Workspace.Restore(
                 workspace.Id,
@@ -103,7 +142,8 @@ public sealed class OpenWorkspaceHandler
                 workspace.TypeOfWorkspace,
                 validMemberships,
                 lastActiveDocumentId,
-                workspace.LastUpdated);
+                workspace.LastUpdated,
+                workspace.Revision);
 
         _activeWorkspaceRegistry.Add(restoredWorkspace);
 

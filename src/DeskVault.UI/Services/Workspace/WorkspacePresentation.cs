@@ -7,6 +7,7 @@ using DeskVault.Application.Workspaces.Commands.RenameWorkspace;
 using DeskVault.Application.Workspaces.Commands.SaveTemporaryWorkspace;
 using DeskVault.Application.Workspaces.Commands.UpdateWorkspaceDescription;
 using DeskVault.Application.Workspaces.Commands.UpdateWorkspaceLastActiveDocument;
+using DeskVault.Application.Workspaces.Exceptions;
 using DeskVault.Domain.Workspaces;
 using DeskVault.Shared.Extensions;
 using DeskVault.UI.Resources;
@@ -18,29 +19,116 @@ using DiagnosticOperationCodes = DeskVault.Shared.Resources.DiagnosticOperationC
 
 namespace DeskVault.UI.Services.Workspace;
 
+/// <summary>
+/// Coordinates the presentation of a workspace and its hosted document presentations.
+/// </summary>
+/// <remarks>
+/// Maintains workspace presentation state, manages child document presentations,
+/// and coordinates view events and application security-session changes.
+/// </remarks>
 public sealed class WorkspacePresentation : IDisposable
 {
+    /// <summary>
+    /// Creates the child document presentations hosted by this workspace.
+    /// </summary>
     private readonly IWorkspaceDocumentPresentationFactory _documentPresentationFactory;
+    /// <summary>
+    /// Retrieves document metadata used to populate workspace membership and presentations.
+    /// </summary>
     private readonly ListDocumentsHandler _listDocumentsHandler;
+    /// <summary>
+    /// Persists additions to a workspace's document membership.
+    /// </summary>
     private readonly AddDocumentToWorkspaceHandler _addDocumentToWorkspaceHandler;
+    /// <summary>
+    /// Persists removals from a workspace's document membership.
+    /// </summary>
     private readonly RemoveDocumentFromWorkspaceHandler _removeDocumentFromWorkspaceHandler;
+    /// <summary>
+    /// Persists workspace name changes.
+    /// </summary>
     private readonly RenameWorkspaceHandler _renameWorkspaceHandler;
+    /// <summary>
+    /// Converts a temporary workspace into a persistent workspace.
+    /// </summary>
     private readonly SaveTemporaryWorkspaceHandler _saveTemporaryWorkspaceHandler;
+    /// <summary>
+    /// Persists workspace description changes.
+    /// </summary>
     private readonly UpdateWorkspaceDescriptionHandler _updateWorkspaceDescriptionHandler;
+    /// <summary>
+    /// Displays workspace document-selection and detail dialogs.
+    /// </summary>
     private readonly IWorkspaceDialogService _dialogService;
+    /// <summary>
+    /// Provides the view hosted and controlled by this workspace presentation.
+    /// </summary>
     private readonly IWorkspacePresentationView _view;
+    /// <summary>
+    /// Records workspace presentation operations and safe failure diagnostics.
+    /// </summary>
     private readonly ILogger<WorkspacePresentation> _logger;
+    /// <summary>
+    /// Tracks the child document presentations owned by this workspace, keyed by document identifier.
+    /// </summary>
     private readonly Dictionary<Guid, WorkspaceDocumentPresentation> _documentPresentations = [];
+    /// <summary>
+    /// Holds the document identifiers belonging to the workspace membership displayed by this presentation.
+    /// </summary>
     private readonly HashSet<Guid> _workspaceDocumentIds = [];
+    /// <summary>
+    /// Indicates whether this presentation has begun disposal.
+    /// </summary>
     private bool _disposed;
+    /// <summary>
+    /// Supplies the authoritative application security-session snapshot.
+    /// </summary>
     private readonly IApplicationSecuritySession _applicationSecuritySession;
+    /// <summary>
+    /// Stores the security-session revision to which this presentation is permanently bound.
+    /// </summary>
     private readonly long _securitySessionRevision;
+    /// <summary>
+    /// Persists the last active document for this workspace.
+    /// </summary>
     private readonly UpdateWorkspaceLastActiveDocumentHandler _updateWorkspaceLastActiveDocumentHandler;
+    /// <summary>
+    /// Serializes registration of active-document persistence tasks.
+    /// </summary>
     private readonly Lock _activeDocumentPersistenceSync = new();
+    /// <summary>
+    /// Cancels pending workspace operations when the presentation is disposed or its session is revoked.
+    /// </summary>
     private readonly CancellationTokenSource _lifetimeCancellationTokenSource = new();
+    /// <summary>
+    /// Tracks the latest task in the ordered active-document persistence chain.
+    /// </summary>
     private Task _activeDocumentPersistenceTask = Task.CompletedTask;
+    /// <summary>
+    /// Fences persistence and activation work superseded by a later document selection.
+    /// </summary>
     private long _activeDocumentSelectionVersion;
 
+    /// <summary>
+    /// Initializes a workspace presentation and connects it to its view and application services.
+    /// </summary>
+    /// <param name="workspaceId">The identifier of the workspace.</param>
+    /// <param name="workspaceType">The initial workspace type.</param>
+    /// <param name="workspaceName">The workspace name, or <see langword="null"/> when unavailable.</param>
+    /// <param name="description">The workspace description, or <see langword="null"/> when unavailable.</param>
+    /// <param name="documentPresentationFactory">Creates presentations for documents hosted by the workspace.</param>
+    /// <param name="listDocumentsHandler">Retrieves documents available to the workspace.</param>
+    /// <param name="addDocumentToWorkspaceHandler">Adds documents to persistent workspace membership.</param>
+    /// <param name="removeDocumentFromWorkspaceHandler">Removes documents from persistent workspace membership.</param>
+    /// <param name="renameWorkspaceHandler">Persists workspace name changes.</param>
+    /// <param name="saveTemporaryWorkspaceHandler">Persists a temporary workspace as a persistent workspace.</param>
+    /// <param name="updateWorkspaceDescriptionHandler">Persists workspace description changes.</param>
+    /// <param name="updateWorkspaceLastActiveDocumentHandler">Persists the last active document selection.</param>
+    /// <param name="dialogService">Displays workspace-related dialogs.</param>
+    /// <param name="view">The view owned by this presentation.</param>
+    /// <param name="logger">Records workspace presentation diagnostics.</param>
+    /// <param name="applicationSecuritySession">Provides the current application security-session state.</param>
+    /// <param name="securitySessionRevision">The owning security-session revision, or <see langword="null"/> to capture the current revision.</param>
     public WorkspacePresentation(
         Guid workspaceId,
         WorkspaceType workspaceType,
@@ -131,45 +219,111 @@ public sealed class WorkspacePresentation : IDisposable
         }
     }
 
+    /// <summary>
+    /// Gets the identifier of the workspace represented by this presentation.
+    /// </summary>
     public Guid WorkspaceId { get; }
 
+    /// <summary>
+    /// Gets the current type of the workspace.
+    /// </summary>
     public WorkspaceType WorkspaceType { get; private set; }
 
+    /// <summary>
+    /// Gets whether the workspace is currently temporary.
+    /// </summary>
     public bool IsTemporary =>
         WorkspaceType == WorkspaceType.Temporary;
 
+    /// <summary>
+    /// Gets the current workspace name.
+    /// </summary>
     public string? WorkspaceName { get; private set; }
 
+    /// <summary>
+    /// Gets the current workspace description.
+    /// </summary>
     public string? WorkspaceDescription { get; private set; }
 
+    /// <summary>
+    /// Gets the current navigation mode of the workspace presentation.
+    /// </summary>
     public WorkspacePresentationNavigationMode NavigationMode { get; private set; } =
         WorkspacePresentationNavigationMode.Tabs;
 
+    /// <summary>
+    /// Gets the identifier of the currently active document, if one is active.
+    /// </summary>
     public Guid? ActiveDocumentId { get; private set; }
 
+    /// <summary>
+    /// Gets the document identifiers belonging to the current workspace membership.
+    /// </summary>
     public IReadOnlyCollection<Guid> WorkspaceDocumentIds =>
         _workspaceDocumentIds;
 
+    /// <summary>
+    /// Gets the identifiers of documents that currently have a presentation hosted by this workspace.
+    /// </summary>
     public IReadOnlyCollection<Guid> PresentedDocumentIds =>
         _documentPresentations.Keys;
 
+    /// <summary>
+    /// Gets the document presentations currently owned by this workspace presentation.
+    /// </summary>
     public IReadOnlyCollection<WorkspaceDocumentPresentation> DocumentPresentations =>
         _documentPresentations.Values;
 
+    /// <summary>
+    /// Gets the security-session revision that owns this presentation.
+    /// </summary>
     internal long SecuritySessionRevision => _securitySessionRevision;
 
+    /// <summary>
+    /// Gets whether this presentation has been disposed.
+    /// </summary>
     internal bool IsDisposed => _disposed;
 
+    /// <summary>
+    /// Occurs when a document presentation is removed from the workspace.
+    /// </summary>
     public event EventHandler<DocumentRemovedEventArgs> DocumentRemoved = null!;
 
+    /// <summary>
+    /// Occurs when the workspace document membership displayed by this presentation is updated.
+    /// </summary>
     public event EventHandler WorkspaceDocumentsUpdated = null!;
 
+    /// <summary>
+    /// Occurs when the workspace details held by this presentation are updated.
+    /// </summary>
     public event EventHandler WorkspaceDetailsUpdated = null!;
 
+    /// <summary>
+    /// Occurs when the workspace view requests deletion of the persistent workspace.
+    /// </summary>
     public event EventHandler WorkspaceDeleteRequested = null!;
 
+    /// <summary>
+    /// Occurs when the workspace view requests that the presentation be closed.
+    /// </summary>
     public event EventHandler WorkspaceCloseRequested = null!;
 
+    /// <summary>
+    /// Raised when a persistent workspace mutation is rejected because
+    /// its expected revision is no longer current.
+    /// </summary>
+    public event EventHandler<WorkspaceConcurrencyConflictEventArgs>
+        WorkspaceConcurrencyConflict = null!;
+
+    /// <summary>
+    /// Gets the presentation currently associated with a document.
+    /// </summary>
+    /// <param name="documentId">The identifier of the document.</param>
+    /// <returns>
+    /// The existing document presentation, or <see langword="null"/> when the document
+    /// does not currently have a presentation.
+    /// </returns>
     public WorkspaceDocumentPresentation? GetDocumentPresentation(
         Guid documentId)
     {
@@ -182,6 +336,11 @@ public sealed class WorkspacePresentation : IDisposable
                 : null;
     }
 
+    /// <summary>
+    /// Determines whether a document currently has a presentation hosted by this workspace.
+    /// </summary>
+    /// <param name="documentId">The identifier of the document.</param>
+    /// <returns><see langword="true"/> when the document is presented; otherwise, <see langword="false"/>.</returns>
     public bool ContainsDocument(Guid documentId)
     {
         ThrowIfDisposed();
@@ -189,6 +348,11 @@ public sealed class WorkspacePresentation : IDisposable
         return _documentPresentations.ContainsKey(documentId);
     }
 
+    /// <summary>
+    /// Determines whether a document belongs to the current workspace membership.
+    /// </summary>
+    /// <param name="documentId">The identifier of the document.</param>
+    /// <returns><see langword="true"/> when the document belongs to the workspace; otherwise, <see langword="false"/>.</returns>
     public bool IsWorkspaceDocument(Guid documentId)
     {
         ThrowIfDisposed();
@@ -196,6 +360,16 @@ public sealed class WorkspacePresentation : IDisposable
         return _workspaceDocumentIds.Contains(documentId);
     }
 
+    /// <summary>
+    /// Replaces the document membership held by this presentation and updates the view.
+    /// </summary>
+    /// <param name="documentIds">The document identifiers to include in the presentation's workspace membership.</param>
+    /// <param name="cancellationToken">A token used to cancel the document lookup.</param>
+    /// <returns>A task that represents the asynchronous update.</returns>
+    /// <remarks>
+    /// This method updates the presentation's in-memory membership and view.
+    /// It does not persist workspace membership changes.
+    /// </remarks>
     public async Task SetWorkspaceDocumentsAsync(
         IEnumerable<Guid> documentIds,
         CancellationToken cancellationToken = default)
@@ -262,6 +436,12 @@ public sealed class WorkspacePresentation : IDisposable
             workspaceDocuments);
     }
 
+    /// <summary>
+    /// Opens a document asynchronously and activates its presentation in the workspace.
+    /// </summary>
+    /// <param name="documentId">The identifier of the document to open.</param>
+    /// <param name="cancellationToken">A token used to cancel the open operation.</param>
+    /// <returns>A task that represents the asynchronous open operation.</returns>
     public Task OpenDocumentAsync(
         Guid documentId,
         CancellationToken cancellationToken = default)
@@ -272,6 +452,19 @@ public sealed class WorkspacePresentation : IDisposable
             cancellationToken);
     }
 
+    // Opens and hosts a child presentation while fencing asynchronous
+    // completion to the security session that started the operation.
+    /// <summary>
+    /// Opens and hosts a child document presentation within this workspace.
+    /// </summary>
+    /// <param name="documentId">The identifier of the document to open.</param>
+    /// <param name="activate">Whether to activate the document after it is hosted.</param>
+    /// <param name="cancellationToken">A token used to cancel the open operation.</param>
+    /// <returns>A task representing the asynchronous open operation.</returns>
+    /// <remarks>
+    /// The operation is bound to the initiating security-session revision. A newly created
+    /// child presentation is removed when opening or hosting fails.
+    /// </remarks>
     private async Task OpenDocumentCoreAsync(
         Guid documentId,
         bool activate,
@@ -375,6 +568,11 @@ public sealed class WorkspacePresentation : IDisposable
         }
     }
 
+    /// <summary>
+    /// Creates or retrieves a document presentation, hosts it, and activates it.
+    /// </summary>
+    /// <param name="documentId">The identifier of the document to present.</param>
+    /// <returns>The document presentation hosted by this workspace.</returns>
     public WorkspaceDocumentPresentation OpenDocument(
         Guid documentId)
     {
@@ -417,6 +615,14 @@ public sealed class WorkspacePresentation : IDisposable
         }
     }
 
+    /// <summary>
+    /// Activates an already presented document.
+    /// </summary>
+    /// <param name="documentId">The identifier of the document to activate.</param>
+    /// <returns>
+    /// <see langword="true"/> when the document is activated; otherwise,
+    /// <see langword="false"/> when it is not presented or protected access is unavailable.
+    /// </returns>
     public bool ActivateDocument(Guid documentId)
     {
         ThrowIfDisposed();
@@ -437,6 +643,13 @@ public sealed class WorkspacePresentation : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// Activates the workspace and attempts to activate its current active document.
+    /// </summary>
+    /// <returns>
+    /// <see langword="true"/> when the active document is activated; otherwise,
+    /// <see langword="false"/> when protected access is unavailable or no active document can be activated.
+    /// </returns>
     public bool Activate()
     {
         ThrowIfDisposed();
@@ -459,6 +672,13 @@ public sealed class WorkspacePresentation : IDisposable
         return ActivateDocument(documentId);
     }
 
+    /// <summary>
+    /// Changes the navigation mode used by the workspace presentation.
+    /// </summary>
+    /// <param name="navigationMode">The navigation mode to apply.</param>
+    /// <remarks>
+    /// Navigation-mode changes are ignored for temporary workspaces.
+    /// </remarks>
     public void SetNavigationMode(
         WorkspacePresentationNavigationMode navigationMode)
     {
@@ -485,6 +705,18 @@ public sealed class WorkspacePresentation : IDisposable
             navigationMode);
     }
 
+    /// <summary>
+    /// Removes and disposes the document presentation associated with an identifier.
+    /// </summary>
+    /// <param name="documentId">The identifier of the document presentation to close.</param>
+    /// <returns>
+    /// <see langword="true"/> when a presentation was found and removed; otherwise,
+    /// <see langword="false"/> when no presentation was registered for the identifier.
+    /// </returns>
+    /// <remarks>
+    /// Cleanup operations are attempted independently. The first cleanup failure
+    /// is rethrown after the remaining applicable cleanup operations have been attempted.
+    /// </remarks>
     public bool CloseDocumentPresentation(
         Guid documentId)
     {
@@ -556,6 +788,13 @@ public sealed class WorkspacePresentation : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// Releases the workspace view, child document presentations, and associated event subscriptions.
+    /// </summary>
+    /// <remarks>
+    /// Disposal is idempotent. Cleanup is attempted for all owned resources even when
+    /// an individual cleanup operation fails.
+    /// </remarks>
     public void Dispose()
     {
         if (_disposed)
@@ -665,6 +904,16 @@ public sealed class WorkspacePresentation : IDisposable
         }
     }
 
+    // Reuses an existing child or registers a newly created presentation
+    // and attaches its removal notification before returning it.
+    /// <summary>
+    /// Retrieves an existing child presentation or creates and registers a new one.
+    /// </summary>
+    /// <param name="documentId">The identifier of the document to present.</param>
+    /// <returns>The registered document presentation.</returns>
+    /// <remarks>
+    /// Attaches the child removal notification before registering the presentation.
+    /// </remarks>
     private WorkspaceDocumentPresentation GetOrCreateDocumentPresentation(
         Guid documentId)
     {
@@ -690,6 +939,17 @@ public sealed class WorkspacePresentation : IDisposable
         return presentation;
     }
 
+    // Rolls back a partially created child presentation without replacing
+    // the original failure that caused the open or hosting operation to fail.
+    /// <summary>
+    /// Removes and disposes a child presentation whose creation or hosting operation failed.
+    /// </summary>
+    /// <param name="documentId">The identifier under which the child presentation was registered.</param>
+    /// <param name="presentation">The child presentation being rolled back.</param>
+    /// <remarks>
+    /// Removes the registration only when it still refers to the supplied instance.
+    /// Cleanup failures are logged without replacing the original operation failure.
+    /// </remarks>
     private void RemoveFailedDocumentPresentation(
         Guid documentId,
         WorkspaceDocumentPresentation presentation)
@@ -747,6 +1007,10 @@ public sealed class WorkspacePresentation : IDisposable
         }
     }
 
+    /// <summary>
+    /// Activates a hosted document in the workspace view and updates the active document identifier.
+    /// </summary>
+    /// <param name="documentId">The identifier of the document to activate.</param>
     private void ActivateDocumentPresentation(
         Guid documentId)
     {
@@ -756,6 +1020,18 @@ public sealed class WorkspacePresentation : IDisposable
         ActiveDocumentId = documentId;
     }
 
+    // Chains active-document persistence requests so their writes are
+    // processed in selection order.
+    /// <summary>
+    /// Adds an active-document persistence request to the ordered persistence chain.
+    /// </summary>
+    /// <param name="documentId">The identifier of the selected document.</param>
+    /// <param name="expectedSessionRevision">The security-session revision that initiated the selection.</param>
+    /// <param name="selectionVersion">The selection version assigned to this request.</param>
+    /// <returns>The task representing this persistence request.</returns>
+    /// <remarks>
+    /// Each request is chained after the preceding request so persistence follows selection order.
+    /// </remarks>
     private Task PersistActiveDocumentSelectionAsync(
         Guid documentId,
         long expectedSessionRevision,
@@ -774,6 +1050,20 @@ public sealed class WorkspacePresentation : IDisposable
         }
     }
 
+    // Persists a selection only while its selection version, active document
+    // and owning security-session revision remain current.
+    /// <summary>
+    /// Persists an active-document selection after the preceding persistence request completes.
+    /// </summary>
+    /// <param name="previousPersistenceTask">The preceding task in the persistence chain.</param>
+    /// <param name="documentId">The identifier of the selected document.</param>
+    /// <param name="expectedSessionRevision">The security-session revision that initiated the selection.</param>
+    /// <param name="selectionVersion">The selection version assigned to this request.</param>
+    /// <returns>A task representing the conditional persistence operation.</returns>
+    /// <remarks>
+    /// Writes only while the selection version, active document and owning session remain current.
+    /// A revision conflict is forwarded to the workspace owner instead of being left unobserved.
+    /// </remarks>
     private async Task PersistActiveDocumentSelectionAfterAsync(
         Task previousPersistenceTask,
         Guid documentId,
@@ -806,11 +1096,25 @@ public sealed class WorkspacePresentation : IDisposable
             return;
         }
 
-        await _updateWorkspaceLastActiveDocumentHandler.HandleAsync(
-            new UpdateWorkspaceLastActiveDocumentCommand(
-                WorkspaceId,
-                documentId),
-            cancellationToken);
+        try
+        {
+            await _updateWorkspaceLastActiveDocumentHandler.HandleAsync(
+                new UpdateWorkspaceLastActiveDocumentCommand(
+                    WorkspaceId,
+                    documentId),
+                cancellationToken);
+        }
+        catch (WorkspaceConcurrencyConflictException exception)
+        {
+            // Active-document selection is persisted asynchronously.
+            // Surface the conflict rather than leaving it as an unobserved
+            // failed selection task.
+            NotifyWorkspaceConcurrencyConflict(
+                exception,
+                expectedSessionRevision);
+
+            return;
+        }
 
         if (!IsSessionRevisionCurrent(expectedSessionRevision) ||
             selectionVersion !=
@@ -821,6 +1125,15 @@ public sealed class WorkspacePresentation : IDisposable
         }
     }
 
+    /// <summary>
+    /// Adds the documents selected for a persistent workspace.
+    /// </summary>
+    /// <param name="sender">The object that raised the request.</param>
+    /// <param name="e">The event data.</param>
+    /// <remarks>
+    /// Stops processing the selected documents after the first revision conflict
+    /// and notifies the workspace owner so the user can choose an explicit refresh.
+    /// </remarks>
     private async void OnAddDocumentsRequested(
         object? sender,
         EventArgs e)
@@ -935,6 +1248,14 @@ public sealed class WorkspacePresentation : IDisposable
                     EventArgs.Empty);
             }
         }
+        catch (WorkspaceConcurrencyConflictException exception)
+        {
+            // Stop processing selected documents after the first conflict.
+            // The owner can offer an explicit refresh; no selection is replayed.
+            NotifyWorkspaceConcurrencyConflict(
+                exception,
+                operationSnapshot.Revision);
+        }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             // Do not report an obsolete operation as a current-session failure.
@@ -954,6 +1275,15 @@ public sealed class WorkspacePresentation : IDisposable
         }
     }
 
+    /// <summary>
+    /// Removes the documents selected for removal from a persistent workspace.
+    /// </summary>
+    /// <param name="sender">The object that raised the request.</param>
+    /// <param name="e">The event data.</param>
+    /// <remarks>
+    /// Stops processing the selected removals after the first revision conflict
+    /// and forwards the conflict to the workspace owner.
+    /// </remarks>
     private async void OnRemoveDocumentsRequested(
         object? sender,
         EventArgs e)
@@ -1054,6 +1384,13 @@ public sealed class WorkspacePresentation : IDisposable
                 this,
                 EventArgs.Empty);
         }
+        catch (WorkspaceConcurrencyConflictException exception)
+        {
+            // Stop processing selected removals after the first conflict.
+            NotifyWorkspaceConcurrencyConflict(
+                exception,
+                operationSnapshot.Revision);
+        }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             if (!IsSessionRevisionCurrent(operationSnapshot.Revision))
@@ -1072,6 +1409,11 @@ public sealed class WorkspacePresentation : IDisposable
         }
     }
 
+    /// <summary>
+    /// Forwards a document-removal request from the active document in a temporary workspace.
+    /// </summary>
+    /// <param name="sender">The object that raised the request.</param>
+    /// <param name="e">The event data.</param>
     private void OnRemoveDocumentRequested(
         object? sender,
         EventArgs e)
@@ -1093,6 +1435,15 @@ public sealed class WorkspacePresentation : IDisposable
         presentation.Presenter.RequestRemoveDocument();
     }
 
+    /// <summary>
+    /// Saves the temporary workspace as a persistent workspace using the supplied workspace details.
+    /// </summary>
+    /// <param name="sender">The object that raised the request.</param>
+    /// <param name="e">The event data.</param>
+    /// <remarks>
+    /// Revalidates the owning security-session revision after the modal dialog and
+    /// asynchronous persistence operation before updating the presentation.
+    /// </remarks>
     private async void OnSaveAsWorkspaceRequested(
         object? sender,
         EventArgs e)
@@ -1194,6 +1545,11 @@ public sealed class WorkspacePresentation : IDisposable
         }
     }
 
+    /// <summary>
+    /// Requests document information from the active child document presentation.
+    /// </summary>
+    /// <param name="sender">The object that raised the request.</param>
+    /// <param name="e">The event data.</param>
     private void OnDocumentInformationRequested(
         object? sender,
         EventArgs e)
@@ -1209,6 +1565,11 @@ public sealed class WorkspacePresentation : IDisposable
         presentation?.Presenter.ShowDocumentInformation();
     }
 
+    /// <summary>
+    /// Starts the workspace-details update flow for a persistent workspace.
+    /// </summary>
+    /// <param name="sender">The object that raised the request.</param>
+    /// <param name="e">The event data.</param>
     private void OnUpdateWorkspaceDetailsRequested(
         object? sender,
         EventArgs e)
@@ -1222,6 +1583,16 @@ public sealed class WorkspacePresentation : IDisposable
         UpdateWorkspaceDetailsAsync();
     }
 
+    // Applies the requested workspace detail changes and stops processing
+    // further fields when a revision conflict is detected.
+    /// <summary>
+    /// Collects workspace detail changes and applies the changed fields to persistence.
+    /// </summary>
+    /// <remarks>
+    /// Applies name and description changes sequentially. When a mutation reports
+    /// a revision conflict, the remaining field update is not attempted and the
+    /// conflict is forwarded to the workspace owner.
+    /// </remarks>
     private async void UpdateWorkspaceDetailsAsync()
     {
         ApplicationSecuritySessionSnapshot operationSnapshot =
@@ -1358,6 +1729,14 @@ public sealed class WorkspacePresentation : IDisposable
                     WorkspaceId);
             }
         }
+        catch (WorkspaceConcurrencyConflictException exception)
+        {
+            // Do not continue applying the other field after a conflict.
+            // The owner will decide whether to reload the latest aggregate.
+            NotifyWorkspaceConcurrencyConflict(
+                exception,
+                operationSnapshot.Revision);
+        }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             if (!IsSessionRevisionCurrent(operationSnapshot.Revision))
@@ -1376,6 +1755,15 @@ public sealed class WorkspacePresentation : IDisposable
         }
     }
 
+    /// <summary>
+    /// Raises the workspace deletion request for the owning presenter.
+    /// </summary>
+    /// <param name="sender">The object that raised the request.</param>
+    /// <param name="e">The event data.</param>
+    /// <remarks>
+    /// Deletion is handled by the workspace owner; this presentation does not
+    /// delete the persisted workspace itself.
+    /// </remarks>
     private void OnDeleteWorkspaceRequested(
         object? sender,
         EventArgs e)
@@ -1391,6 +1779,11 @@ public sealed class WorkspacePresentation : IDisposable
             EventArgs.Empty);
     }
 
+    /// <summary>
+    /// Raises a request for the owning presenter to close this workspace presentation.
+    /// </summary>
+    /// <param name="sender">The object that raised the request.</param>
+    /// <param name="e">The event data.</param>
     private void OnCloseWorkspaceRequested(
         object? sender,
         EventArgs e)
@@ -1405,6 +1798,11 @@ public sealed class WorkspacePresentation : IDisposable
             EventArgs.Empty);
     }
 
+    /// <summary>
+    /// Raises a workspace-close request when the active document requests closure in a temporary workspace.
+    /// </summary>
+    /// <param name="sender">The object that raised the request.</param>
+    /// <param name="e">The event data.</param>
     private void OnCloseDocumentRequested(
         object? sender,
         EventArgs e)
@@ -1420,6 +1818,17 @@ public sealed class WorkspacePresentation : IDisposable
             EventArgs.Empty);
     }
 
+    // Loads a document when necessary, then activates and persists it only
+    // if the user's selection has not been superseded by a later selection.
+    /// <summary>
+    /// Activates the selected workspace document and persists it as the last active document.
+    /// </summary>
+    /// <param name="sender">The object that raised the activation event.</param>
+    /// <param name="e">The activated document identifier.</param>
+    /// <remarks>
+    /// Uses a selection version and the owning security-session revision to prevent
+    /// a slower, superseded activation from replacing a later document selection.
+    /// </remarks>
     private async void OnDocumentActivated(
         object? sender,
         DocumentActivatedEventArgs e)
@@ -1505,6 +1914,12 @@ public sealed class WorkspacePresentation : IDisposable
         }
     }
 
+    /// <summary>
+    /// Applies a navigation-mode change raised by the workspace view.
+    /// </summary>
+    /// <param name="sender">The object that raised the event.</param>
+    /// <param name="e">The selected navigation mode.</param>
+    /// <remarks>Navigation-mode changes are ignored for temporary workspaces.</remarks>
     private void OnNavigationModeChanged(
         object? sender,
         NavigationModeChangedEventArgs e)
@@ -1517,6 +1932,15 @@ public sealed class WorkspacePresentation : IDisposable
         NavigationMode = e.NavigationMode;
     }
 
+    /// <summary>
+    /// Handles removal of a child document presentation and updates workspace membership notifications.
+    /// </summary>
+    /// <param name="sender">The child document presenter that raised the removal event.</param>
+    /// <param name="e">The event data.</param>
+    /// <remarks>
+    /// Closes the matching child presentation, removes its identifier from the
+    /// in-memory membership and notifies the workspace owner of the removal.
+    /// </remarks>
     private void OnDocumentRemoved(
         object? sender,
         EventArgs e)
@@ -1564,6 +1988,10 @@ public sealed class WorkspacePresentation : IDisposable
         }
     }
 
+    /// <summary>
+    /// Retrieves the child presentation associated with the active document.
+    /// </summary>
+    /// <returns>The active document presentation, or <see langword="null"/> when no document is active.</returns>
     private WorkspaceDocumentPresentation? GetActiveDocumentPresentation()
     {
         if (ActiveDocumentId is not Guid documentId)
@@ -1575,6 +2003,13 @@ public sealed class WorkspacePresentation : IDisposable
             documentId);
     }
 
+    /// <summary>
+    /// Invalidates this presentation when its owning security session is revoked or superseded.
+    /// </summary>
+    /// <param name="notification">The security-session snapshot that triggered the notification.</param>
+    /// <remarks>
+    /// Cancels pending work and schedules disposal on the workspace view's owning UI thread.
+    /// </remarks>
     private void OnApplicationSecuritySessionStateChanged(
         ApplicationSecuritySessionSnapshot notification)
     {
@@ -1635,12 +2070,21 @@ public sealed class WorkspacePresentation : IDisposable
         }
     }
 
+    /// <summary>
+    /// Determines whether the security session that owns this presentation still permits protected access.
+    /// </summary>
+    /// <returns><see langword="true"/> when the owning session remains authorized; otherwise, <see langword="false"/>.</returns>
     private bool IsProtectedAccessAvailable()
     {
         return IsSessionRevisionCurrent(
             _securitySessionRevision);
     }
 
+    /// <summary>
+    /// Determines whether the supplied revision matches this presentation's currently authorized session.
+    /// </summary>
+    /// <param name="expectedRevision">The security-session revision to validate.</param>
+    /// <returns><see langword="true"/> when the presentation is active and the revision is current; otherwise, <see langword="false"/>.</returns>
     private bool IsSessionRevisionCurrent(
         long expectedRevision)
     {
@@ -1657,41 +2101,147 @@ public sealed class WorkspacePresentation : IDisposable
                currentSnapshot.Revision == _securitySessionRevision;
     }
 
+    /// <summary>
+    /// Throws when this workspace presentation has already been disposed.
+    /// </summary>
+    /// <exception cref="ObjectDisposedException">The workspace presentation has been disposed.</exception>
     private void ThrowIfDisposed()
     {
         ObjectDisposedException.ThrowIf(
             _disposed,
             this);
     }
+
+    // Forwards a persistence conflict only while the presentation remains
+    // authorized by the security-session revision that owns it.
+    /// <summary>
+    /// Raises the workspace concurrency-conflict event while the originating security session remains valid.
+    /// </summary>
+    /// <param name="exception">The persistence conflict containing the expected and current workspace revisions.</param>
+    /// <param name="expectedSessionRevision">The security-session revision that initiated the failed mutation.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="exception"/> is <see langword="null"/>.</exception>
+    private void NotifyWorkspaceConcurrencyConflict(
+        WorkspaceConcurrencyConflictException exception,
+        long expectedSessionRevision)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+
+        // Do not forward a conflict from a revoked or superseded session.
+        if (!IsSessionRevisionCurrent(expectedSessionRevision))
+        {
+            return;
+        }
+
+        WorkspaceConcurrencyConflict?.Invoke(
+            this,
+            new WorkspaceConcurrencyConflictEventArgs(
+                exception.WorkspaceId,
+                exception.ExpectedRevision,
+                exception.CurrentRevision));
+    }
 }
 
+/// <summary>
+/// Provides the identifier of a document removed from a workspace presentation.
+/// </summary>
 public sealed class DocumentRemovedEventArgs : EventArgs
 {
+    /// <summary>
+    /// Initializes event arguments for a removed document.
+    /// </summary>
+    /// <param name="documentId">The identifier of the removed document.</param>
     public DocumentRemovedEventArgs(Guid documentId)
     {
         DocumentId = documentId;
     }
 
+    /// <summary>
+    /// Gets the identifier of the document associated with the event.
+    /// </summary>
     public Guid DocumentId { get; }
 }
 
+/// <summary>
+/// Provides the identifier of a document activated in a workspace presentation.
+/// </summary>
 public sealed class DocumentActivatedEventArgs : EventArgs
 {
+    /// <summary>
+    /// Initializes event arguments for an activated document.
+    /// </summary>
+    /// <param name="documentId">The identifier of the activated document.</param>
     public DocumentActivatedEventArgs(Guid documentId)
     {
         DocumentId = documentId;
     }
 
+    /// <summary>
+    /// Gets the identifier of the document associated with the event.
+    /// </summary>
     public Guid DocumentId { get; }
 }
 
+/// <summary>
+/// Provides the navigation mode selected for a workspace presentation.
+/// </summary>
 public sealed class NavigationModeChangedEventArgs : EventArgs
 {
+    /// <summary>
+    /// Initializes event arguments for a workspace navigation-mode change.
+    /// </summary>
+    /// <param name="navigationMode">The navigation mode selected by the user.</param>
     public NavigationModeChangedEventArgs(
         WorkspacePresentationNavigationMode navigationMode)
     {
         NavigationMode = navigationMode;
     }
 
+    /// <summary>
+    /// Gets the navigation mode associated with the event.
+    /// </summary>
     public WorkspacePresentationNavigationMode NavigationMode { get; }
+}
+
+/// <summary>
+/// Provides the workspace revision details associated with a concurrency
+/// conflict surfaced by a workspace presentation.
+/// </summary>
+public sealed class WorkspaceConcurrencyConflictEventArgs : EventArgs
+{
+    /// <summary>
+    /// Initializes the event arguments for a workspace concurrency conflict.
+    /// </summary>
+    /// <param name="workspaceId">
+    /// The identifier of the affected workspace.
+    /// </param>
+    /// <param name="expectedRevision">
+    /// The revision supplied by the rejected caller.
+    /// </param>
+    /// <param name="currentRevision">
+    /// The authoritative persisted revision at conflict detection.
+    /// </param>
+    public WorkspaceConcurrencyConflictEventArgs(
+        Guid workspaceId,
+        long expectedRevision,
+        long currentRevision)
+    {
+        WorkspaceId = workspaceId;
+        ExpectedRevision = expectedRevision;
+        CurrentRevision = currentRevision;
+    }
+
+    /// <summary>
+    /// Gets the identifier of the affected workspace.
+    /// </summary>
+    public Guid WorkspaceId { get; }
+
+    /// <summary>
+    /// Gets the revision supplied by the rejected caller.
+    /// </summary>
+    public long ExpectedRevision { get; }
+
+    /// <summary>
+    /// Gets the authoritative persisted revision at conflict detection.
+    /// </summary>
+    public long CurrentRevision { get; }
 }

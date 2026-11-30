@@ -15,7 +15,7 @@ namespace DeskVault.Infrastructure.Persistence.Migrations
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "10.0.12");
+            modelBuilder.HasAnnotation("ProductVersion", "10.0.15");
 
             modelBuilder.Entity("DeskVault.Infrastructure.Persistence.Entities.DocumentChunkEntity", b =>
                 {
@@ -181,6 +181,11 @@ namespace DeskVault.Infrastructure.Persistence.Migrations
                     b.Property<string>("Name")
                         .HasMaxLength(260)
                         .HasColumnType("TEXT");
+
+                    b.Property<long>("Revision")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(0L);
 
                     b.Property<int>("Type")
                         .HasColumnType("INTEGER");

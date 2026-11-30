@@ -1,5 +1,6 @@
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Workspaces.Commands.AddDocumentToWorkspace;
+using DeskVault.Application.Workspaces.Exceptions;
 using DeskVault.Domain.Documents;
 using DeskVault.Domain.Workspaces;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -7,8 +8,14 @@ using Moq;
 
 namespace DeskVault.Application.Tests;
 
+/// <summary>
+/// Covers adding documents to active workspaces, including persistence, revision handling and conflict behavior.
+/// </summary>
 public sealed class AddDocumentToWorkspaceHandlerTests
 {
+    /// <summary>
+    /// Verifies that an inactive workspace is rejected before the document repository is queried.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_WhenWorkspaceIsNotActive_ReturnsWorkspaceNotFound()
     {
@@ -33,6 +40,9 @@ public sealed class AddDocumentToWorkspaceHandlerTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies that a missing document is reported without changing or persisting workspace membership.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_WhenDocumentDoesNotExist_ReturnsDocumentNotFound()
     {
@@ -62,12 +72,15 @@ public sealed class AddDocumentToWorkspaceHandlerTests
         Assert.Empty(workspace.Memberships);
 
         context.WorkspaceRepository.Verify(
-            repository => repository.UpdateAsync(
+            repository => repository.UpdateWithRevisionAsync(
                 It.IsAny<Workspace>(),
                 It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies that an existing membership is left unchanged without another document lookup or persistence.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_WhenDocumentIsAlreadyMember_ReturnsAlreadyMember()
     {
@@ -98,12 +111,15 @@ public sealed class AddDocumentToWorkspaceHandlerTests
             Times.Never);
 
         context.WorkspaceRepository.Verify(
-            repository => repository.UpdateAsync(
+            repository => repository.UpdateWithRevisionAsync(
                 It.IsAny<Workspace>(),
                 It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies that adding a document to a temporary workspace updates its in-memory membership only.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_WhenAddingToTemporaryWorkspace_AddsMembershipWithoutPersistence()
     {
@@ -136,12 +152,15 @@ public sealed class AddDocumentToWorkspaceHandlerTests
         Assert.Equal(0, membership.Order);
 
         context.WorkspaceRepository.Verify(
-            repository => repository.UpdateAsync(
+            repository => repository.UpdateWithRevisionAsync(
                 It.IsAny<Workspace>(),
                 It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies that a persistent membership addition uses the caller's expected revision and publishes the committed revision.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_WhenAddingToPersistentWorkspace_PersistsAndReplacesActiveWorkspace()
     {
@@ -150,6 +169,7 @@ public sealed class AddDocumentToWorkspaceHandlerTests
             "Test Workspace");
 
         workspace.AddDocument(Guid.NewGuid());
+        workspace = workspace.WithPersistedRevision(7L);
 
         var context = CreateContext(workspace);
 
@@ -166,12 +186,16 @@ public sealed class AddDocumentToWorkspaceHandlerTests
 
         context.WorkspaceRepository
             .Setup(
-                repository => repository.UpdateAsync(
+                repository => repository.UpdateWithRevisionAsync(
                     It.IsAny<Workspace>(),
                     It.IsAny<CancellationToken>()))
             .Callback<Workspace, CancellationToken>(
                 (updatedWorkspace, _) =>
-                    persistedWorkspace = updatedWorkspace);
+                    persistedWorkspace = updatedWorkspace)
+            .ReturnsAsync(
+                (Workspace updatedWorkspace, CancellationToken _) =>
+                    updatedWorkspace.WithPersistedRevision(
+                        checked(updatedWorkspace.Revision + 1)));
 
         var command = new AddDocumentToWorkspaceCommand(
             workspace.Id,
@@ -186,6 +210,12 @@ public sealed class AddDocumentToWorkspaceHandlerTests
         Assert.NotNull(result.Workspace);
         Assert.NotSame(workspace, result.Workspace);
         Assert.NotNull(persistedWorkspace);
+
+        // The repository receives the original expected revision.
+        Assert.Equal(7L, persistedWorkspace.Revision);
+
+        // The returned aggregate carries the newly committed revision.
+        Assert.Equal(8L, result.Workspace.Revision);
 
         Assert.Equal(
             workspace.Id,
@@ -209,12 +239,21 @@ public sealed class AddDocumentToWorkspaceHandlerTests
             Times.Once);
 
         context.WorkspaceRepository.Verify(
-            repository => repository.UpdateAsync(
-                It.IsAny<Workspace>(),
+            repository => repository.UpdateWithRevisionAsync(
+                It.Is<Workspace>(
+                    candidate =>
+                        candidate.Id == workspace.Id &&
+                        candidate.Revision == 7L &&
+                        candidate.Memberships.Any(
+                            membership =>
+                                membership.DocumentId == documentId)),
                 It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies that a persistence failure leaves the original active workspace registered and unchanged.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_WhenPersistenceFails_DoesNotReplaceActiveWorkspace()
     {
@@ -235,7 +274,7 @@ public sealed class AddDocumentToWorkspaceHandlerTests
 
         context.WorkspaceRepository
             .Setup(
-                repository => repository.UpdateAsync(
+                repository => repository.UpdateWithRevisionAsync(
                     It.IsAny<Workspace>(),
                     It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("Persistence failed."));
@@ -254,6 +293,94 @@ public sealed class AddDocumentToWorkspaceHandlerTests
         Assert.Empty(workspace.Memberships);
     }
 
+    /// <summary>
+    /// Verifies that a stale membership addition propagates the conflict
+    /// and does not replace the active workspace snapshot.
+    /// </summary>
+    [Fact]
+    public async Task HandleAsync_WhenRevisionConflictOccurs_PropagatesConflictAndPreservesActiveWorkspace()
+    {
+        // Arrange
+        Workspace workspace =
+            Workspace.CreatePersistent(
+                Guid.NewGuid(),
+                "Test Workspace");
+
+        Guid existingDocumentId = Guid.NewGuid();
+        Guid documentToAdd = Guid.NewGuid();
+
+        workspace.AddDocument(existingDocumentId);
+        workspace = workspace.WithPersistedRevision(7L);
+
+        var context = CreateContext(workspace);
+
+        context.DocumentRepository
+            .Setup(
+                repository => repository.GetByIdAsync(
+                    documentToAdd,
+                    It.IsAny<CancellationToken>()))
+            .ReturnsAsync(CreateDocument(documentToAdd));
+
+        var conflict =
+            new WorkspaceConcurrencyConflictException(
+                workspace.Id,
+                7L,
+                8L);
+
+        context.WorkspaceRepository
+            .Setup(
+                repository => repository.UpdateWithRevisionAsync(
+                    It.IsAny<Workspace>(),
+                    It.IsAny<CancellationToken>()))
+            .ThrowsAsync(conflict);
+
+        var command = new AddDocumentToWorkspaceCommand(
+            workspace.Id,
+            documentToAdd);
+
+        // Act
+        WorkspaceConcurrencyConflictException exception =
+            await Assert.ThrowsAsync<WorkspaceConcurrencyConflictException>(
+                () => context.Handler.HandleAsync(
+                    command,
+                    TestContext.Current.CancellationToken));
+
+        // Assert
+        Assert.Same(conflict, exception);
+        Assert.Equal(7L, exception.ExpectedRevision);
+        Assert.Equal(8L, exception.CurrentRevision);
+
+        // The original active snapshot remains unchanged.
+        Assert.Single(workspace.Memberships);
+        Assert.Contains(
+            workspace.Memberships,
+            membership =>
+                membership.DocumentId == existingDocumentId);
+        Assert.Equal(7L, workspace.Revision);
+
+        context.ActiveWorkspaceRegistry.Verify(
+            registry => registry.Replace(
+                It.IsAny<Workspace>()),
+            Times.Never);
+
+        context.WorkspaceRepository.Verify(
+            repository => repository.UpdateWithRevisionAsync(
+                It.Is<Workspace>(
+                    candidate =>
+                        candidate.Id == workspace.Id &&
+                        candidate.Revision == 7L &&
+                        candidate.Memberships.Any(
+                            membership =>
+                                membership.DocumentId == documentToAdd)),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    /// <summary>
+    /// Creates the handler and mocked dependencies, optionally exposing a workspace through the active registry.
+    /// </summary>
+    /// <param name="workspace">The workspace to register as active, or <see langword="null"/> when none is required.</param>
+    /// <returns>The handler and its mocked dependencies.</returns>
     private static AddDocumentTestContext CreateContext(
         Workspace? workspace = null)
     {
@@ -282,6 +409,11 @@ public sealed class AddDocumentToWorkspaceHandlerTests
             activeWorkspaceRegistry);
     }
 
+    /// <summary>
+    /// Creates an imported document for mocked document-repository responses.
+    /// </summary>
+    /// <param name="documentId">The identifier assigned to the document.</param>
+    /// <returns>A restored imported document.</returns>
     private static Document CreateDocument(Guid documentId)
     {
         return Document.Restore(
@@ -294,6 +426,13 @@ public sealed class AddDocumentToWorkspaceHandlerTests
             DocumentStatus.Imported);
     }
 
+    /// <summary>
+    /// Holds the add-document handler and its mocked dependencies.
+    /// </summary>
+    /// <param name="Handler">The handler under test.</param>
+    /// <param name="DocumentRepository">The mocked document repository.</param>
+    /// <param name="WorkspaceRepository">The mocked workspace repository.</param>
+    /// <param name="ActiveWorkspaceRegistry">The mocked registry of active workspaces.</param>
     private sealed record AddDocumentTestContext(
         AddDocumentToWorkspaceHandler Handler,
         Mock<IDocumentRepository> DocumentRepository,

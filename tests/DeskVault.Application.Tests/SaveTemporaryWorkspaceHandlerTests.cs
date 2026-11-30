@@ -7,8 +7,14 @@ using Moq;
 
 namespace DeskVault.Application.Tests;
 
+/// <summary>
+/// Covers conversion of temporary workspaces to persistent workspaces, including revision initialization and failure handling.
+/// </summary>
 public sealed class SaveTemporaryWorkspaceHandlerTests
 {
+    /// <summary>
+    /// Verifies that a workspace absent from the active registry cannot be saved or persisted.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_ReturnsWorkspaceNotFound_WhenWorkspaceIsNotActive()
     {
@@ -32,6 +38,9 @@ public sealed class SaveTemporaryWorkspaceHandlerTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies that an already persistent workspace is rejected without another repository insertion.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_ReturnsWorkspaceNotTemporary_WhenWorkspaceIsPersistent()
     {
@@ -61,6 +70,9 @@ public sealed class SaveTemporaryWorkspaceHandlerTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies that saving a temporary workspace requires a nonblank name and does not persist it otherwise.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_ReturnsNameRequired_WhenNameIsMissing()
     {
@@ -88,6 +100,9 @@ public sealed class SaveTemporaryWorkspaceHandlerTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies that saving converts a temporary workspace to a revision-zero persistent workspace and registers the persisted result.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_SavesTemporaryWorkspaceAsPersistent()
     {
@@ -123,6 +138,9 @@ public sealed class SaveTemporaryWorkspaceHandlerTests
         Assert.Equal(
             workspace.Id,
             result.Workspace.Id);
+        Assert.Equal(
+            0L,
+            result.Workspace.Revision);
 
         Assert.Single(result.Workspace.Memberships);
         Assert.Equal(
@@ -134,7 +152,11 @@ public sealed class SaveTemporaryWorkspaceHandlerTests
 
         context.WorkspaceRepository.Verify(
             repository => repository.AddAsync(
-                result.Workspace,
+                It.Is<Workspace>(
+                    candidate =>
+                        candidate.Id == workspace.Id &&
+                        candidate.TypeOfWorkspace == WorkspaceType.Persistent &&
+                        candidate.Revision == 0L),
                 It.IsAny<CancellationToken>()),
             Times.Once);
 
@@ -143,6 +165,9 @@ public sealed class SaveTemporaryWorkspaceHandlerTests
             context.ActiveWorkspaceRegistry.Get(workspace.Id));
     }
 
+    /// <summary>
+    /// Verifies that saving preserves membership order values and the last-active document across workspace conversion.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_PreservesMembershipOrderAndLastActiveDocument()
     {
@@ -194,6 +219,9 @@ public sealed class SaveTemporaryWorkspaceHandlerTests
             context.ActiveWorkspaceRegistry.Get(workspace.Id));
     }
 
+    /// <summary>
+    /// Verifies that a failed conversion leaves the original temporary workspace in the active registry.
+    /// </summary>
     [Fact]
     public async Task HandleAsync_DoesNotReplaceActiveWorkspace_WhenPersistenceFails()
     {
@@ -232,6 +260,11 @@ public sealed class SaveTemporaryWorkspaceHandlerTests
                 .TypeOfWorkspace);
     }
 
+    /// <summary>
+    /// Creates the save handler using the repository and active registry from the test context.
+    /// </summary>
+    /// <param name="context">The mocked repository and active workspace registry used by the test.</param>
+    /// <returns>A save handler configured with the supplied test dependencies.</returns>
     private static SaveTemporaryWorkspaceHandler CreateHandler(
         TestContext context)
     {
@@ -241,6 +274,10 @@ public sealed class SaveTemporaryWorkspaceHandlerTests
             NullLogger<SaveTemporaryWorkspaceHandler>.Instance);
     }
 
+    /// <summary>
+    /// Creates a workspace repository mock and an empty active workspace registry.
+    /// </summary>
+    /// <returns>The repository mock and active registry used by the test.</returns>
     private static TestContext CreateContext()
     {
         var workspaceRepository =
@@ -254,6 +291,11 @@ public sealed class SaveTemporaryWorkspaceHandlerTests
             activeWorkspaceRegistry);
     }
 
+    /// <summary>
+    /// Holds the mocked workspace repository and active registry shared by save-workspace tests.
+    /// </summary>
+    /// <param name="WorkspaceRepository">The mocked persistent workspace repository.</param>
+    /// <param name="ActiveWorkspaceRegistry">The in-memory registry of active workspaces.</param>
     private sealed record TestContext(
         Mock<IWorkspaceRepository> WorkspaceRepository,
         ActiveWorkspaceRegistry ActiveWorkspaceRegistry);

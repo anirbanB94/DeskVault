@@ -13,21 +13,70 @@ using Timer = System.Windows.Forms.Timer;
 
 namespace DeskVault.UI.Forms;
 
+/// <summary>
+/// Implements the main application window and its presenter-facing view contract.
+/// </summary>
 public partial class MainForm : Form, IMainFormView
 {
+    /// <summary>
+    /// Provides the application name and version displayed by the form.
+    /// </summary>
     private readonly IApplicationInfoService _applicationInfo;
+    /// <summary>
+    /// Coordinates application operations and updates the main form through its view contract.
+    /// </summary>
     private readonly MainFormPresenter _presenter;
+    /// <summary>
+    /// Records main-form lifecycle and authentication-dialog failures.
+    /// </summary>
     private readonly ILogger<MainForm> _logger;
+    /// <summary>
+    /// Delays search submission until the text input has remained unchanged for the debounce interval.
+    /// </summary>
     private readonly Timer _searchDebounceTimer;
+    /// <summary>
+    /// Prevents programmatic search-input clearing from scheduling a debounced search.
+    /// </summary>
     private bool _isClearingSearch;
+    /// <summary>
+    /// Holds the search results currently bound to the document grid.
+    /// </summary>
     private readonly List<SearchResultListItem> _searchResults = [];
+    /// <summary>
+    /// Suppresses selection notifications while the document grid is being updated programmatically.
+    /// </summary>
     private bool _isUpdatingDocumentGrid;
+    /// <summary>
+    /// Suppresses selection notifications while the workspace grid is being updated programmatically.
+    /// </summary>
     private bool _isUpdatingWorkspaceGrid;
+    /// <summary>
+    /// Displays modal messages only while their owning security-session revision remains current.
+    /// </summary>
     private readonly ISessionBoundDialogCoordinator _dialogCoordinator;
+    /// <summary>
+    /// Opens the application's startup authentication flow for reauthentication.
+    /// </summary>
     private readonly IStartupAuthenticationDialogService _startupAuthenticationDialogService;
+    /// <summary>
+    /// Observes WinForms input activity for the application user-activity service.
+    /// </summary>
     private readonly WinFormsUserActivityMessageFilter _userActivityMessageFilter;
+    /// <summary>
+    /// Atomically prevents the form-owned resources from being disposed more than once.
+    /// </summary>
     private int _ownedResourcesDisposed;
 
+    /// <summary>
+    /// Initializes the main form, its presenter and its UI event wiring.
+    /// </summary>
+    /// <param name="applicationInfo">Provides application display information.</param>
+    /// <param name="session">Supplies the security session used by user-activity monitoring.</param>
+    /// <param name="userActivityService">Processes observed user activity.</param>
+    /// <param name="presenterFactory">Creates the presenter for this form.</param>
+    /// <param name="logger">Records form lifecycle and authentication failures.</param>
+    /// <param name="dialogCoordinator">Coordinates dialogs with the owning security session.</param>
+    /// <param name="startupAuthenticationDialogService">Displays the startup authentication flow.</param>
     public MainForm(
         IApplicationInfoService applicationInfo,
         IApplicationSecuritySession session,
@@ -115,28 +164,40 @@ public partial class MainForm : Form, IMainFormView
         unlockButton.Click += OnUnlockButtonClick;
     }
 
+    /// <inheritdoc />
     public event EventHandler? ImportRequested;
 
+    /// <inheritdoc />
     public event EventHandler? OpenRequested;
 
+    /// <inheritdoc />
     public event EventHandler? RemoveDocumentRequested;
 
+    /// <inheritdoc />
     public event EventHandler? ReprocessRequested;
 
+    /// <inheritdoc />
     public event EventHandler? DocumentSelectionChanged;
 
+    /// <inheritdoc />
     public event EventHandler? SearchRequested;
 
+    /// <inheritdoc />
     public event EventHandler? LoadMoreSearchResultsRequested;
 
+    /// <inheritdoc />
     public event EventHandler? WorkspaceSelectionChanged;
 
+    /// <inheritdoc />
     public event EventHandler? WorkspaceCreateRequested;
 
+    /// <inheritdoc />
     public event EventHandler? WorkspaceOpenRequested;
 
+    /// <inheritdoc />
     public event EventHandler? DeleteWorkspaceRequested;
 
+    /// <inheritdoc />
     public Guid? SelectedDocumentId
     {
         get
@@ -151,6 +212,7 @@ public partial class MainForm : Form, IMainFormView
         }
     }
 
+    /// <inheritdoc />
     public string? SelectedDocumentFileName
     {
         get
@@ -165,6 +227,7 @@ public partial class MainForm : Form, IMainFormView
         }
     }
 
+    /// <inheritdoc />
     public string? SelectFileToImport()
     {
         using var dialog = new OpenFileDialog
@@ -182,26 +245,31 @@ public partial class MainForm : Form, IMainFormView
             : null;
     }
 
+    /// <inheritdoc />
     public string SearchText => searchTextBox.Text;
 
+    /// <inheritdoc />
     public string? SearchFileType =>
         searchFileTypeComboBox.SelectedItem is string selectedFileType &&
         selectedFileType != UiMessages.SearchFileTypeAll
             ? selectedFileType
             : null;
 
+    /// <inheritdoc />
     public Guid? SelectedWorkspaceId =>
         workspaceGridView.CurrentRow?.DataBoundItem
             is WorkspaceListItem workspace
                 ? workspace.Id
                 : null;
 
+    /// <inheritdoc />
     public string? SelectedWorkspaceName =>
         workspaceGridView.CurrentRow?.DataBoundItem
             is WorkspaceListItem workspace
                 ? workspace.WorkspaceName
                 : null;
 
+    /// <inheritdoc />
     public WorkspaceCreateRequest? ShowCreateWorkspaceDialog()
     {
         using var dialog = new WorkspaceCreateDialog();
@@ -213,6 +281,9 @@ public partial class MainForm : Form, IMainFormView
             : null;
     }
 
+    /// <summary>
+    /// Starts user-activity observation after the main form is shown.
+    /// </summary>
     private void OnMainFormShown(
         object? sender,
         EventArgs e)
@@ -220,6 +291,9 @@ public partial class MainForm : Form, IMainFormView
         _userActivityMessageFilter.Start();
     }
 
+    /// <summary>
+    /// Initializes the presenter when the main form loads and logs the initialization outcome.
+    /// </summary>
     private async void MainForm_Load(
         object? sender,
         EventArgs e)
@@ -244,6 +318,9 @@ public partial class MainForm : Form, IMainFormView
         }
     }
 
+    /// <summary>
+    /// Raises the request to import a document.
+    /// </summary>
     private void OnImportButtonClick(
         object? sender,
         EventArgs e)
@@ -251,6 +328,9 @@ public partial class MainForm : Form, IMainFormView
         ImportRequested?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>
+    /// Raises the request to open the selected document.
+    /// </summary>
     private void OnOpenButtonClick(
         object? sender,
         EventArgs e)
@@ -258,6 +338,9 @@ public partial class MainForm : Form, IMainFormView
         OpenRequested?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>
+    /// Raises the request to remove the selected document.
+    /// </summary>
     private void OnRemoveButtonClick(
         object? sender,
         EventArgs e)
@@ -265,6 +348,9 @@ public partial class MainForm : Form, IMainFormView
         RemoveDocumentRequested?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>
+    /// Raises the request to reprocess the selected document.
+    /// </summary>
     private void OnReprocessButtonClick(
         object? sender,
         EventArgs e)
@@ -272,6 +358,9 @@ public partial class MainForm : Form, IMainFormView
         ReprocessRequested?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>
+    /// Raises the request to create a workspace.
+    /// </summary>
     private void OnCreateWorkspaceButtonClick(
         object? sender,
         EventArgs e)
@@ -279,6 +368,9 @@ public partial class MainForm : Form, IMainFormView
         WorkspaceCreateRequested?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>
+    /// Raises the request to open the selected workspace.
+    /// </summary>
     private void OnOpenWorkspaceButtonClick(
         object? sender,
         EventArgs e)
@@ -286,6 +378,9 @@ public partial class MainForm : Form, IMainFormView
         WorkspaceOpenRequested?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>
+    /// Raises the request to delete the selected workspace.
+    /// </summary>
     private void OnRemoveWorkspaceButtonClick(
         object? sender,
         EventArgs e)
@@ -293,6 +388,9 @@ public partial class MainForm : Form, IMainFormView
         DeleteWorkspaceRequested?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>
+    /// Stops the pending debounce and raises an immediate search request.
+    /// </summary>
     private void OnSearchButtonClick(
         object? sender,
         EventArgs e)
@@ -301,6 +399,9 @@ public partial class MainForm : Form, IMainFormView
         SearchRequested?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>
+    /// Clears the search input without scheduling a duplicate debounced request, then submits the cleared search.
+    /// </summary>
     private void OnClearSearchButtonClick(
         object? sender,
         EventArgs e)
@@ -321,6 +422,9 @@ public partial class MainForm : Form, IMainFormView
         SearchRequested?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>
+    /// Raises the request to load the next page of search results.
+    /// </summary>
     private void OnLoadMoreButtonClick(
         object? sender,
         EventArgs e)
@@ -330,6 +434,9 @@ public partial class MainForm : Form, IMainFormView
             EventArgs.Empty);
     }
 
+    /// <summary>
+    /// Restarts the search debounce timer when the user changes the search text.
+    /// </summary>
     private void OnSearchTextBoxTextChanged(
         object? sender,
         EventArgs e)
@@ -343,6 +450,9 @@ public partial class MainForm : Form, IMainFormView
         _searchDebounceTimer.Start();
     }
 
+    /// <summary>
+    /// Submits a search when the user presses Enter.
+    /// </summary>
     private void OnSearchTextBoxKeyDown(
         object? sender,
         KeyEventArgs e)
@@ -357,6 +467,9 @@ public partial class MainForm : Form, IMainFormView
         SearchRequested?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>
+    /// Raises a search request when the debounce interval expires.
+    /// </summary>
     private void OnSearchDebounceTimerTick(
         object? sender,
         EventArgs e)
@@ -365,6 +478,9 @@ public partial class MainForm : Form, IMainFormView
         SearchRequested?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>
+    /// Releases form-owned resources after the form closes.
+    /// </summary>
     private void OnFormClosed(
         object? sender,
         FormClosedEventArgs e)
@@ -372,6 +488,9 @@ public partial class MainForm : Form, IMainFormView
         DisposeOwnedResources();
     }
 
+    /// <summary>
+    /// Ensures form-owned resources are released when the form is disposed.
+    /// </summary>
     private void OnMainFormDisposed(
         object? sender,
         EventArgs e)
@@ -379,6 +498,13 @@ public partial class MainForm : Form, IMainFormView
         DisposeOwnedResources();
     }
 
+    /// <summary>
+    /// Disposes the resources owned by the main form.
+    /// </summary>
+    /// <remarks>
+    /// Cleanup is idempotent. Each owned resource is given a disposal attempt
+    /// even when an earlier disposal operation fails.
+    /// </remarks>
     private void DisposeOwnedResources()
     {
         if (Interlocked.Exchange(
@@ -422,6 +548,9 @@ public partial class MainForm : Form, IMainFormView
         }
     }
 
+    /// <summary>
+    /// Notifies the presenter when the user changes the document selection.
+    /// </summary>
     private void OnDocumentSelectionChanged(
         object? sender,
         EventArgs e)
@@ -434,6 +563,9 @@ public partial class MainForm : Form, IMainFormView
         DocumentSelectionChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>
+    /// Raises an open request when the user double-clicks a valid document row.
+    /// </summary>
     private void OnDocumentDoubleClick(
         object? sender,
         DataGridViewCellEventArgs e)
@@ -449,6 +581,9 @@ public partial class MainForm : Form, IMainFormView
         }
     }
 
+    /// <summary>
+    /// Notifies the presenter when the user changes the workspace selection.
+    /// </summary>
     private void OnWorkspaceSelectionChanged(
         object? sender,
         EventArgs e)
@@ -461,6 +596,9 @@ public partial class MainForm : Form, IMainFormView
         WorkspaceSelectionChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>
+    /// Raises an open request when the user double-clicks a valid workspace row.
+    /// </summary>
     private void OnWorkspaceDoubleClick(
         object? sender,
         DataGridViewCellEventArgs e)
@@ -476,6 +614,7 @@ public partial class MainForm : Form, IMainFormView
         }
     }
 
+    /// <inheritdoc />
     public void SetSelectedDocumentId(Guid? documentId)
     {
         bool wasUpdatingDocumentGrid =
@@ -529,6 +668,7 @@ public partial class MainForm : Form, IMainFormView
         }
     }
 
+    /// <inheritdoc />
     public void SetSelectedWorkspaceId(Guid? workspaceId)
     {
         if (workspaceId is null)
@@ -549,42 +689,50 @@ public partial class MainForm : Form, IMainFormView
         }
     }
 
+    /// <inheritdoc />
     public void SetImportEnabled(bool enabled)
     {
         importButton.Enabled = enabled;
     }
 
+    /// <inheritdoc />
     public void SetOpenEnabled(bool enabled)
     {
         openButton.Enabled = enabled;
     }
 
+    /// <inheritdoc />
     public void SetRemoveEnabled(bool enabled)
     {
         removeButton.Enabled = enabled;
     }
 
+    /// <inheritdoc />
     public void SetReprocessEnabled(bool enabled)
     {
         reprocessButton.Enabled = enabled;
     }
 
+    /// <inheritdoc />
     public void SetWorkspaceOpenEnabled(bool enabled)
     {
         openWorkspaceButton.Enabled = enabled;
     }
 
+    /// <inheritdoc />
     public void SetWorkspaceRemoveEnabled(bool enabled)
     {
         removeWorkspaceButton.Enabled = enabled;
     }
 
+    /// <inheritdoc />
     public void SetLoadMoreEnabled(bool enabled)
     {
         loadMoreButton.Enabled = enabled;
         loadMoreButton.Visible = enabled;
     }
 
+    /// <inheritdoc />
     public void PostToUi(Action action)
     {
         ArgumentNullException.ThrowIfNull(action);
@@ -614,6 +762,9 @@ public partial class MainForm : Form, IMainFormView
         action();
     }
 
+    /// <summary>
+    /// Opens the reauthentication dialog while keeping authentication state under the startup coordinator.
+    /// </summary>
     private void OnUnlockButtonClick(
         object? sender,
         EventArgs e)
@@ -658,15 +809,26 @@ public partial class MainForm : Form, IMainFormView
             }
         }
     }
+    /// <summary>
+    /// Renders the unlock action with state-aware colors and high-contrast support.
+    /// </summary>
     private sealed class UnlockActionToolStripRenderer : ToolStripProfessionalRenderer
     {
+        /// <summary>
+        /// Identifies the unlock button whose background is rendered specially.
+        /// </summary>
         private readonly ToolStripItem _unlockButton;
 
+        /// <summary>
+        /// Initializes the renderer for the specified unlock button.
+        /// </summary>
+        /// <param name="unlockButton">The button whose background receives custom rendering.</param>
         public UnlockActionToolStripRenderer(ToolStripItem unlockButton)
         {
             _unlockButton = unlockButton;
         }
 
+        /// <inheritdoc />
         protected override void OnRenderButtonBackground(ToolStripItemRenderEventArgs e)
         {
             if (!ReferenceEquals(e.Item, _unlockButton))
@@ -704,6 +866,7 @@ public partial class MainForm : Form, IMainFormView
         }
     }
 
+    /// <inheritdoc />
     public void ShowLockedState()
     {
         _searchDebounceTimer.Stop();
@@ -771,6 +934,7 @@ public partial class MainForm : Form, IMainFormView
         unlockButton.Enabled = true;
     }
 
+    /// <inheritdoc />
     public void ShowAuthenticatedState()
     {
         searchTextBox.Enabled = true;
@@ -791,21 +955,25 @@ public partial class MainForm : Form, IMainFormView
         SetWorkspaceRemoveEnabled(false);
     }
 
+    /// <inheritdoc />
     public void SetStatus(string message)
     {
         statusLabel.Text = message;
     }
 
+    /// <inheritdoc />
     public void SetDocumentsCount(int count)
     {
         documentsCountLabel.Text = string.Format(UiMessages.DocumentCount, count);
     }
 
+    /// <inheritdoc />
     public void SetWorkspacesCount(int count)
     {
         workspacesCountLabel.Text = string.Format(UiMessages.WorkspaceCount, count);
     }
 
+    /// <inheritdoc />
     public void ShowInformation(
         string message,
         string title,
@@ -819,6 +987,7 @@ public partial class MainForm : Form, IMainFormView
             expectedSessionRevision);
     }
 
+    /// <inheritdoc />
     public void ShowWarning(
         string message,
         string title,
@@ -832,6 +1001,7 @@ public partial class MainForm : Form, IMainFormView
             expectedSessionRevision);
     }
 
+    /// <inheritdoc />
     public void ShowError(
         string message,
         string title,
@@ -845,6 +1015,7 @@ public partial class MainForm : Form, IMainFormView
             expectedSessionRevision);
     }
 
+    /// <inheritdoc />
     public bool ConfirmRemoval(
         string fileName,
         long expectedSessionRevision = 0)
@@ -860,6 +1031,7 @@ public partial class MainForm : Form, IMainFormView
         return result == DialogResult.Yes;
     }
 
+    /// <inheritdoc />
     public bool ConfirmWorkspaceRemoval(
         string workspaceName,
         long expectedSessionRevision = 0)
@@ -875,6 +1047,42 @@ public partial class MainForm : Form, IMainFormView
         return result == DialogResult.Yes;
     }
 
+    /// <summary>
+    /// Displays a session-bound confirmation before replacing a stale
+    /// workspace presentation with its latest persisted state.
+    /// </summary>
+    /// <param name="workspaceName">The workspace being refreshed.</param>
+    /// <param name="expectedSessionRevision">
+    /// The authenticated security-session revision that owns the dialog.
+    /// </param>
+    /// <returns>
+    /// <see langword="true"/> when the user confirms the refresh;
+    /// otherwise, <see langword="false"/>.
+    /// </returns>
+    public bool ConfirmWorkspaceRefresh(
+        string workspaceName,
+        long expectedSessionRevision = 0)
+    {
+        DialogResult result =
+            ShowSessionBoundMessage(
+                UiMessages.ConfirmRefreshWorkspace(workspaceName),
+                UiMessages.WorkspaceChangedTitle,
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                expectedSessionRevision);
+
+        return result == DialogResult.Yes;
+    }
+
+    /// <summary>
+    /// Displays a modal message through the security-session-bound dialog coordinator.
+    /// </summary>
+    /// <param name="message">The message displayed in the dialog.</param>
+    /// <param name="title">The dialog title.</param>
+    /// <param name="buttons">The buttons displayed by the dialog.</param>
+    /// <param name="icon">The dialog icon.</param>
+    /// <param name="expectedSessionRevision">The authenticated session revision that owns the dialog.</param>
+    /// <returns>The dialog result returned by the coordinator.</returns>
     private DialogResult ShowSessionBoundMessage(
         string message,
         string title,
@@ -895,6 +1103,7 @@ public partial class MainForm : Form, IMainFormView
             this);
     }
 
+    /// <inheritdoc />
     public void ShowDocuments(
         IReadOnlyList<DocumentListItem> documents)
     {
@@ -986,6 +1195,7 @@ public partial class MainForm : Form, IMainFormView
         }
     }
 
+    /// <inheritdoc />
     public void ShowSearchResults(
         IReadOnlyList<SearchResultListItem> results)
     {
@@ -1052,6 +1262,7 @@ public partial class MainForm : Form, IMainFormView
         }
     }
 
+    /// <inheritdoc />
     public void AppendSearchResults(
         IReadOnlyList<SearchResultListItem> results)
     {
@@ -1079,6 +1290,7 @@ public partial class MainForm : Form, IMainFormView
         }
     }
 
+    /// <inheritdoc />
     public void ShowWorkspaces(
         IReadOnlyList<WorkspaceListItem> workspaces)
     {
@@ -1155,6 +1367,7 @@ public partial class MainForm : Form, IMainFormView
         WorkspaceSelectionChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <inheritdoc />
     public void ShowEmptyState()
     {
         _isUpdatingDocumentGrid = true;

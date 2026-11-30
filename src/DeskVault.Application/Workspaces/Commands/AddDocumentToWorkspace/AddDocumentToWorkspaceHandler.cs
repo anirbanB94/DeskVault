@@ -5,13 +5,47 @@ using Microsoft.Extensions.Logging;
 
 namespace DeskVault.Application.Workspaces.Commands.AddDocumentToWorkspace;
 
+/// <summary>
+/// Handles adding documents to active temporary and persistent workspaces.
+/// </summary>
 public sealed class AddDocumentToWorkspaceHandler
 {
+    /// <summary>
+    /// Retrieves document metadata before changing workspace membership.
+    /// </summary>
     private readonly IDocumentRepository _documentRepository;
+
+    /// <summary>
+    /// Persists workspace membership changes using revision-checked updates.
+    /// </summary>
     private readonly IWorkspaceRepository _workspaceRepository;
+
+    /// <summary>
+    /// Provides access to active workspace snapshots and their persisted replacements.
+    /// </summary>
     private readonly IActiveWorkspaceRegistry _activeWorkspaceRegistry;
+
+    /// <summary>
+    /// Records diagnostics for workspace document-addition operations.
+    /// </summary>
     private readonly ILogger<AddDocumentToWorkspaceHandler> _logger;
 
+    /// <summary>
+    /// Initializes the handler with its document, workspace, registry,
+    /// and diagnostic dependencies.
+    /// </summary>
+    /// <param name="documentRepository">
+    /// The repository used to verify document existence.
+    /// </param>
+    /// <param name="workspaceRepository">
+    /// The repository used to persist workspace changes.
+    /// </param>
+    /// <param name="activeWorkspaceRegistry">
+    /// The registry containing active workspace snapshots.
+    /// </param>
+    /// <param name="logger">
+    /// The logger used for operation diagnostics.
+    /// </param>
     public AddDocumentToWorkspaceHandler(
         IDocumentRepository documentRepository,
         IWorkspaceRepository workspaceRepository,
@@ -24,6 +58,33 @@ public sealed class AddDocumentToWorkspaceHandler
         _logger = logger;
     }
 
+    /// <summary>
+    /// Adds an existing document to an active workspace.
+    /// </summary>
+    /// <param name="command">
+    /// The workspace and document identifiers for the requested addition.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// A token used to cancel the operation.
+    /// </param>
+    /// <returns>
+    /// The result describing whether the document was added or why it
+    /// could not be added.
+    /// </returns>
+    /// <remarks>
+    /// Temporary workspaces are updated in memory. Persistent workspaces
+    /// are conditionally updated using their loaded revision. The active
+    /// registry is replaced only after persistence succeeds.
+    /// </remarks>
+    /// <exception cref="DeskVault.Application.Workspaces.Exceptions.WorkspaceNotFoundException">
+    /// The persistent workspace no longer exists.
+    /// </exception>
+    /// <exception cref="DeskVault.Application.Workspaces.Exceptions.WorkspaceConcurrencyConflictException">
+    /// The active workspace snapshot contains a stale persisted revision.
+    /// </exception>
+    /// <exception cref="OverflowException">
+    /// The persisted revision cannot be incremented without overflowing.
+    /// </exception>
     public async Task<AddDocumentToWorkspaceResult> HandleAsync(
         AddDocumentToWorkspaceCommand command,
         CancellationToken cancellationToken = default)
@@ -74,6 +135,7 @@ public sealed class AddDocumentToWorkspaceHandler
 
         if (workspace.TypeOfWorkspace == WorkspaceType.Temporary)
         {
+            // Temporary workspaces have no persisted revision to advance.
             workspace.AddDocument(command.DocumentId);
 
             _logger.LogInformation(
@@ -85,24 +147,40 @@ public sealed class AddDocumentToWorkspaceHandler
                 "Document added to the workspace.");
         }
 
+        // Keep the active registry snapshot unchanged until the revision-checked
+        // persistence operation succeeds.
         Workspace updatedWorkspace = CreateUpdatedWorkspace(workspace);
         updatedWorkspace.AddDocument(command.DocumentId);
 
-        await _workspaceRepository.UpdateAsync(
-            updatedWorkspace,
-            cancellationToken);
+        // Submit the revision from the loaded snapshot. A stale snapshot
+        // must be rejected before its membership collection is persisted.
+        Workspace persistedWorkspace =
+            await _workspaceRepository.UpdateWithRevisionAsync(
+                updatedWorkspace,
+                cancellationToken);
 
-        _activeWorkspaceRegistry.Replace(updatedWorkspace);
+        // The repository result carries the authoritative new revision.
+        // Never publish the pre-persistence aggregate into the registry.
+        _activeWorkspaceRegistry.Replace(persistedWorkspace);
 
         _logger.LogInformation(
             LogMessages.WorkspaceDocumentAdditionCompleted);
 
         return new AddDocumentToWorkspaceResult(
             AddDocumentToWorkspaceResultStatus.Success,
-            updatedWorkspace,
+            persistedWorkspace,
             "Document added to the workspace.");
     }
 
+    /// <summary>
+    /// Creates a separate workspace aggregate from the supplied snapshot.
+    /// </summary>
+    /// <param name="workspace">The active workspace snapshot to copy.</param>
+    /// <returns>A separate aggregate containing the same workspace state and persisted revision.</returns>
+    /// <remarks>
+    /// The loaded revision is retained so the repository can reject the update
+    /// when another context has modified the persistent workspace.
+    /// </remarks>
     private static Workspace CreateUpdatedWorkspace(
         Workspace workspace)
     {
@@ -113,6 +191,7 @@ public sealed class AddDocumentToWorkspaceHandler
             workspace.TypeOfWorkspace,
             workspace.Memberships,
             workspace.LastActiveDocumentId,
-            workspace.LastUpdated);
+            workspace.LastUpdated,
+            workspace.Revision);
     }
 }

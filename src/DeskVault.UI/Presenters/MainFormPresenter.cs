@@ -9,6 +9,7 @@ using DeskVault.Application.Workspaces.Commands.CloseWorkspace;
 using DeskVault.Application.Workspaces.Commands.CreateWorkspace;
 using DeskVault.Application.Workspaces.Commands.DeleteWorkspace;
 using DeskVault.Application.Workspaces.Commands.OpenWorkspace;
+using DeskVault.Application.Workspaces.Exceptions;
 using DeskVault.Application.Workspaces.Queries.GetWorkspaces;
 using DeskVault.Domain.Workspaces;
 using DeskVault.Shared.Extensions;
@@ -22,34 +23,143 @@ using DiagnosticOperationCodes = DeskVault.Shared.Resources.DiagnosticOperationC
 
 namespace DeskVault.UI.Presenters;
 
+/// <summary>
+/// Coordinates main-window application workflows and workspace presentations.
+/// </summary>
+/// <remarks>
+/// Security-session revisions fence asynchronous operations and presentation callbacks
+/// so work started under an earlier authenticated session cannot update a later session.
+/// </remarks>
 public sealed class MainFormPresenter : IDisposable
 {
+    /// <summary>
+    /// Provides the main-window view operations and user interaction events.
+    /// </summary>
     private readonly IMainFormView _view;
+    /// <summary>
+    /// Handles document import requests.
+    /// </summary>
     private readonly ImportDocumentHandler _importDocumentHandler;
+    /// <summary>
+    /// Handles document removal requests.
+    /// </summary>
     private readonly RemoveDocumentHandler _removeDocumentHandler;
+    /// <summary>
+    /// Retrieves the documents displayed by the main window and workspaces.
+    /// </summary>
     private readonly ListDocumentsHandler _listDocumentsHandler;
+    /// <summary>
+    /// Executes document searches and continuation-page requests.
+    /// </summary>
     private readonly SearchDocumentsHandler _searchDocumentsHandler;
+    /// <summary>
+    /// Creates persistent and temporary workspace aggregates.
+    /// </summary>
     private readonly CreateWorkspaceHandler _createWorkspaceHandler;
+    /// <summary>
+    /// Deletes persistent workspace aggregates.
+    /// </summary>
     private readonly DeleteWorkspaceHandler _deleteWorkspaceHandler;
+    /// <summary>
+    /// Retrieves the workspace list displayed by the main window.
+    /// </summary>
     private readonly GetWorkspacesHandler _getWorkspacesHandler;
+    /// <summary>
+    /// Opens or activates a workspace aggregate.
+    /// </summary>
     private readonly OpenWorkspaceHandler _openWorkspaceHandler;
+    /// <summary>
+    /// Removes an active workspace aggregate from the process-local registry.
+    /// </summary>
     private readonly CloseWorkspaceHandler _closeWorkspaceHandler;
+    /// <summary>
+    /// Creates, retrieves and releases workspace UI presentations.
+    /// </summary>
     private readonly IWorkspacePresentationManager _workspacePresentationManager;
+    /// <summary>
+    /// Tracks workspace presentations whose events are subscribed by this presenter.
+    /// </summary>
     private readonly HashSet<WorkspacePresentation> _subscribedWorkspacePresentations = [];
+    /// <summary>
+    /// Prevents overlapping conflict-refresh flows for the same workspace.
+    /// </summary>
+    private readonly HashSet<Guid> _workspaceRefreshesInProgress = [];
+    /// <summary>
+    /// Processes imported documents when a supported text extractor is available.
+    /// </summary>
     private readonly IDocumentProcessingService _documentProcessingService;
+    /// <summary>
+    /// Determines whether an imported document has a supported text extractor.
+    /// </summary>
     private readonly DocumentTextExtractorResolver _documentTextExtractorResolver;
+    /// <summary>
+    /// Records presenter workflow, concurrency and lifecycle outcomes.
+    /// </summary>
     private readonly ILogger<MainFormPresenter> _logger;
+    /// <summary>
+    /// Stores the configured number of results requested for each search page.
+    /// </summary>
     private readonly int _searchPageSize;
+    /// <summary>
+    /// Stores the search text associated with the current continuation state.
+    /// </summary>
     private string? _currentSearchText;
+    /// <summary>
+    /// Stores the continuation token for the next page of the current search.
+    /// </summary>
     private SearchDocumentsContinuation? _currentSearchContinuation;
+    /// <summary>
+    /// Identifies the cancellation source for the currently registered search operation.
+    /// </summary>
     private CancellationTokenSource? _searchCancellationTokenSource;
+    /// <summary>
+    /// Fences completion callbacks from superseded search operations.
+    /// </summary>
     private long _searchOperationVersion;
+    /// <summary>
+    /// Supplies the authoritative authenticated-session snapshot and state notifications.
+    /// </summary>
     private readonly IApplicationSecuritySession _applicationSecuritySession;
+    /// <summary>
+    /// Records the newest security-session revision applied to presenter state.
+    /// </summary>
     private long _lastAppliedSecuritySessionRevision;
+    /// <summary>
+    /// Indicates whether the currently observed security session permits protected access.
+    /// </summary>
     private bool _isProtectedAccessAvailable;
+    /// <summary>
+    /// Tracks revocation notifications immediately, including before UI-thread dispatch.
+    /// </summary>
     private long _latestObservedRevocationRevision;
+    /// <summary>
+    /// Indicates whether the presenter has released its subscriptions and presentations.
+    /// </summary>
     private bool _disposed;
 
+    /// <summary>
+    /// Initializes the presenter with its application handlers, services and view.
+    /// </summary>
+    /// <param name="view">The main-window view controlled by this presenter.</param>
+    /// <param name="importDocumentHandler">Handles document imports.</param>
+    /// <param name="removeDocumentHandler">Handles document removals.</param>
+    /// <param name="listDocumentsHandler">Retrieves document metadata.</param>
+    /// <param name="searchDocumentsHandler">Executes document searches.</param>
+    /// <param name="createWorkspaceHandler">Creates workspace aggregates.</param>
+    /// <param name="deleteWorkspaceHandler">Deletes persistent workspace aggregates.</param>
+    /// <param name="getWorkspacesHandler">Retrieves workspace metadata.</param>
+    /// <param name="openWorkspaceHandler">Opens or activates workspace aggregates.</param>
+    /// <param name="closeWorkspaceHandler">Closes active workspace aggregates.</param>
+    /// <param name="workspacePresentationManager">Manages workspace UI presentations.</param>
+    /// <param name="documentProcessingService">Processes supported imported documents.</param>
+    /// <param name="documentTextExtractorResolver">Resolves text extractors for imported files.</param>
+    /// <param name="logger">Records presenter workflow and failure information.</param>
+    /// <param name="searchOptions">Provides the configured search page size.</param>
+    /// <param name="applicationSecuritySession">Provides the authoritative security-session state.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The configured search page size is not positive.</exception>
+    /// <remarks>
+    /// Captures the initial security-session revision and subscribes to view and session events.
+    /// </remarks>
     public MainFormPresenter(
         IMainFormView view,
         ImportDocumentHandler importDocumentHandler,
@@ -136,6 +246,13 @@ public sealed class MainFormPresenter : IDisposable
         _view.DeleteWorkspaceRequested += OnMainFormDeleteWorkspaceRequested;
     }
 
+    /// <summary>
+    /// Records security-session changes and dispatches their application to the UI thread.
+    /// </summary>
+    /// <param name="notification">The security-session snapshot associated with the notification.</param>
+    /// <remarks>
+    /// Revocation revisions are recorded and active search work is invalidated before UI dispatch.
+    /// </remarks>
     private void OnApplicationSecuritySessionStateChanged(
         ApplicationSecuritySessionSnapshot notification)
     {
@@ -167,6 +284,13 @@ public sealed class MainFormPresenter : IDisposable
             () => ApplyLatestApplicationSecuritySessionSnapshot(notification));
     }
 
+    /// <summary>
+    /// Applies the current security-session state and clears protected presentation when required.
+    /// </summary>
+    /// <param name="notification">The session notification being processed.</param>
+    /// <remarks>
+    /// Uses the authoritative current snapshot so an older queued notification cannot restore stale access.
+    /// </remarks>
     private void ApplyLatestApplicationSecuritySessionSnapshot(
         ApplicationSecuritySessionSnapshot notification)
     {
@@ -245,6 +369,12 @@ public sealed class MainFormPresenter : IDisposable
         }
     }
 
+    /// <summary>
+    /// Applies the current authorization state before beginning main-window initialization.
+    /// </summary>
+    /// <returns>
+    /// <see langword="true"/> when initialization may proceed; otherwise, <see langword="false"/>.
+    /// </returns>
     private bool TryBeginAuthorizedInitialization()
     {
         if (_disposed)
@@ -288,6 +418,16 @@ public sealed class MainFormPresenter : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// Verifies protected access and reconciles any unapplied session revocation.
+    /// </summary>
+    /// <returns>
+    /// <see langword="true"/> when protected operations may proceed; otherwise, <see langword="false"/>.
+    /// </returns>
+    /// <remarks>
+    /// When access is restored after revocation, the invalidated presentation is cleared
+    /// and initialization reloads data instead of restoring the earlier content.
+    /// </remarks>
     private bool EnsureProtectedAccessAvailable()
     {
         if (_disposed)
@@ -355,6 +495,13 @@ public sealed class MainFormPresenter : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// Determines whether an operation still belongs to the current authorized security session.
+    /// </summary>
+    /// <param name="expectedRevision">The security-session revision captured when the operation began.</param>
+    /// <returns>
+    /// <see langword="true"/> when the expected revision remains authorized; otherwise, <see langword="false"/>.
+    /// </returns>
     private bool IsAuthorizedSessionRevisionCurrent(
         long expectedRevision)
     {
@@ -378,6 +525,9 @@ public sealed class MainFormPresenter : IDisposable
                latestObservedRevocationRevision <= lastAppliedRevision;
     }
 
+    /// <summary>
+    /// Clears the active search text and continuation and invalidates the current search operation.
+    /// </summary>
     private void InvalidateSearchState()
     {
         _currentSearchText = null;
@@ -390,6 +540,12 @@ public sealed class MainFormPresenter : IDisposable
             Volatile.Read(ref _searchCancellationTokenSource));
     }
 
+    /// <summary>
+    /// Invalidates the current search operation without changing the displayed search criteria.
+    /// </summary>
+    /// <remarks>
+    /// Used when revocation must fence search completion before its notification reaches the UI thread.
+    /// </remarks>
     private void InvalidateSearchOperationImmediately()
     {
         Interlocked.Increment(
@@ -399,6 +555,13 @@ public sealed class MainFormPresenter : IDisposable
             Volatile.Read(ref _searchCancellationTokenSource));
     }
 
+    /// <summary>
+    /// Requests cancellation of a search operation while handling concurrent completion safely.
+    /// </summary>
+    /// <param name="cancellationTokenSource">The cancellation source to cancel, if one is registered.</param>
+    /// <remarks>
+    /// Disposed sources and cancellation callback failures do not prevent security-state cleanup.
+    /// </remarks>
     private void CancelSearchOperation(
         CancellationTokenSource? cancellationTokenSource)
     {
@@ -427,6 +590,12 @@ public sealed class MainFormPresenter : IDisposable
         }
     }
 
+    /// <summary>
+    /// Clears protected main-window and workspace presentation after access is invalidated.
+    /// </summary>
+    /// <remarks>
+    /// Locks the main view first, detaches workspace callbacks, and then attempts to close all presentations.
+    /// </remarks>
     private void ClearProtectedPresentation()
     {
         InvalidateSearchState();
@@ -453,6 +622,13 @@ public sealed class MainFormPresenter : IDisposable
         }
     }
 
+    /// <summary>
+    /// Loads the document and workspace lists for the currently authorized security session.
+    /// </summary>
+    /// <returns>A task representing the asynchronous initialization.</returns>
+    /// <remarks>
+    /// Checks the captured session revision before publishing retrieved data or failure messages.
+    /// </remarks>
     public async Task InitializeAsync()
     {
         if (!TryBeginAuthorizedInitialization())
@@ -544,6 +720,13 @@ public sealed class MainFormPresenter : IDisposable
         }
     }
 
+    /// <summary>
+    /// Releases presenter subscriptions, invalidates pending search work and closes workspace presentations.
+    /// </summary>
+    /// <remarks>
+    /// Disposal is idempotent. The presenter detaches from the security session and main-view events
+    /// before releasing the workspace presentations.
+    /// </remarks>
     public void Dispose()
     {
         if (_disposed)
@@ -576,6 +759,15 @@ public sealed class MainFormPresenter : IDisposable
     }
 
 
+    /// <summary>
+    /// Imports the file selected by the user and processes it when a compatible text extractor is available.
+    /// </summary>
+    /// <param name="sender">The object that raised the import request.</param>
+    /// <param name="e">The event data.</param>
+    /// <remarks>
+    /// Revalidates the session after the native file picker and asynchronous operations so
+    /// an import started by an earlier session cannot update a later session's view.
+    /// </remarks>
     private async void OnImportRequested(
         object? sender,
         EventArgs e)
@@ -778,6 +970,15 @@ public sealed class MainFormPresenter : IDisposable
     }
 
 
+    /// <summary>
+    /// Opens the selected document in an existing temporary presentation or a newly created temporary workspace.
+    /// </summary>
+    /// <param name="sender">The object that raised the open request.</param>
+    /// <param name="e">The event data.</param>
+    /// <remarks>
+    /// Keeps the operation bound to the initiating security-session revision and does not
+    /// publish presentation updates after that session has been superseded.
+    /// </remarks>
     private async void OnOpenRequested(
         object? sender,
         EventArgs e)
@@ -967,6 +1168,11 @@ public sealed class MainFormPresenter : IDisposable
         }
     }
 
+    /// <summary>
+    /// Updates the workspace actions available for the current main-window selection.
+    /// </summary>
+    /// <param name="sender">The object that raised the selection event.</param>
+    /// <param name="e">The event data.</param>
     private void OnWorkspaceSelectionChanged(
         object? sender,
         EventArgs e)
@@ -992,6 +1198,15 @@ public sealed class MainFormPresenter : IDisposable
             workspaceId);
     }
 
+    /// <summary>
+    /// Collects workspace details, creates the persistent workspace and opens its presentation.
+    /// </summary>
+    /// <param name="sender">The object that raised the create request.</param>
+    /// <param name="e">The event data.</param>
+    /// <remarks>
+    /// Revalidates the initiating security-session revision after modal interaction and
+    /// asynchronous operations before updating the main view.
+    /// </remarks>
     private async void OnWorkspaceCreateRequested(
         object? sender,
         EventArgs e)
@@ -1128,6 +1343,14 @@ public sealed class MainFormPresenter : IDisposable
         }
     }
 
+    /// <summary>
+    /// Opens the workspace selected in the main window.
+    /// </summary>
+    /// <param name="sender">The object that raised the open request.</param>
+    /// <param name="e">The event data.</param>
+    /// <remarks>
+    /// The operation is bound to the security-session revision captured when it begins.
+    /// </remarks>
     private async void OnWorkspaceOpenRequested(
         object? sender,
         EventArgs e)
@@ -1161,6 +1384,11 @@ public sealed class MainFormPresenter : IDisposable
             openSessionRevision);
     }
 
+    /// <summary>
+    /// Initiates deletion of the workspace selected in the main window.
+    /// </summary>
+    /// <param name="sender">The object that raised the delete request.</param>
+    /// <param name="e">The event data.</param>
     private async void OnMainFormDeleteWorkspaceRequested(
         object? sender,
         EventArgs e)
@@ -1188,6 +1416,14 @@ public sealed class MainFormPresenter : IDisposable
             clearMainWorkspaceSelection: true);
     }
 
+    /// <summary>
+    /// Refreshes the main workspace list after a presentation reports changed document membership.
+    /// </summary>
+    /// <param name="sender">The workspace presentation that raised the notification.</param>
+    /// <param name="e">The event data.</param>
+    /// <remarks>
+    /// Ignores notifications from presentations that do not belong to the currently authorized session.
+    /// </remarks>
     private async void OnWorkspaceDocumentsUpdated(
         object? sender,
         EventArgs e)
@@ -1208,6 +1444,14 @@ public sealed class MainFormPresenter : IDisposable
             presentation.SecuritySessionRevision);
     }
 
+    /// <summary>
+    /// Refreshes the main workspace list after a presentation reports changed workspace details.
+    /// </summary>
+    /// <param name="sender">The workspace presentation that raised the notification.</param>
+    /// <param name="e">The event data.</param>
+    /// <remarks>
+    /// Ignores notifications from presentations that do not belong to the currently authorized session.
+    /// </remarks>
     private async void OnWorkspaceDetailsUpdated(
         object? sender,
         EventArgs e)
@@ -1228,6 +1472,55 @@ public sealed class MainFormPresenter : IDisposable
             presentation.SecuritySessionRevision);
     }
 
+    /// <summary>
+    /// Routes a workspace revision conflict from its originating presentation to the conflict handler.
+    /// </summary>
+    /// <param name="sender">The workspace presentation that reported the conflict.</param>
+    /// <param name="e">The workspace identifier and expected and current persisted revisions.</param>
+    /// <remarks>
+    /// Discards notifications from disposed, mismatched or unauthorized presentations.
+    /// </remarks>
+    private async void OnWorkspaceConcurrencyConflict(
+        object? sender,
+        WorkspaceConcurrencyConflictEventArgs e)
+    {
+        if (!EnsureProtectedAccessAvailable())
+        {
+            return;
+        }
+
+        if (sender is not WorkspacePresentation presentation ||
+            presentation.IsDisposed ||
+            presentation.WorkspaceId != e.WorkspaceId)
+        {
+            return;
+        }
+
+        long expectedSessionRevision =
+            presentation.SecuritySessionRevision;
+
+        if (!IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+        {
+            return;
+        }
+
+        await HandleWorkspaceConcurrencyConflictAsync(
+            e.WorkspaceId,
+            presentation.WorkspaceName ??
+                UiMessages.CurrentWorkspaceFallbackName,
+            e.ExpectedRevision,
+            e.CurrentRevision,
+            expectedSessionRevision);
+    }
+
+    /// <summary>
+    /// Initiates deletion of the persistent workspace represented by the requesting presentation.
+    /// </summary>
+    /// <param name="sender">The workspace presentation that raised the delete request.</param>
+    /// <param name="e">The event data.</param>
+    /// <remarks>
+    /// Carries the presentation's security-session revision into the deletion workflow.
+    /// </remarks>
     private async void OnWorkspaceDeleteRequested(
         object? sender,
         EventArgs e)
@@ -1265,6 +1558,14 @@ public sealed class MainFormPresenter : IDisposable
                 expectedSessionRevision);
     }
 
+    /// <summary>
+    /// Closes the active workspace and releases its subscribed presentation.
+    /// </summary>
+    /// <param name="sender">The workspace presentation that raised the close request.</param>
+    /// <param name="e">The event data.</param>
+    /// <remarks>
+    /// Separates closing the process-local active workspace from deleting its persisted workspace.
+    /// </remarks>
     private async void OnWorkspaceCloseRequested(
         object? sender,
         EventArgs e)
@@ -1379,6 +1680,158 @@ public sealed class MainFormPresenter : IDisposable
         }
     }
 
+    // Offers an explicit refresh after a revision conflict; the failed
+    // mutation is never retried.
+    /// <summary>
+    /// Offers an explicit user-confirmed refresh after a workspace revision conflict.
+    /// </summary>
+    /// <param name="workspaceId">The identifier of the conflicted workspace.</param>
+    /// <param name="workspaceName">The workspace name displayed in the confirmation.</param>
+    /// <param name="expectedWorkspaceRevision">The revision carried by the stale workspace snapshot.</param>
+    /// <param name="currentWorkspaceRevision">The revision currently persisted for the workspace.</param>
+    /// <param name="expectedSessionRevision">The security-session revision that owns the conflict interaction.</param>
+    /// <returns>A task representing the confirmation and optional refresh workflow.</returns>
+    /// <remarks>
+    /// The failed mutation is never retried. Only one refresh flow per workspace is allowed
+    /// at a time, and the session is revalidated after the modal confirmation.
+    /// </remarks>
+    private async Task HandleWorkspaceConcurrencyConflictAsync(
+        Guid workspaceId,
+        string workspaceName,
+        long expectedWorkspaceRevision,
+        long currentWorkspaceRevision,
+        long expectedSessionRevision)
+    {
+        if (!IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+        {
+            return;
+        }
+
+        // A workspace can generate multiple conflicts while an earlier
+        // confirmation or refresh is still being processed.
+        if (!_workspaceRefreshesInProgress.Add(workspaceId))
+        {
+            return;
+        }
+
+        try
+        {
+            _logger.LogWarning(
+                LogMessages.WorkspaceConcurrencyConflictDetected,
+                expectedWorkspaceRevision,
+                currentWorkspaceRevision);
+
+            bool refreshConfirmed =
+                _view.ConfirmWorkspaceRefresh(
+                    workspaceName,
+                    expectedSessionRevision);
+
+            // The confirmation dialog is modal; revalidate its owning session.
+            if (!IsAuthorizedSessionRevisionCurrent(expectedSessionRevision) ||
+                !refreshConfirmed)
+            {
+                return;
+            }
+
+            await RefreshWorkspaceFromPersistenceAsync(
+                workspaceId,
+                expectedSessionRevision);
+        }
+        finally
+        {
+            _workspaceRefreshesInProgress.Remove(workspaceId);
+        }
+    }
+
+    // Evicts the stale process-local snapshot before reopening from persistence.
+    /// <summary>
+    /// Evicts the stale active workspace and presentation before opening the persisted workspace again.
+    /// </summary>
+    /// <param name="workspaceId">The identifier of the workspace to reload.</param>
+    /// <param name="expectedSessionRevision">The security-session revision that owns the refresh.</param>
+    /// <returns>A task representing the workspace reload operation.</returns>
+    /// <remarks>
+    /// Closes the process-local aggregate before reopening so the open handler must retrieve
+    /// the current workspace snapshot from persistence. It does not repeat the failed mutation.
+    /// </remarks>
+    private async Task RefreshWorkspaceFromPersistenceAsync(
+        Guid workspaceId,
+        long expectedSessionRevision)
+    {
+        if (!IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+        {
+            return;
+        }
+
+        try
+        {
+            // OpenWorkspaceHandler intentionally returns an already-active
+            // aggregate without querying persistence. Remove the stale active
+            // aggregate before reopening so the repository is queried again.
+            await _closeWorkspaceHandler.HandleAsync(
+                new CloseWorkspaceCommand(workspaceId));
+
+            if (!IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+            {
+                return;
+            }
+
+            // Detach callbacks before disposing the old presentation.
+            UnsubscribeWorkspacePresentations(workspaceId);
+
+            _workspacePresentationManager.Close(
+                workspaceId);
+
+            if (!IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+            {
+                return;
+            }
+
+            // This is a fresh open only. The failed mutation is not repeated.
+            await OpenWorkspaceAsync(
+                workspaceId,
+                expectedSessionRevision);
+        }
+        catch (Exception exception)
+        {
+            if (!IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+            {
+                return;
+            }
+
+            _logger.LogSafeFailure(
+                LogLevel.Error,
+                DiagnosticOperationCodes.WorkspaceOpenFailure,
+                LogMessages.WorkspaceOpenUnexpectedFailure,
+                exception);
+
+            _view.SetStatus(
+                UiMessages.UnableToOpenWorkspace);
+
+            if (!IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+            {
+                return;
+            }
+
+            _view.ShowError(
+                UiMessages.UnableToOpenWorkspace,
+                UiMessages.OpenWorkspaceTitle,
+                expectedSessionRevision);
+        }
+    }
+
+    /// <summary>
+    /// Confirms and deletes a persistent workspace, then releases its presentation and refreshes the workspace list.
+    /// </summary>
+    /// <param name="workspaceId">The identifier of the workspace to delete.</param>
+    /// <param name="workspaceName">The workspace name displayed in the confirmation.</param>
+    /// <param name="clearMainWorkspaceSelection">Whether the main-window selection is cleared after successful deletion.</param>
+    /// <param name="expectedSecuritySessionRevision">The owning session revision, or <see langword="null"/> to capture the current revision.</param>
+    /// <returns>A task representing the deletion workflow.</returns>
+    /// <remarks>
+    /// A stale deletion is not retried. A concurrency conflict is routed to the separate
+    /// explicit refresh workflow, and presentation state is changed only after successful deletion.
+    /// </remarks>
     private async Task DeleteWorkspaceAsync(
         Guid workspaceId,
         string workspaceName,
@@ -1549,6 +2002,22 @@ public sealed class MainFormPresenter : IDisposable
                 LogMessages.WorkspaceRemoved,
                 workspaceId);
         }
+        catch (WorkspaceConcurrencyConflictException exception)
+        {
+            if (!IsAuthorizedSessionRevisionCurrent(operationRevision))
+            {
+                return;
+            }
+
+            // A stale deletion must not be retried. Offer a separate,
+            // explicit refresh of the authoritative persisted workspace.
+            await HandleWorkspaceConcurrencyConflictAsync(
+                workspaceId,
+                workspaceName,
+                exception.ExpectedRevision,
+                exception.CurrentRevision,
+                operationRevision);
+        }
         catch (Exception ex)
         {
             if (!IsAuthorizedSessionRevisionCurrent(operationRevision))
@@ -1582,6 +2051,16 @@ public sealed class MainFormPresenter : IDisposable
         }
     }
 
+    /// <summary>
+    /// Opens a workspace, restores its document presentations and activates its last active document when available.
+    /// </summary>
+    /// <param name="workspaceId">The identifier of the workspace to open.</param>
+    /// <param name="expectedSessionRevision">The security-session revision that owns the open operation.</param>
+    /// <returns>A task representing the workspace open and presentation-restoration workflow.</returns>
+    /// <remarks>
+    /// Restores documents in persisted membership order and checks the session revision
+    /// before publishing presentation changes after asynchronous operations.
+    /// </remarks>
     private async Task OpenWorkspaceAsync(
         Guid workspaceId,
         long expectedSessionRevision)
@@ -1776,6 +2255,13 @@ public sealed class MainFormPresenter : IDisposable
         }
     }
 
+    /// <summary>
+    /// Subscribes the presenter to the events raised by a live workspace presentation.
+    /// </summary>
+    /// <param name="presentation">The workspace presentation to subscribe.</param>
+    /// <remarks>
+    /// Detaches superseded presentations first and records the subscription to prevent duplicate handlers.
+    /// </remarks>
     private void SubscribeWorkspacePresentation(
         WorkspacePresentation presentation)
     {
@@ -1800,6 +2286,9 @@ public sealed class MainFormPresenter : IDisposable
         presentation.WorkspaceDetailsUpdated +=
             OnWorkspaceDetailsUpdated;
 
+        presentation.WorkspaceConcurrencyConflict +=
+            OnWorkspaceConcurrencyConflict;
+
         presentation.WorkspaceDeleteRequested +=
             OnWorkspaceDeleteRequested;
 
@@ -1810,6 +2299,13 @@ public sealed class MainFormPresenter : IDisposable
             OnWorkspaceCloseRequested;
     }
 
+    /// <summary>
+    /// Detaches all presenter event handlers from a previously subscribed workspace presentation.
+    /// </summary>
+    /// <param name="presentation">The workspace presentation to unsubscribe.</param>
+    /// <remarks>
+    /// Does nothing when the presentation is not tracked as subscribed.
+    /// </remarks>
     private void UnsubscribeWorkspacePresentation(
         WorkspacePresentation presentation)
     {
@@ -1824,6 +2320,9 @@ public sealed class MainFormPresenter : IDisposable
         presentation.WorkspaceDetailsUpdated -=
             OnWorkspaceDetailsUpdated;
 
+        presentation.WorkspaceConcurrencyConflict -=
+            OnWorkspaceConcurrencyConflict;
+
         presentation.WorkspaceDeleteRequested -=
             OnWorkspaceDeleteRequested;
 
@@ -1834,6 +2333,10 @@ public sealed class MainFormPresenter : IDisposable
             OnWorkspaceCloseRequested;
     }
 
+    /// <summary>
+    /// Detaches presenter event handlers from every subscribed presentation for the specified workspace.
+    /// </summary>
+    /// <param name="workspaceId">The identifier of the workspace whose presentations are unsubscribed.</param>
     private void UnsubscribeWorkspacePresentations(
         Guid workspaceId)
     {
@@ -1848,6 +2351,9 @@ public sealed class MainFormPresenter : IDisposable
         }
     }
 
+    /// <summary>
+    /// Detaches presenter event handlers from every tracked workspace presentation.
+    /// </summary>
     private void UnsubscribeAllWorkspacePresentations()
     {
         WorkspacePresentation[] presentations =
@@ -1859,6 +2365,14 @@ public sealed class MainFormPresenter : IDisposable
         }
     }
 
+    /// <summary>
+    /// Unsubscribes disposed or older-session presentations for the specified workspace.
+    /// </summary>
+    /// <param name="workspaceId">The identifier of the workspace being checked.</param>
+    /// <param name="expectedSessionRevision">The session revision required by the replacement presentation.</param>
+    /// <remarks>
+    /// Prevents callbacks from a superseded presentation from updating the current session.
+    /// </remarks>
     private void DetachSupersededWorkspacePresentations(
         Guid workspaceId,
         long expectedSessionRevision)
@@ -1876,6 +2390,18 @@ public sealed class MainFormPresenter : IDisposable
         }
     }
 
+    /// <summary>
+    /// Retrieves or creates a workspace presentation for the specified workspace and session.
+    /// </summary>
+    /// <param name="workspaceId">The identifier of the workspace.</param>
+    /// <param name="workspaceType">The workspace type.</param>
+    /// <param name="workspaceName">The optional workspace name.</param>
+    /// <param name="description">The optional workspace description.</param>
+    /// <param name="expectedSessionRevision">The security-session revision that owns the presentation.</param>
+    /// <returns>The matching workspace presentation.</returns>
+    /// <remarks>
+    /// Detaches superseded presenter subscriptions before the manager can replace an older-session presentation.
+    /// </remarks>
     private WorkspacePresentation GetOrCreateWorkspacePresentation(
         Guid workspaceId,
         WorkspaceType workspaceType,
@@ -1897,6 +2423,15 @@ public sealed class MainFormPresenter : IDisposable
             expectedSessionRevision);
     }
 
+    /// <summary>
+    /// Confirms and removes the selected document, then refreshes the document and workspace lists.
+    /// </summary>
+    /// <param name="sender">The object that raised the removal request.</param>
+    /// <param name="e">The event data.</param>
+    /// <remarks>
+    /// Revalidates the security-session revision after confirmation and asynchronous work
+    /// before publishing refreshed data or restoring the action controls.
+    /// </remarks>
     private async void OnRemoveDocumentRequested(
         object? sender,
         EventArgs e)
@@ -2094,6 +2629,15 @@ public sealed class MainFormPresenter : IDisposable
         }
     }
 
+    /// <summary>
+    /// Reprocesses the selected document when its file type has a registered text extractor.
+    /// </summary>
+    /// <param name="sender">The object that raised the reprocess request.</param>
+    /// <param name="e">The event data.</param>
+    /// <remarks>
+    /// Updates the document list after processing and restores action controls only while
+    /// the security-session revision that initiated the operation remains current.
+    /// </remarks>
     private async void OnReprocessRequested(
         object? sender,
         EventArgs e)
@@ -2295,6 +2839,15 @@ public sealed class MainFormPresenter : IDisposable
         }
     }
 
+    /// <summary>
+    /// Executes a new document search or restores the unfiltered document list when the search text is empty.
+    /// </summary>
+    /// <param name="sender">The object that raised the search request.</param>
+    /// <param name="e">The event data.</param>
+    /// <remarks>
+    /// A new operation supersedes the previous search. Results are applied only when both
+    /// the search-operation version and owning security-session revision remain current.
+    /// </remarks>
     private async void OnSearchRequested(
         object? sender,
         EventArgs e)
@@ -2521,6 +3074,15 @@ public sealed class MainFormPresenter : IDisposable
         }
     }
 
+    /// <summary>
+    /// Loads and appends the next page for the current document search.
+    /// </summary>
+    /// <param name="sender">The object that raised the load-more request.</param>
+    /// <param name="e">The event data.</param>
+    /// <remarks>
+    /// Uses the stored search text and continuation token. The page is appended only when
+    /// the search operation and its owning security session remain current.
+    /// </remarks>
     private async void OnLoadMoreSearchResultsRequested(
         object? sender,
         EventArgs e)
@@ -2720,6 +3282,13 @@ public sealed class MainFormPresenter : IDisposable
         }
     }
 
+    /// <summary>
+    /// Supersedes the registered search and creates a new versioned cancellation source.
+    /// </summary>
+    /// <returns>The cancellation source and operation version assigned to the new search.</returns>
+    /// <remarks>
+    /// The operation version fences late completions independently of cancellation delivery.
+    /// </remarks>
     private (
         CancellationTokenSource CancellationTokenSource,
         long Version) BeginSearchOperation()
@@ -2742,6 +3311,14 @@ public sealed class MainFormPresenter : IDisposable
             version);
     }
 
+    /// <summary>
+    /// Determines whether a search operation is the latest operation in the currently authorized session.
+    /// </summary>
+    /// <param name="operationVersion">The version captured when the search began.</param>
+    /// <returns><see langword="true"/> when the operation remains current; otherwise, <see langword="false"/>.</returns>
+    /// <remarks>
+    /// Checks the operation version, disposal state and authoritative security-session state.
+    /// </remarks>
     private bool IsCurrentSearchOperation(
         long operationVersion)
     {
@@ -2768,6 +3345,12 @@ public sealed class MainFormPresenter : IDisposable
                    lastAppliedSecuritySessionRevision;
     }
 
+    /// <summary>
+    /// Determines whether a search operation and its owning security-session revision remain current.
+    /// </summary>
+    /// <param name="operationVersion">The version captured when the search began.</param>
+    /// <param name="expectedSessionRevision">The security-session revision captured for the search.</param>
+    /// <returns><see langword="true"/> when both revisions remain current; otherwise, <see langword="false"/>.</returns>
     private bool IsCurrentSearchOperation(
         long operationVersion,
         long expectedSessionRevision)
@@ -2776,6 +3359,13 @@ public sealed class MainFormPresenter : IDisposable
                IsAuthorizedSessionRevisionCurrent(expectedSessionRevision);
     }
 
+    /// <summary>
+    /// Unregisters the completed search cancellation source when it is still current and disposes it.
+    /// </summary>
+    /// <param name="cancellationTokenSource">The cancellation source owned by the completed search.</param>
+    /// <remarks>
+    /// A superseded operation must not clear the cancellation source registered by a newer search.
+    /// </remarks>
     private void CompleteSearchOperation(
         CancellationTokenSource cancellationTokenSource)
     {
@@ -2791,6 +3381,14 @@ public sealed class MainFormPresenter : IDisposable
         cancellationTokenSource.Dispose();
     }
 
+    /// <summary>
+    /// Converts application search results into the list items displayed by the main window.
+    /// </summary>
+    /// <param name="results">The application search results to map.</param>
+    /// <returns>The display items containing document identity, names and match context.</returns>
+    /// <remarks>
+    /// Uses the first non-empty match context for each document and an empty string when none is available.
+    /// </remarks>
     private static List<SearchResultListItem> MapSearchResults(
         IReadOnlyList<SearchDocumentsResult> results)
     {
@@ -2807,6 +3405,14 @@ public sealed class MainFormPresenter : IDisposable
                 result.MatchCount))];
     }
 
+    /// <summary>
+    /// Retrieves and presents the current document list for an authorized security session.
+    /// </summary>
+    /// <param name="expectedSecuritySessionRevision">The owning session revision, or <see langword="null"/> to capture the current revision.</param>
+    /// <returns>The number of documents retrieved, or zero when access is not authorized for the refresh.</returns>
+    /// <remarks>
+    /// Revalidates the session after retrieval and before publishing document metadata or changing view state.
+    /// </remarks>
     private async Task<int> RefreshDocumentsAsync(
         long? expectedSecuritySessionRevision = null)
     {
@@ -2912,6 +3518,15 @@ public sealed class MainFormPresenter : IDisposable
         return documents.Count;
     }
 
+    /// <summary>
+    /// Retrieves and presents the current workspace list and its ordered document-name summaries.
+    /// </summary>
+    /// <param name="expectedSecuritySessionRevision">The owning session revision, or <see langword="null"/> to capture the current revision.</param>
+    /// <returns>A task representing the workspace-list refresh.</returns>
+    /// <remarks>
+    /// Retrieves document names for workspace membership display and revalidates the session
+    /// before publishing either the workspace or document metadata.
+    /// </remarks>
     private async Task RefreshWorkspacesAsync(
         long? expectedSecuritySessionRevision = null)
     {
@@ -3024,6 +3639,11 @@ public sealed class MainFormPresenter : IDisposable
             items.Count);
     }
 
+    /// <summary>
+    /// Updates document actions when the selected document changes.
+    /// </summary>
+    /// <param name="sender">The object that raised the selection event.</param>
+    /// <param name="e">The event data.</param>
     private void OnDocumentSelectionChanged(
         object? sender,
         EventArgs e)
@@ -3042,6 +3662,9 @@ public sealed class MainFormPresenter : IDisposable
         UpdateReprocessEnabled();
     }
 
+    /// <summary>
+    /// Enables document reprocessing only when the selected file has a registered text extractor.
+    /// </summary>
     private void UpdateReprocessEnabled()
     {
         if (!EnsureProtectedAccessAvailable())
@@ -3067,6 +3690,15 @@ public sealed class MainFormPresenter : IDisposable
             canReprocess);
     }
 
+    /// <summary>
+    /// Refreshes the main document list after a workspace presentation reports document removal.
+    /// </summary>
+    /// <param name="sender">The workspace presentation that raised the removal notification.</param>
+    /// <param name="e">The document-removal event details.</param>
+    /// <remarks>
+    /// Uses the originating presentation's security-session revision so a notification
+    /// from an earlier session cannot initiate a refresh in a newer session.
+    /// </remarks>
     private async void OnDocumentRemoved(
         object? sender,
         DocumentRemovedEventArgs e)
