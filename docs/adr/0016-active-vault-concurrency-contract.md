@@ -34,28 +34,55 @@ newer update or restore a membership removed by another process. A timestamp
 such as `LastUpdated` is not an adequate concurrency token because it is
 descriptive domain metadata, not an atomic compare-and-swap value.
 
+Vault backup introduces a read-capture operation across the encrypted SQLite
+database and its canonical filesystem artifacts. The database snapshot defines
+the expected document identities, while each encrypted artifact remains a
+separate resource that can be changed by import, removal, or recovery. The
+backup process therefore needs the existing document-scoped coordination
+while it copies each snapshot-referenced artifact.
+
+Vault restore is different from ordinary document concurrency. It changes the
+complete authoritative vault state and must neither overlap an active vault
+session nor allow a new session to start while canonical components are being
+promoted or rolled back. Per-document leases and workspace revisions do not
+provide that whole-vault exclusion. Restore therefore requires a distinct
+maintenance boundary that allows ordinary sessions to coexist but excludes
+whole-vault authority transitions.
+
 The concurrency design must protect the resource actually being changed,
 preserve independent work, and remain compatible with the existing offline
-storage architecture. A single global vault lock, a distributed transaction
-across SQLite and the filesystem, or a replacement persistence architecture
-would introduce broader coordination than these use cases require.
+storage architecture. A single exclusive lock for ordinary application
+sessions, a distributed transaction across SQLite and the filesystem, or a
+replacement persistence architecture would introduce broader coordination
+than these use cases require.
 
 ## Decision
 
-DeskVault will use two complementary and independent concurrency mechanisms:
+DeskVault will use three complementary and independently scoped concurrency
+mechanisms:
 
 1. A vault-scoped, document-scoped operating-system lease for operations that
-   create, remove, or recover a canonical encrypted document artifact.
+   create, remove, or recover a canonical encrypted document artifact, and
+   for backup capture of document artifacts identified by a database
+   snapshot.
 2. Optimistic concurrency revisions for persistent workspace aggregates.
+3. A vault-scoped shared/exclusive maintenance gate: normal active-vault
+   sessions hold compatible shared participation, while whole-vault restore
+   and interrupted-restore recovery require exclusive ownership.
 
 These mechanisms protect different consistency boundaries. They must not be
 collapsed into one global lock or used as substitutes for SQLite transactions.
+The maintenance gate is exclusive only for whole-vault authority transitions;
+ordinary application sessions may coexist with one another.
 
 The authoritative relationship is:
 
 ```text
 Active Vault
-├── Document artifact lifecycle
+├── Whole-vault maintenance gate
+│   ├── Normal active sessions: compatible shared participation
+│   └── Restore / interrupted-restore recovery: exclusive participation
+├── Document artifact lifecycle and backup capture
 │   └── Cross-process lease keyed by canonical vault identity + document ID
 └── Persistent workspace aggregates
     └── SQLite optimistic revision keyed by workspace ID
@@ -63,8 +90,10 @@ Active Vault
 
 SQLite continues to provide transaction atomicity for operations contained
 within the database. The document lease coordinates the filesystem and
-metadata lifecycle across processes. The workspace revision prevents stale
-aggregate snapshots from being accepted.
+metadata lifecycle across processes and protects an individual artifact while
+backup copies it. The workspace revision prevents stale aggregate snapshots
+from being accepted. The maintenance gate excludes active vault use only while
+a restore changes or recovers the authoritative whole-vault state.
 
 ## Vault and Document Identity
 
@@ -129,6 +158,76 @@ The lease protects the canonical document-owned artifact and the
 cross-resource lifecycle that publishes, removes, or recovers that artifact.
 It is not a general document-processing lock, a database-wide lock, or a
 workspace lock.
+
+## Whole-Vault Restore Maintenance Exclusion
+
+### Maintenance Identity and Shared/Exclusive Semantics
+
+The maintenance gate is scoped to the canonical physical vault identity. It is
+separate from the `(canonical vault identity, document ID)` lease identity and
+from the canonical database path used by `VaultInitializationCoordinator`.
+
+Every process that has an active vault session or retains active vault
+resources must hold shared maintenance participation for the period in which
+those resources can be used. Shared participation is compatible with other
+normal active sessions. It must not serialize ordinary sessions against one
+another or turn a document operation into a vault-wide exclusive operation.
+
+A whole-vault restore must acquire exclusive maintenance ownership before it
+changes any authoritative vault component. Exclusive ownership is incompatible
+with every shared active-session participation and with another exclusive
+maintenance operation. If a normal session still holds shared participation,
+restore must not begin canonical promotion. It may wait in a cancellation-aware
+way or return a clear busy outcome according to the owning use case, but it
+must fail closed rather than bypass the gate.
+
+Every application startup path that can establish a new active vault session
+must acquire shared participation before it exposes or uses that vault as
+active. While restore holds exclusive ownership, new sessions cannot acquire
+shared participation and must not start normal vault workflows. They may
+receive a stable maintenance-in-progress outcome or wait according to the
+startup contract; they must never proceed without the shared lease.
+
+The shared participation lifetime is tied to active ownership of vault
+resources, not merely to the visible authentication state of a window. A
+process may release it only after its operations have quiesced and it no
+longer retains resources that could read or mutate the authoritative vault.
+A transition of the UI to a locked state does not by itself prove that all
+vault resources have been released.
+
+The exclusive restore owner retains the gate while canonical components are
+being promoted, while rollback is performed, and until one coherent state has
+been verified and is safe for normal startup. Recovery of an interrupted
+restore must acquire the same exclusive gate before inspecting or changing
+authoritative components. Failure to acquire or retain the gate is a
+fail-closed condition.
+
+### Ownership and Failure Semantics
+
+The operating-system-held coordination state is authoritative. The existence
+of a persistent coordination artifact, its timestamp, or metadata written to
+it is not proof that a session or maintenance operation still owns the gate.
+The implementation must provide process-termination release through the
+operating-system handle and must not depend on stale-owner timeouts or manual
+lock-file deletion.
+
+Shared acquisition must allow multiple normal sessions for the same canonical
+vault to coexist. Exclusive acquisition must be atomic with respect to all
+shared holders and other exclusive holders. A process must not begin using the
+vault before shared ownership is granted, and restore must not begin changing
+authoritative components before exclusive ownership is granted.
+
+Cancellation while waiting for either mode must end the acquisition without
+granting ownership. If cancellation is observed after ownership is acquired
+but before the caller receives it, the implementation releases the acquired
+handle and reports cancellation. Unexpected path, access, or I/O failures
+fail closed; they are not treated as ordinary contention.
+
+The maintenance gate does not itself determine whether a partially promoted
+restore should be completed or rolled back. The restore journal and authority
+transition contract in ADR-0017 determine that state. The exclusive gate
+ensures that no normal session can observe or mutate the vault while that
+recovery decision is being made.
 
 ## Cross-Process Document-Artifact Coordination
 
@@ -310,6 +409,37 @@ unpublished artifact.
 Recovery and removal use the same coordination identity as import. A single
 document therefore cannot be simultaneously in an import, removal, or
 destructive recovery critical section across DeskVault processes.
+
+### Backup Artifact-Capture Lease Lifetime
+
+Backup does not recursively enumerate the `Documents` directory to determine
+which artifacts belong to a recovery point. The encrypted database snapshot
+is authoritative for the document IDs represented in that backup. For each
+snapshot document ID, Infrastructure resolves the canonical artifact path
+from the ID and acquires the existing document-artifact lease before copying
+that artifact.
+
+When a backup operation needs multiple document leases, it acquires them in
+a deterministic order based on document identity. Each acquired lease remains
+held until the corresponding canonical artifact has been completely copied
+and verified. All acquired leases are released on success, failure, and
+cancellation. The backup operation must not copy an expected artifact without
+its lease or continue after an acquisition failure.
+
+If a snapshot-referenced canonical artifact is missing, unreadable, no longer
+owned by the expected document ID, or changes in a way that invalidates the
+capture, the candidate backup fails. It must not silently omit the artifact,
+substitute an alternate file, or publish a partial backup as complete. The
+SQLite snapshot remains a separate consistency boundary; document leases
+protect the filesystem artifacts while they are copied and do not become a
+vault-wide backup lock.
+
+The backup capture lease is read-only with respect to the canonical document
+artifact. It does not move document reconciliation, artifact repair, or
+orphan cleanup into the backup-capture path. Those responsibilities remain
+within the existing document-artifact reconciliation and recovery boundary
+defined by ADR-0004, and the normal import, removal, and recovery lease
+contracts remain unchanged.
 
 ## Persistent Workspace Optimistic Concurrency
 
@@ -499,11 +629,13 @@ path must advance the affected workspace revision atomically.
 
 ## Transaction and Resource Boundaries
 
-The two concurrency mechanisms do not replace the existing SQLite
-transaction boundary.
+The concurrency mechanisms do not replace the existing SQLite transaction
+boundary.
 
 - Cross-resource document-artifact operations use a document lease because
   the encrypted artifact is outside SQLite.
+- Backup capture uses the database snapshot for its document inventory and
+  the per-document lease while copying each corresponding filesystem artifact.
 - Workspace aggregate updates use conditional revision checks and SQLite
   transactions because workspace fields and memberships are inside SQLite.
 - Existing document processing publication continues to use its
@@ -511,12 +643,19 @@ transaction boundary.
 - Existing vault initialization continues to use
   `VaultInitializationCoordinator` for migration, schema evolution,
   and required backfill work.
+- Whole-vault restore uses the separate shared/exclusive maintenance gate;
+  it does not reuse per-document leases or the initialization coordinator as
+  a substitute for whole-vault exclusion.
 
-No application-wide lock is introduced. No vault-wide lifetime lock is
-introduced for ordinary document operations. No blanket serialization is
-introduced for all SQLite writes. Operations on unrelated document IDs and
-separate vaults remain independent except for unavoidable short-lived
-contention in the underlying filesystem or SQLite engine.
+No application-wide exclusive lock is introduced for ordinary operations.
+No vault-wide exclusive lifetime lock is introduced for ordinary document
+operations or for one normal active session relative to another. Normal
+sessions use compatible shared maintenance participation. The exclusive
+maintenance gate is reserved for restore and interrupted-restore recovery.
+No blanket serialization is introduced for all SQLite writes. Operations on
+unrelated document IDs and separate vaults remain independent except for
+unavoidable short-lived contention in the underlying filesystem or SQLite
+engine.
 
 The active-document lease does not replace the SHA-256 uniqueness constraint,
 processing-generation fencing, document-removal retry ordering, artifact
@@ -543,11 +682,25 @@ workspace membership cleanup succeeds.
 Recovery preserves candidates when current metadata, ownership, existence,
 or coordination state cannot establish that deletion is safe.
 
+Backup releases every acquired document lease on success, failure, or
+cancellation. A failed or cancelled capture must not publish a partial backup
+as complete. A source artifact that cannot be acquired or verified fails the
+candidate backup rather than authorizing an uncoordinated read or omission.
+
+Normal active-session shared maintenance participation is released only after
+that process has quiesced its vault operations and released resources that
+could access the canonical vault. Restore holds exclusive maintenance
+ownership through promotion, rollback, and interrupted-transition recovery.
+An interrupted process releases its OS handle, but the durable restore journal
+remains authoritative for deciding whether to complete or roll back the
+transition under exclusive ownership.
+
 Workspace transactions roll back on failure or cancellation before commit.
 A failed conditional update/delete does not publish a new registry snapshot.
 
 Unexpected coordination failures fail closed. They must not cause an
-uncoordinated filesystem mutation or a stale workspace overwrite.
+uncoordinated filesystem mutation, permit a new session to start during
+restore, or allow a stale workspace overwrite.
 
 ## Security and Diagnostics
 
@@ -587,6 +740,25 @@ boundary and shorter, document-scoped lifetime. Extending the initialization
 lock would conflate responsibilities and unnecessarily serialize normal
 application work.
 
+### Use document-artifact leases as the whole-vault restore lock
+
+Rejected.
+
+A document lease protects one canonical `(vault, document ID)` artifact
+lifecycle. It does not exclude database access, unrelated document IDs,
+workspace changes, or new application sessions. Acquiring a collection of
+document leases is therefore not a substitute for the whole-vault
+shared/exclusive maintenance gate.
+
+### Use an exclusive maintenance lock for every normal session
+
+Rejected.
+
+Making ordinary sessions exclusive would serialize independent DeskVault
+instances and regress the existing multi-instance active-vault contract.
+Normal sessions instead use compatible shared participation; only restore and
+interrupted-restore recovery require exclusive maintenance ownership.
+
 ### Use only SQLite transactions
 
 Rejected.
@@ -619,8 +791,8 @@ Rejected.
 
 A stale aggregate may contain user changes that conflict semantically with
 newer membership or metadata changes. Automatic merging could reintroduce
-removed members or silently discard intentional updates. The conflict must
-be visible so the current persisted state can be refreshed before an explicit
+removed members or silently discard intentional updates. The conflict must be
+visible so the current persisted state can be refreshed before an explicit
 retry decision.
 
 ### Use a persisted lease owner, heartbeat, or stale timestamp
@@ -638,24 +810,35 @@ lease state.
 
 - Import, removal, and destructive recovery cannot concurrently mutate the
   same document artifact across DeskVault processes.
+- Backup copies only the canonical artifacts represented by its database
+  snapshot and holds the corresponding document leases while copying them.
 - Recovery revalidates current state after waiting and cannot delete an
   artifact merely because an earlier scan classified it as orphaned.
 - Different documents in one vault remain independently coordinated.
 - Different vaults remain independently coordinated.
+- Normal active sessions can coexist; whole-vault restore cannot overlap
+  those sessions or allow a new session to start during authority transition.
 - Existing duplicate-import, compensation, processing-generation, removal,
   reconciliation, and initialization safeguards retain their own roles.
 - Stale workspace aggregate updates and deletes are rejected explicitly.
 - Document-removal membership cleanup invalidates stale workspace snapshots
   by advancing the affected workspace revisions atomically.
 - Workspace timestamp semantics remain unchanged.
-- No distributed transaction or global active-vault lock is required.
+- No distributed transaction or global exclusive lock for ordinary active
+  operations is required.
 
 ### Negative
 
 - Infrastructure must maintain a stable canonical vault identity and
   cross-process lease-file lifecycle.
+- Backup must resolve the document inventory from a coherent database
+  snapshot and coordinate every expected artifact copy through its lease.
 - Active document handlers must observe the lease lifetime and retain it
   through compensation or final cleanup.
+- Normal sessions and restore must participate in the shared/exclusive
+  maintenance gate, and startup must fail closed while restore owns it.
+- Restore requires durable authority-transition evidence so an interrupted
+  promotion can be resolved before normal sessions restart.
 - Workspace persistence contracts and callers must carry and propagate
   revision values.
 - Workspace conflicts require a refresh and an explicit retry decision.
@@ -710,6 +893,29 @@ The implementation and end-to-end validation must demonstrate at least:
     coordination directories are created.
 23. The persistent coordination file contains no application data, remains
     outside `Documents`, and does not become a canonical `.dvault` artifact.
+24. Backup derives its required document IDs from the database snapshot and
+    does not use recursive filesystem enumeration as the inventory authority.
+25. Backup acquires the corresponding document leases in deterministic order
+    and holds each lease until that artifact has been copied and verified.
+26. A missing, unreadable, changed, or unowned snapshot-referenced artifact
+    fails the candidate backup rather than being silently omitted or replaced.
+27. Backup releases all acquired document leases on success, failure, and
+    cancellation, and never presents an incomplete candidate as complete.
+28. Multiple normal sessions can hold shared maintenance participation for
+    the same canonical vault concurrently.
+29. Restore cannot acquire exclusive maintenance ownership while a normal
+    active session retains shared participation.
+30. A new active-vault session cannot start while restore holds exclusive
+    maintenance ownership.
+31. Restore cannot begin canonical component promotion before exclusive
+    maintenance ownership has been acquired, and retains it through promotion,
+    rollback, and interrupted-transition recovery.
+32. An interruption during restore is resolved under exclusive maintenance
+    ownership before any normal session can use the vault.
+33. The initialization lock, document leases, and workspace revisions are
+    not treated as substitutes for whole-vault restore maintenance exclusion.
+34. A locked UI state alone does not release shared maintenance participation
+    while the process still retains active vault resources.
 
 ## Related Decisions
 
@@ -722,3 +928,5 @@ The implementation and end-to-end validation must demonstrate at least:
   coordination boundary.
 - ADR-0010 defines processing lifecycle and generation fencing.
 - ADR-0013 defines retry-convergent document removal.
+- ADR-0017 defines the complete logical vault backup set and the staged
+  restore authority-transition contract.
