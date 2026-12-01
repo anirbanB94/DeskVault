@@ -1,7 +1,7 @@
 using DeskVault.Application.Configurations;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Extraction;
 using DeskVault.Application.Documents.Extraction.YamlDocument;
-using DeskVault.Application.Documents.Processing;
 using System.Text;
 
 namespace DeskVault.Application.Tests;
@@ -43,8 +43,8 @@ public sealed class YamlResourceBoundaryTests
             ExtractAsync(yaml, options);
 
         // Assert
-        ResourceLimitExceededException exception =
-            await Assert.ThrowsAsync<ResourceLimitExceededException>(
+        DocumentResourceLimitExceededException exception =
+            await Assert.ThrowsAsync<DocumentResourceLimitExceededException>(
                 () => extractionTask);
 
         Assert.Equal(3L, exception.LimitBytes);

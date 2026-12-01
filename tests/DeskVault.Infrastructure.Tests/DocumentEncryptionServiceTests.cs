@@ -1,4 +1,4 @@
-﻿using DeskVault.Application.Documents.Processing;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Infrastructure.Services;
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Buffers.Binary;
@@ -1504,7 +1504,7 @@ public sealed class DocumentEncryptionServiceTests
     }
 
     [Fact]
-    public async Task DecryptAsync_WhenPlaintextExceedsMaximum_ThrowsResourceLimitExceededException()
+    public async Task DecryptAsync_WhenPlaintextExceedsMaximum_ThrowsDocumentResourceLimitExceededException()
     {
         DocumentEncryptionService service =
             CreateService();
@@ -1529,8 +1529,8 @@ public sealed class DocumentEncryptionServiceTests
         long maximumPlaintextBytes =
             originalContent.Length - 1;
 
-        ResourceLimitExceededException exception =
-            await Assert.ThrowsAsync<ResourceLimitExceededException>(
+        DocumentResourceLimitExceededException exception =
+            await Assert.ThrowsAsync<DocumentResourceLimitExceededException>(
                 () =>
                     service.DecryptAsync(encrypted, destination, maximumPlaintextBytes: maximumPlaintextBytes, cancellationToken: TestContext.Current.CancellationToken));
 
@@ -1547,7 +1547,7 @@ public sealed class DocumentEncryptionServiceTests
     }
 
     [Fact]
-    public async Task DecryptAsync_WhenCumulativePlaintextExceedsMaximum_ThrowsResourceLimitExceededException()
+    public async Task DecryptAsync_WhenCumulativePlaintextExceedsMaximum_ThrowsDocumentResourceLimitExceededException()
     {
         DocumentEncryptionService service =
             CreateService();
@@ -1575,8 +1575,8 @@ public sealed class DocumentEncryptionServiceTests
         long maximumPlaintextBytes =
             1024 * 1024;
 
-        ResourceLimitExceededException exception =
-            await Assert.ThrowsAsync<ResourceLimitExceededException>(
+        DocumentResourceLimitExceededException exception =
+            await Assert.ThrowsAsync<DocumentResourceLimitExceededException>(
                 () =>
                     service.DecryptAsync(encrypted, destination, maximumPlaintextBytes: maximumPlaintextBytes, cancellationToken: TestContext.Current.CancellationToken));
 
@@ -3009,11 +3009,7 @@ public sealed class DocumentEncryptionServiceTests
 
         Guid keyId = Guid.NewGuid();
 
-        if (plaintextLength < 0)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(plaintextLength));
-        }
+        ArgumentOutOfRangeException.ThrowIfNegative(plaintextLength);
 
         byte[] plaintext;
 
@@ -3063,15 +3059,16 @@ public sealed class DocumentEncryptionServiceTests
     {
         var service = new DocumentEncryptionService(
             new TestEncryptionKeyService(key, keyId),
-            NullLogger<DocumentEncryptionService>.Instance);
-
-        service.DecryptedPlaintextBufferFactoryForTesting = length =>
+            NullLogger<DocumentEncryptionService>.Instance)
         {
-            byte[] buffer = new byte[length];
+            DecryptedPlaintextBufferFactoryForTesting = length =>
+            {
+                byte[] buffer = new byte[length];
 
-            observedBuffers.Add(buffer);
+                observedBuffers.Add(buffer);
 
-            return buffer;
+                return buffer;
+            }
         };
 
         return service;

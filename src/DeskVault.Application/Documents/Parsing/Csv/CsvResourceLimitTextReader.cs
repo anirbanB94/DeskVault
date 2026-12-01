@@ -1,4 +1,4 @@
-using DeskVault.Application.Documents.Processing;
+using DeskVault.Application.Documents.Exceptions;
 
 namespace DeskVault.Application.Documents.Parsing.Csv;
 

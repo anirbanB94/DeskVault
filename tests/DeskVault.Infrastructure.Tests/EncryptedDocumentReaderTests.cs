@@ -1,5 +1,5 @@
 using DeskVault.Application.Configurations;
-using DeskVault.Application.Documents.Processing;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Infrastructure.Services;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -184,8 +184,8 @@ public sealed class EncryptedDocumentReaderTests
             originalContent.Length - 1;
 
         // Act
-        ResourceLimitExceededException exception =
-            await Assert.ThrowsAsync<ResourceLimitExceededException>(
+        DocumentResourceLimitExceededException exception =
+            await Assert.ThrowsAsync<DocumentResourceLimitExceededException>(
                 () =>
                     context.Reader.ValidateContentHashAsync(
                         documentId,
@@ -233,8 +233,8 @@ public sealed class EncryptedDocumentReaderTests
             context.Reader.DecryptedStagingStreamFactoryForTesting =
                 () => observedStagingStream = new MemoryStream();
 
-            ResourceLimitExceededException exception =
-                await Assert.ThrowsAsync<ResourceLimitExceededException>(
+            DocumentResourceLimitExceededException exception =
+                await Assert.ThrowsAsync<DocumentResourceLimitExceededException>(
                     () => context.Reader.OpenReadAsync(
                         documentId,
                         ComputeSha256Hash(originalContent),
@@ -410,8 +410,8 @@ public sealed class EncryptedDocumentReaderTests
                     new ZeroingMemoryStream(
                         trackRetiredBuffersForTesting: true);
 
-            ResourceLimitExceededException exception =
-                await Assert.ThrowsAsync<ResourceLimitExceededException>(
+            DocumentResourceLimitExceededException exception =
+                await Assert.ThrowsAsync<DocumentResourceLimitExceededException>(
                     () => context.Reader.OpenReadAsync(
                         documentId,
                         ComputeSha256Hash(originalContent),
@@ -449,7 +449,7 @@ public sealed class EncryptedDocumentReaderTests
     }
 
     [Fact]
-    public async Task OpenReadAsync_WhenPlaintextExceedsMaximum_ThrowsResourceLimitExceededException()
+    public async Task OpenReadAsync_WhenPlaintextExceedsMaximum_ThrowsDocumentResourceLimitExceededException()
     {
         // Arrange
         using var context =
@@ -476,8 +476,8 @@ public sealed class EncryptedDocumentReaderTests
             originalContent.Length - 1;
 
         // Act
-        ResourceLimitExceededException exception =
-            await Assert.ThrowsAsync<ResourceLimitExceededException>(
+        DocumentResourceLimitExceededException exception =
+            await Assert.ThrowsAsync<DocumentResourceLimitExceededException>(
                 () =>
                     context.Reader.OpenReadAsync(
                         documentId,
@@ -554,7 +554,7 @@ public sealed class EncryptedDocumentReaderTests
             () =>
                 context.Reader.OpenReadAsync(
                     documentId,
-                    ComputeSha256Hash(Array.Empty<byte>()),
+                    ComputeSha256Hash([]),
                     DocumentProcessingOptions.DefaultMaxDecryptedDocumentBytes,
                     Xunit.TestContext.Current.CancellationToken));
     }
@@ -917,7 +917,7 @@ public sealed class EncryptedDocumentReaderTests
                 documentId);
 
         byte[] originalContent =
-            Array.Empty<byte>();
+            [];
 
         await CreateEncryptedFileAsync(
             artifactPath,
@@ -1065,7 +1065,7 @@ public sealed class EncryptedDocumentReaderTests
             () =>
                 context.Reader.OpenReadAsync(
                     Guid.NewGuid(),
-                    ComputeSha256Hash(Array.Empty<byte>()),
+                    ComputeSha256Hash([]),
                     maximumPlaintextBytes,
                     Xunit.TestContext.Current.CancellationToken));
     }
@@ -1235,7 +1235,7 @@ public sealed class EncryptedDocumentReaderTests
         private EncryptionKeyMaterial CreateMaterial()
         {
             return new EncryptionKeyMaterial(
-                _key.ToArray(),
+                [.. _key],
                 _keyId,
                 keyVersion: 1);
         }

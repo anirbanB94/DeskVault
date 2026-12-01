@@ -1,5 +1,5 @@
 using DeskVault.Application.Configurations;
-using DeskVault.Application.Documents.Processing;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Interfaces;
 using DeskVault.Domain.Documents;
 using DeskVault.Shared.Extensions;
@@ -190,7 +190,7 @@ public sealed class ReconcileDocumentArtifactsHandler
                     or System.Security.SecurityException
                     or InvalidDataException
                     or CryptographicException
-                    or ResourceLimitExceededException)
+                    or DocumentResourceLimitExceededException)
             {
                 _logger.LogSafeFailure(
                     LogLevel.Warning,

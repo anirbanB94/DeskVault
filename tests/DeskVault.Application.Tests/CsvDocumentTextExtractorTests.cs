@@ -1,7 +1,7 @@
 using DeskVault.Application.Configurations;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Extraction;
 using DeskVault.Application.Documents.Extraction.CSVDocument;
-using DeskVault.Application.Documents.Processing;
 using System.Text;
 
 namespace DeskVault.Application.Tests;
@@ -244,7 +244,7 @@ public sealed class CsvDocumentTextExtractorTests
     }
 
     [Fact]
-    public async Task ExtractAsync_WhenProcessedTextExceedsLimit_ThrowsResourceLimitExceededException()
+    public async Task ExtractAsync_WhenProcessedTextExceedsLimit_ThrowsDocumentResourceLimitExceededException()
     {
         const string csv =
             """
@@ -263,8 +263,8 @@ public sealed class CsvDocumentTextExtractorTests
             new MemoryStream(
                 Encoding.UTF8.GetBytes(csv));
 
-        ResourceLimitExceededException exception =
-            await Assert.ThrowsAsync<ResourceLimitExceededException>(
+        DocumentResourceLimitExceededException exception =
+            await Assert.ThrowsAsync<DocumentResourceLimitExceededException>(
                 () =>
                     extractor.ExtractAsync(stream, DocumentFileName, TestContext.Current.CancellationToken));
 

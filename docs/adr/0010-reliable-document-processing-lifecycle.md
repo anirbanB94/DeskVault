@@ -607,7 +607,7 @@ chunk.
 
 If the next decrypted chunk would cause the configured maximum to be
 exceeded, processing must fail with the dedicated
-`ResourceLimitExceededException`.
+`DocumentResourceLimitExceededException`.
 
 A resource-limit failure is a processing failure, not a successful completion
 and not a cancellation. The existing processing lifecycle therefore records
@@ -634,7 +634,7 @@ document extraction and normalization before chunking. Implementations must
 check the cumulative processed-text size before accepting additional content.
 
 If the configured maximum processed-text size would be exceeded, processing
-must fail with the dedicated `ResourceLimitExceededException`.
+must fail with the dedicated `DocumentResourceLimitExceededException`.
 
 The decrypted-source boundary and processed-text boundary are independent
 processing-policy limits. The decrypted-source boundary protects source
@@ -677,7 +677,7 @@ has been exceeded.
 A parser resource-limit breach that prevents complete extraction must fail
 explicitly. Parser-structure boundary failures are represented by
 `DocumentStructureLimitExceededException`; the relevant source-size and
-processed-text boundaries use their dedicated `ResourceLimitExceededException`
+processed-text boundaries use their dedicated `DocumentResourceLimitExceededException`
 where applicable. These are non-cancellation processing failures and must
 follow the generation-aware failure-publication rules defined above.
 

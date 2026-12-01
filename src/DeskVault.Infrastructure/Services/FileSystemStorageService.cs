@@ -1,8 +1,8 @@
-using DeskVault.Application.Documents.Commands.ImportDocument;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Interfaces;
+using DeskVault.Shared.Extensions;
 using DeskVault.Shared.Resources;
 using Microsoft.Extensions.Logging;
-using DeskVault.Shared.Extensions;
 using DiagnosticOperationCodes = DeskVault.Shared.Resources.DiagnosticOperationCodes;
 
 namespace DeskVault.Infrastructure.Services;

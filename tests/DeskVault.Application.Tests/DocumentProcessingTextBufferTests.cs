@@ -1,3 +1,4 @@
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Processing;
 using System.Text;
 
@@ -35,15 +36,15 @@ public sealed class DocumentProcessingTextBufferTests
     }
 
     [Fact]
-    public void Append_WhenLimitWouldBeExceeded_ThrowsResourceLimitExceededException()
+    public void Append_WhenLimitWouldBeExceeded_ThrowsDocumentResourceLimitExceededException()
     {
         var buffer =
             new DocumentProcessingTextBuffer(5);
 
         buffer.Append("1234");
 
-        ResourceLimitExceededException exception =
-            Assert.Throws<ResourceLimitExceededException>(
+        DocumentResourceLimitExceededException exception =
+            Assert.Throws<DocumentResourceLimitExceededException>(
                 () =>
                     buffer.Append("56"));
 
@@ -83,8 +84,8 @@ public sealed class DocumentProcessingTextBufferTests
             value,
             buffer.ToString());
 
-        ResourceLimitExceededException exception =
-            Assert.Throws<ResourceLimitExceededException>(
+        DocumentResourceLimitExceededException exception =
+            Assert.Throws<DocumentResourceLimitExceededException>(
                 () =>
                     buffer.Append("a"));
 
@@ -124,7 +125,7 @@ public sealed class DocumentProcessingTextBufferTests
             expectedText,
             buffer.ToString());
 
-        Assert.Throws<ResourceLimitExceededException>(
+        Assert.Throws<DocumentResourceLimitExceededException>(
             () =>
                 buffer.Append("d"));
     }
@@ -178,8 +179,8 @@ public sealed class DocumentProcessingTextBufferTests
 
         buffer.Append("abc");
 
-        ResourceLimitExceededException exception =
-            Assert.Throws<ResourceLimitExceededException>(
+        DocumentResourceLimitExceededException exception =
+            Assert.Throws<DocumentResourceLimitExceededException>(
                 () =>
                     buffer.Append(
                         value.AsSpan()));

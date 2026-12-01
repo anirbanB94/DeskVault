@@ -1,6 +1,7 @@
 using DeskVault.Application.Configurations;
 using DeskVault.Application.Documents.Chunking;
 using DeskVault.Application.Documents.Commands.RecoverDocumentArtifacts;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Extraction;
 using DeskVault.Application.Documents.Extraction.ConfigDocument;
 using DeskVault.Application.Documents.Extraction.CSVDocument;
@@ -247,8 +248,8 @@ public sealed class ApplicationDependencyInjectionTests
                 new MemoryStream(
                     Encoding.UTF8.GetBytes(content));
 
-            ResourceLimitExceededException exception =
-                await Assert.ThrowsAsync<ResourceLimitExceededException>(
+            DocumentResourceLimitExceededException exception =
+                await Assert.ThrowsAsync<DocumentResourceLimitExceededException>(
                     () =>
                         extractor.ExtractAsync(
                             stream,

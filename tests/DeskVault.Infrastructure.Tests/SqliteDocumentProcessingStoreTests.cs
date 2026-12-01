@@ -1,4 +1,5 @@
 using DeskVault.Application.Documents.Chunking;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Processing;
 using DeskVault.Domain.Documents;
 using DeskVault.Infrastructure.Persistence.Context;
@@ -258,8 +259,8 @@ public sealed class SqliteDocumentProcessingStoreTests
 
         await store.PublishProcessingStateAsync(document.Id, secondGeneration, DocumentProcessingState.Processing, TestContext.Current.CancellationToken);
 
-        StaleProcessingGenerationException exception =
-            await Assert.ThrowsAsync<StaleProcessingGenerationException>(
+        DocumentStaleProcessingGenerationException exception =
+            await Assert.ThrowsAsync<DocumentStaleProcessingGenerationException>(
                 () =>
                     store.PublishProcessingStateAsync(document.Id, firstGeneration, DocumentProcessingState.Failed, TestContext.Current.CancellationToken));
 
@@ -593,8 +594,8 @@ public sealed class SqliteDocumentProcessingStoreTests
             2L,
             secondGeneration);
 
-        StaleProcessingGenerationException exception =
-            await Assert.ThrowsAsync<StaleProcessingGenerationException>(
+        DocumentStaleProcessingGenerationException exception =
+            await Assert.ThrowsAsync<DocumentStaleProcessingGenerationException>(
                 () =>
                     store.PublishSuccessfulProcessingAsync(document.Id, firstGeneration, processingRuleVersion, [
                             new DocumentChunk(
@@ -1022,8 +1023,8 @@ public sealed class SqliteDocumentProcessingStoreTests
 
         await store.PublishProcessingStateAsync(document.Id, secondGeneration, DocumentProcessingState.Processing, TestContext.Current.CancellationToken);
 
-        StaleProcessingGenerationException exception =
-            await Assert.ThrowsAsync<StaleProcessingGenerationException>(
+        DocumentStaleProcessingGenerationException exception =
+            await Assert.ThrowsAsync<DocumentStaleProcessingGenerationException>(
                 () =>
                     store.RecoverCancelledProcessingAsync(
                         document.Id,
@@ -1237,7 +1238,7 @@ public sealed class SqliteDocumentProcessingStoreTests
             2L,
             newerGeneration);
 
-        await Assert.ThrowsAsync<StaleProcessingGenerationException>(
+        await Assert.ThrowsAsync<DocumentStaleProcessingGenerationException>(
             () =>
                 store.ReplaceChunksAsync(document.Id, 1L, [
                         new DocumentChunk(

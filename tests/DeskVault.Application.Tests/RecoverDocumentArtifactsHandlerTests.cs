@@ -1,6 +1,6 @@
 using DeskVault.Application.Configurations;
 using DeskVault.Application.Documents.Commands.RecoverDocumentArtifacts;
-using DeskVault.Application.Documents.Processing;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Queries.ReconcileDocumentArtifacts;
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Tests.TestDoubles;

@@ -1,3 +1,4 @@
+using DeskVault.Application.Documents.Exceptions;
 using System.Globalization;
 using System.Text;
 
@@ -73,10 +74,7 @@ public sealed class DocumentProcessingTextBuffer
         char value)
     {
         Span<char> buffer =
-            stackalloc char[1];
-
-        buffer[0] = value;
-
+            [value];
         int appendBytes =
             Utf8.GetByteCount(buffer);
 
@@ -116,7 +114,7 @@ public sealed class DocumentProcessingTextBuffer
         if (_currentBytes >
             _maxBytes - appendBytes)
         {
-            throw new ResourceLimitExceededException(
+            throw new DocumentResourceLimitExceededException(
                 _maxBytes,
                 _currentBytes + appendBytes);
         }

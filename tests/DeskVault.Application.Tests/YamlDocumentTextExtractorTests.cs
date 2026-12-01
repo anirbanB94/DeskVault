@@ -1,8 +1,8 @@
-using System.Text;
 using DeskVault.Application.Configurations;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Extraction;
 using DeskVault.Application.Documents.Extraction.YamlDocument;
-using DeskVault.Application.Documents.Processing;
+using System.Text;
 
 namespace DeskVault.Application.Tests;
 
@@ -449,7 +449,7 @@ public sealed class YamlDocumentTextExtractorTests
     }
 
     [Fact]
-    public async Task ExtractAsync_WhenProcessedTextExceedsLimit_ThrowsResourceLimitExceededException()
+    public async Task ExtractAsync_WhenProcessedTextExceedsLimit_ThrowsDocumentResourceLimitExceededException()
     {
         // Arrange
         const string yaml =
@@ -471,8 +471,8 @@ public sealed class YamlDocumentTextExtractorTests
             ExtractAsync(extractor, yaml, TestContext.Current.CancellationToken);
 
         // Assert
-        ResourceLimitExceededException exception =
-            await Assert.ThrowsAsync<ResourceLimitExceededException>(
+        DocumentResourceLimitExceededException exception =
+            await Assert.ThrowsAsync<DocumentResourceLimitExceededException>(
                 () => extractionTask);
 
         Assert.Equal(

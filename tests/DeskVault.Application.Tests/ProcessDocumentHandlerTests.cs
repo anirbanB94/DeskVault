@@ -2,6 +2,7 @@ using DeskVault.Application.Configurations;
 using DeskVault.Application.Documents.Chunking;
 using DeskVault.Application.Documents.Commands.ProcessDocument;
 using DeskVault.Application.Documents.Content;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Extraction;
 using DeskVault.Application.Documents.Normalization;
 using DeskVault.Application.Documents.Processing;
@@ -509,8 +510,8 @@ public sealed class ProcessDocumentHandlerTests
         processingContext.Reader.ThrowResourceLimitExceededOnOpen = true;
 
         // Act
-        ResourceLimitExceededException exception =
-            await Assert.ThrowsAsync<ResourceLimitExceededException>(
+        DocumentResourceLimitExceededException exception =
+            await Assert.ThrowsAsync<DocumentResourceLimitExceededException>(
                 () =>
                     processingContext.Handler.HandleAsync(new ProcessDocumentCommand(
                             document.Id), TestContext.Current.CancellationToken));
@@ -549,7 +550,7 @@ public sealed class ProcessDocumentHandlerTests
             LogLevel.Error,
             DiagnosticOperationCodes.DocumentProcessingFailure,
             LogMessages.DocumentProcessingFailed,
-            nameof(ResourceLimitExceededException));
+            nameof(DocumentResourceLimitExceededException));
 
         Assert.True(
             processingContext.Reader.WasOpened);
@@ -612,8 +613,8 @@ public sealed class ProcessDocumentHandlerTests
             "First paragraph.";
 
         // Act
-        ResourceLimitExceededException exception =
-            await Assert.ThrowsAsync<ResourceLimitExceededException>(
+        DocumentResourceLimitExceededException exception =
+            await Assert.ThrowsAsync<DocumentResourceLimitExceededException>(
                 () =>
                     processingContext.Handler.HandleAsync(new ProcessDocumentCommand(
                             document.Id), TestContext.Current.CancellationToken));
@@ -1252,9 +1253,7 @@ public sealed class ProcessDocumentHandlerTests
                 1L,
                 2L
             ],
-            processingContext.ProcessingStore.PublishedStates
-                .Select(x => x.ProcessingGeneration)
-                .ToArray());
+            [.. processingContext.ProcessingStore.PublishedStates.Select(x => x.ProcessingGeneration)]);
 
         Assert.True(
             processingContext.ProcessingStore.WasSuccessfulProcessingPublished);
@@ -1499,7 +1498,7 @@ public sealed class ProcessDocumentHandlerTests
                 long limitBytes =
                     maximumPlaintextBytes;
 
-                throw new ResourceLimitExceededException(
+                throw new DocumentResourceLimitExceededException(
                     limitBytes,
                     limitBytes + 1L);
             }
@@ -1675,7 +1674,7 @@ public sealed class ProcessDocumentHandlerTests
                 processingRuleVersion;
 
             SuccessfulProcessingChunks =
-                chunks.ToList();
+                [.. chunks];
 
             SuccessfulProcessingCallCount++;
 

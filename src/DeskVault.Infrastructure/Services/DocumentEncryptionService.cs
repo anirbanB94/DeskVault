@@ -1,9 +1,9 @@
-using System.Buffers.Binary;
-using System.Security.Cryptography;
-using DeskVault.Application.Documents.Processing;
+using DeskVault.Application.Documents.Exceptions;
+using DeskVault.Shared.Extensions;
 using DeskVault.Shared.Resources;
 using Microsoft.Extensions.Logging;
-using DeskVault.Shared.Extensions;
+using System.Buffers.Binary;
+using System.Security.Cryptography;
 using DiagnosticOperationCodes = DeskVault.Shared.Resources.DiagnosticOperationCodes;
 
 namespace DeskVault.Infrastructure.Services;
@@ -382,7 +382,7 @@ public sealed class DocumentEncryptionService
                             chunkIndex,
                             totalPlaintextBytes);
 
-                    byte[] empty = Array.Empty<byte>();
+                    byte[] empty = [];
 
                     aes.Decrypt(
                         nonce,
@@ -410,7 +410,7 @@ public sealed class DocumentEncryptionService
                     totalPlaintextBytes >
                         maximumPlaintextBytes.Value - ciphertextLength)
                 {
-                    throw new ResourceLimitExceededException(
+                    throw new DocumentResourceLimitExceededException(
                         maximumPlaintextBytes.Value,
                         totalPlaintextBytes + ciphertextLength);
                 }
@@ -535,7 +535,7 @@ public sealed class DocumentEncryptionService
     {
         if (keyMaterial.KeyVersion == 0)
         {
-            return Array.Empty<byte>();
+            return [];
         }
 
         const int KeyIdLength = 16;
@@ -697,7 +697,7 @@ public sealed class DocumentEncryptionService
             NonceSize);
 
         byte[] tag = new byte[TagSize];
-        byte[] empty = Array.Empty<byte>();
+        byte[] empty = [];
 
         byte[] associatedData =
             CreateRecordAssociatedData(

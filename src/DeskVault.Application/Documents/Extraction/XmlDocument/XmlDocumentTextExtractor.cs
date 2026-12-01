@@ -1,4 +1,5 @@
 using DeskVault.Application.Configurations;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Processing;
 using System.Security.Cryptography;
 using System.Xml;
@@ -151,7 +152,7 @@ public sealed class XmlDocumentTextExtractor
 
             if (attemptedBytes > _maxDecryptedDocumentBytes)
             {
-                throw new ResourceLimitExceededException(
+                throw new DocumentResourceLimitExceededException(
                     _maxDecryptedDocumentBytes,
                     attemptedBytes);
             }
@@ -313,13 +314,10 @@ public sealed class XmlDocumentTextExtractor
         }
 
         IReadOnlyList<XNode> childNodes =
-            element.Nodes()
-                .ToList();
+            [.. element.Nodes()];
 
         IReadOnlyList<XElement> childElements =
-            childNodes
-                .OfType<XElement>()
-                .ToList();
+            [.. childNodes.OfType<XElement>()];
 
         string text =
             string.Concat(

@@ -1,4 +1,5 @@
 using DeskVault.Application.Documents.Commands.ImportDocument;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Tests.TestDoubles;
 using DeskVault.Domain.Documents;

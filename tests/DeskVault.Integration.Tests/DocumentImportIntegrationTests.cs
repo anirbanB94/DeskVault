@@ -2,6 +2,7 @@ using DeskVault.Application.Configurations;
 using DeskVault.Application.Documents.Chunking;
 using DeskVault.Application.Documents.Commands.ImportDocument;
 using DeskVault.Application.Documents.Commands.RemoveDocument;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Extraction;
 using DeskVault.Application.Documents.Extraction.TextDocument;
 using DeskVault.Application.Documents.Normalization;
@@ -649,8 +650,7 @@ public sealed class DocumentImportIntegrationTests
                     ],
                     "test-chunker-v1");
 
-            await using (
-                var secondHarness =
+            await using var secondHarness =
                     new DocumentPipelineTestHarness(
                         rootDirectory,
                         databasePath,
@@ -660,79 +660,77 @@ public sealed class DocumentImportIntegrationTests
                             secondExtractor
                         ],
                         chunker:
-                            secondChunker))
-            {
-                await secondHarness.ProcessingService.ProcessAsync(documentId, TestContext.Current.CancellationToken);
+                            secondChunker);
+            await secondHarness.ProcessingService.ProcessAsync(documentId, TestContext.Current.CancellationToken);
 
-                Document? secondDocument =
-                    await secondHarness.GetDocumentAsync(
-                        documentId);
+            Document? secondDocument =
+                await secondHarness.GetDocumentAsync(
+                    documentId);
 
-                Assert.NotNull(
-                    secondDocument);
+            Assert.NotNull(
+                secondDocument);
 
-                Assert.Equal(
-                    DocumentStatus.Available,
-                    secondDocument.Status);
+            Assert.Equal(
+                DocumentStatus.Available,
+                secondDocument.Status);
 
-                Assert.Equal(
-                    2L,
-                    secondDocument.ProcessingGeneration);
+            Assert.Equal(
+                2L,
+                secondDocument.ProcessingGeneration);
 
-                Assert.Equal(
-                    2L,
-                    secondDocument.LastSuccessfulProcessingGeneration);
+            Assert.Equal(
+                2L,
+                secondDocument.LastSuccessfulProcessingGeneration);
 
-                Assert.Equal(
-                    expectedProcessingRuleVersionV2.Value,
-                    secondDocument.LastSuccessfulProcessingRuleVersion);
+            Assert.Equal(
+                expectedProcessingRuleVersionV2.Value,
+                secondDocument.LastSuccessfulProcessingRuleVersion);
 
-                Assert.NotEqual(
-                    expectedProcessingRuleVersionV1.Value,
-                    secondDocument.LastSuccessfulProcessingRuleVersion);
+            Assert.NotEqual(
+                expectedProcessingRuleVersionV1.Value,
+                secondDocument.LastSuccessfulProcessingRuleVersion);
 
-                List<DocumentChunkEntity> secondChunks =
-                    await secondHarness.GetChunksAsync(
-                        documentId);
+            List<DocumentChunkEntity> secondChunks =
+                await secondHarness.GetChunksAsync(
+                    documentId);
 
-                Assert.NotEmpty(
-                    secondChunks);
+            Assert.NotEmpty(
+                secondChunks);
 
-                Assert.All(
-                    secondChunks,
-                    chunk =>
-                    {
-                        Assert.Equal(
-                            2L,
-                            chunk.ProcessingGeneration);
+            Assert.All(
+                secondChunks,
+                chunk =>
+                {
+                    Assert.Equal(
+                        2L,
+                        chunk.ProcessingGeneration);
 
-                        Assert.Equal(
-                            expectedChunkingRuleVersion.Value,
-                            chunk.ChunkingRuleVersion);
-                    });
+                    Assert.Equal(
+                        expectedChunkingRuleVersion.Value,
+                        chunk.ChunkingRuleVersion);
+                });
 
-                SearchDocumentsPage searchPage =
-                    await secondHarness.SearchHandler.HandleAsync(new SearchDocumentsQuery(
-                            "PROCESSING VERSION EVOLUTION"), TestContext.Current.CancellationToken);
+            SearchDocumentsPage searchPage =
+                await secondHarness.SearchHandler.HandleAsync(new SearchDocumentsQuery(
+                        "PROCESSING VERSION EVOLUTION"), TestContext.Current.CancellationToken);
 
-                SearchDocumentsResult matchingResult =
-                    Assert.Single(
-                        searchPage.Results,
-                        result =>
-                            result.DocumentId == documentId);
+            SearchDocumentsResult matchingResult =
+                Assert.Single(
+                    searchPage.Results,
+                    result =>
+                        result.DocumentId == documentId);
 
-                Assert.Equal(
-                    "processing-version-change-test.txt",
-                    matchingResult.FileName);
+            Assert.Equal(
+                "processing-version-change-test.txt",
+                matchingResult.FileName);
 
-                Assert.Contains(
-                    matchingResult.Matches,
-                    match =>
-                        match.Source == SearchMatchSource.ProcessedContent &&
-                        match.Context.Contains(
-                            "processing version evolution",
-                            StringComparison.OrdinalIgnoreCase));
-            }
+            Assert.Contains(
+                matchingResult.Matches,
+                match =>
+                    match.Source == SearchMatchSource.ProcessedContent &&
+                    match.Context.Contains(
+                        "processing version evolution",
+                        StringComparison.OrdinalIgnoreCase));
         }
         finally
         {
@@ -919,8 +917,7 @@ public sealed class DocumentImportIntegrationTests
                     ],
                     secondChunkingRuleVersion);
 
-            await using (
-                var secondHarness =
+            await using var secondHarness =
                     new DocumentPipelineTestHarness(
                         rootDirectory,
                         databasePath,
@@ -930,76 +927,74 @@ public sealed class DocumentImportIntegrationTests
                             secondExtractor
                         ],
                         chunker:
-                            secondChunker))
-            {
-                await secondHarness.ProcessingService.ProcessAsync(documentId, TestContext.Current.CancellationToken);
+                            secondChunker);
+            await secondHarness.ProcessingService.ProcessAsync(documentId, TestContext.Current.CancellationToken);
 
-                Document? secondDocument =
-                    await secondHarness.GetDocumentAsync(
-                        documentId);
+            Document? secondDocument =
+                await secondHarness.GetDocumentAsync(
+                    documentId);
 
-                Assert.NotNull(
-                    secondDocument);
+            Assert.NotNull(
+                secondDocument);
 
-                Assert.Equal(
-                    DocumentStatus.Available,
-                    secondDocument.Status);
+            Assert.Equal(
+                DocumentStatus.Available,
+                secondDocument.Status);
 
-                Assert.Equal(
-                    2L,
-                    secondDocument.ProcessingGeneration);
+            Assert.Equal(
+                2L,
+                secondDocument.ProcessingGeneration);
 
-                Assert.Equal(
-                    2L,
-                    secondDocument.LastSuccessfulProcessingGeneration);
+            Assert.Equal(
+                2L,
+                secondDocument.LastSuccessfulProcessingGeneration);
 
-                List<DocumentChunkEntity> secondChunks =
-                    await secondHarness.GetChunksAsync(
-                        documentId);
+            List<DocumentChunkEntity> secondChunks =
+                await secondHarness.GetChunksAsync(
+                    documentId);
 
-                DocumentChunkEntity secondChunk =
-                    Assert.Single(
-                        secondChunks);
+            DocumentChunkEntity secondChunk =
+                Assert.Single(
+                    secondChunks);
 
-                Assert.Equal(
-                    2L,
-                    secondChunk.ProcessingGeneration);
+            Assert.Equal(
+                2L,
+                secondChunk.ProcessingGeneration);
 
-                Assert.Equal(
-                    secondChunkingRuleVersion,
-                    secondChunk.ChunkingRuleVersion);
+            Assert.Equal(
+                secondChunkingRuleVersion,
+                secondChunk.ChunkingRuleVersion);
 
-                Assert.NotEqual(
-                    firstChunkingRuleVersion,
-                    secondChunk.ChunkingRuleVersion);
+            Assert.NotEqual(
+                firstChunkingRuleVersion,
+                secondChunk.ChunkingRuleVersion);
 
-                Assert.Equal(
-                    expectedChunkId,
-                    secondChunk.Id);
+            Assert.Equal(
+                expectedChunkId,
+                secondChunk.Id);
 
-                Assert.Equal(
-                    expectedChunkContentHash,
-                    secondChunk.ContentHash);
+            Assert.Equal(
+                expectedChunkContentHash,
+                secondChunk.ContentHash);
 
-                Assert.Equal(
-                    0,
-                    secondChunk.Order);
+            Assert.Equal(
+                0,
+                secondChunk.Order);
 
-                Assert.Equal(
-                    chunkText,
-                    secondChunk.Text);
+            Assert.Equal(
+                chunkText,
+                secondChunk.Text);
 
-                Assert.Equal(
-                    DocumentChunkIdentity.CreateLogicalId(
-                        documentId,
-                        secondChunk.Order),
-                    secondChunk.Id);
+            Assert.Equal(
+                DocumentChunkIdentity.CreateLogicalId(
+                    documentId,
+                    secondChunk.Order),
+                secondChunk.Id);
 
-                Assert.Equal(
-                    DocumentChunkIdentity.ComputeContentHash(
-                        secondChunk.Text),
-                    secondChunk.ContentHash);
-            }
+            Assert.Equal(
+                DocumentChunkIdentity.ComputeContentHash(
+                    secondChunk.Text),
+                secondChunk.ContentHash);
         }
         finally
         {
@@ -1077,9 +1072,9 @@ public sealed class DocumentImportIntegrationTests
                 documentId =
                     importResult.DocumentId.Value;
 
-                ResourceLimitExceededException exception =
+                DocumentResourceLimitExceededException exception =
                     await Assert.ThrowsAsync<
-                        ResourceLimitExceededException>(
+                        DocumentResourceLimitExceededException>(
                         () =>
                             limitedHarness.ProcessingService.ProcessAsync(documentId, TestContext.Current.CancellationToken));
 
@@ -1359,9 +1354,9 @@ public sealed class DocumentImportIntegrationTests
             Guid documentId =
                 importResult.DocumentId.Value;
 
-            ResourceLimitExceededException exception =
+            DocumentResourceLimitExceededException exception =
                 await Assert.ThrowsAsync<
-                    ResourceLimitExceededException>(
+                    DocumentResourceLimitExceededException>(
                     () =>
                         harness.ProcessingService.ProcessAsync(documentId, TestContext.Current.CancellationToken));
 
@@ -1621,10 +1616,9 @@ public sealed class DocumentImportIntegrationTests
                 Assert.NotEmpty(successfulChunks);
 
                 successfulChunkingRuleVersions =
-                    successfulChunks
+                    [.. successfulChunks
                         .Select(
-                            chunk => chunk.ChunkingRuleVersion)
-                        .ToArray();
+                            chunk => chunk.ChunkingRuleVersion)];
 
                 string successfulIndexedText =
                     string.Join(
@@ -1843,10 +1837,9 @@ public sealed class DocumentImportIntegrationTests
                 Assert.NotEmpty(successfulChunks);
 
                 successfulChunkingRuleVersions =
-                    successfulChunks
+                    [.. successfulChunks
                         .Select(
-                            chunk => chunk.ChunkingRuleVersion)
-                        .ToArray();
+                            chunk => chunk.ChunkingRuleVersion)];
 
                 successfulIndexedText =
                     string.Join(
@@ -2323,8 +2316,8 @@ public sealed class DocumentImportIntegrationTests
 
             firstExtractor.ReleaseExtraction();
 
-            StaleProcessingGenerationException staleException =
-                await Assert.ThrowsAsync<StaleProcessingGenerationException>(
+            DocumentStaleProcessingGenerationException staleException =
+                await Assert.ThrowsAsync<DocumentStaleProcessingGenerationException>(
                     () => firstProcessingTask);
 
             Assert.Equal(
@@ -2622,8 +2615,8 @@ public sealed class DocumentImportIntegrationTests
 
             firstCancellation.Cancel();
 
-            StaleProcessingGenerationException staleException =
-                await Assert.ThrowsAsync<StaleProcessingGenerationException>(
+            DocumentStaleProcessingGenerationException staleException =
+                await Assert.ThrowsAsync<DocumentStaleProcessingGenerationException>(
                     () => firstProcessingTask);
 
             Assert.Equal(
@@ -2902,8 +2895,8 @@ public sealed class DocumentImportIntegrationTests
 
             firstExtractor.ReleaseFailure();
 
-            StaleProcessingGenerationException staleException =
-                await Assert.ThrowsAsync<StaleProcessingGenerationException>(
+            DocumentStaleProcessingGenerationException staleException =
+                await Assert.ThrowsAsync<DocumentStaleProcessingGenerationException>(
                     () => firstProcessingTask);
 
             Assert.Equal(
@@ -3114,12 +3107,11 @@ public sealed class DocumentImportIntegrationTests
             IReadOnlyList<Document> documents =
                 await firstHarness.GetDocumentsAsync();
 
-            Assert.Single(
-                documents);
+            var item = Assert.Single(documents);
 
             Assert.Equal(
                 successResult.DocumentId,
-                documents[0].Id);
+                item.Id);
 
             string expectedDisplayName =
                 results[0].Status ==
@@ -3147,12 +3139,11 @@ public sealed class DocumentImportIntegrationTests
                     firstHarness.DataPaths.DocumentsDirectory,
                     "*.dvault");
 
-            Assert.Single(
-                storedArtifacts);
+            var item_2 = Assert.Single(storedArtifacts);
 
             Assert.Equal(
                 documents[0].StoredFilePath,
-                storedArtifacts[0]);
+                item_2);
         }
         finally
         {
@@ -5182,7 +5173,7 @@ public sealed class DocumentImportIntegrationTests
             ArgumentException.ThrowIfNullOrWhiteSpace(ruleVersion);
 
             _chunks =
-                chunks
+                [.. chunks
                     .Select(
                         chunk =>
                             chunk with
@@ -5190,8 +5181,7 @@ public sealed class DocumentImportIntegrationTests
                                 ChunkingRuleVersion =
                                     new DocumentChunkingRuleVersion(
                                         ruleVersion)
-                            })
-                    .ToArray();
+                            })];
 
             RuleVersion =
                 new DocumentChunkingRuleVersion(
@@ -5237,7 +5227,7 @@ public sealed class DocumentImportIntegrationTests
                 cancellationTokenSource;
 
             _chunks =
-                chunks
+                [.. chunks
                     .Select(
                         chunk =>
                             chunk with
@@ -5245,8 +5235,7 @@ public sealed class DocumentImportIntegrationTests
                                 ChunkingRuleVersion =
                                     new DocumentChunkingRuleVersion(
                                         ruleVersion)
-                            })
-                    .ToArray();
+                            })];
 
             RuleVersion =
                 new DocumentChunkingRuleVersion(
@@ -5662,7 +5651,7 @@ public sealed class DocumentImportIntegrationTests
         private EncryptionKeyMaterial CreateMaterial()
         {
             return new EncryptionKeyMaterial(
-                _key.ToArray(),
+                [.. _key],
                 _keyId,
                 keyVersion: 1);
         }

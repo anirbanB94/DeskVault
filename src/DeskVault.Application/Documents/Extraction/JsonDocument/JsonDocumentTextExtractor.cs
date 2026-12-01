@@ -1,4 +1,5 @@
 using DeskVault.Application.Configurations;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Processing;
 using System.Buffers;
 using System.Security.Cryptography;
@@ -98,7 +99,7 @@ public sealed class JsonDocumentTextExtractor
                     : 0;
 
             ReadOnlyMemory<byte> jsonContent =
-                jsonBytes.Slice(jsonStartOffset);
+                jsonBytes[jsonStartOffset..];
 
             ValidateJsonStructure(
                 jsonContent.Span,
@@ -180,7 +181,7 @@ public sealed class JsonDocumentTextExtractor
 
             if (attemptedBytes > _maxDecryptedDocumentBytes)
             {
-                throw new ResourceLimitExceededException(
+                throw new DocumentResourceLimitExceededException(
                     _maxDecryptedDocumentBytes,
                     attemptedBytes);
             }

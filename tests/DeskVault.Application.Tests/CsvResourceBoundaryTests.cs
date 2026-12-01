@@ -1,10 +1,8 @@
-
-using CsvHelper;
 using DeskVault.Application.Configurations;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Extraction;
 using DeskVault.Application.Documents.Extraction.CSVDocument;
 using DeskVault.Application.Documents.Parsing.Csv;
-using DeskVault.Application.Documents.Processing;
 using System.Text;
 
 namespace DeskVault.Application.Tests;
@@ -85,7 +83,7 @@ public sealed class CsvResourceBoundaryTests
 
         IReadOnlyList<string> row = Assert.Single(document.Rows);
 
-        Assert.Equal(new[] { "1", "2" }, row);
+        Assert.Equal(["1", "2"], row);
         Assert.False(document.HasMoreRows);
     }
 
@@ -135,7 +133,7 @@ public sealed class CsvResourceBoundaryTests
 
         IReadOnlyList<string> row = Assert.Single(document.Rows);
 
-        Assert.Equal(new[] { "1", "2" }, row);
+        Assert.Equal(["1", "2"], row);
         Assert.False(document.HasMoreRows);
     }
 
@@ -200,8 +198,8 @@ public sealed class CsvResourceBoundaryTests
             ExtractAsync(csv, options);
 
         // Assert
-        ResourceLimitExceededException exception =
-            await Assert.ThrowsAsync<ResourceLimitExceededException>(
+        DocumentResourceLimitExceededException exception =
+            await Assert.ThrowsAsync<DocumentResourceLimitExceededException>(
                 () => extractionTask);
 
         Assert.Equal(4L, exception.LimitBytes);

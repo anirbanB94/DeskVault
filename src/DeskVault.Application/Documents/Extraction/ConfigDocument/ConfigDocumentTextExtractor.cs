@@ -1,8 +1,8 @@
-using System.Text;
 using DeskVault.Application.Configurations;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Extraction.IniDocument;
 using DeskVault.Application.Documents.Extraction.XmlDocument;
-using DeskVault.Application.Documents.Processing;
+using System.Text;
 
 namespace DeskVault.Application.Documents.Extraction.ConfigDocument;
 
@@ -65,7 +65,7 @@ public sealed class ConfigDocumentTextExtractor
         {
             if (remainingBytes > _maxDecryptedDocumentBytes)
             {
-                throw new ResourceLimitExceededException(
+                throw new DocumentResourceLimitExceededException(
                     _maxDecryptedDocumentBytes,
                     remainingBytes);
             }
@@ -120,7 +120,7 @@ public sealed class ConfigDocumentTextExtractor
             if (bytesRead >
                 _maxDecryptedDocumentBytes - bufferedBytes)
             {
-                throw new ResourceLimitExceededException(
+                throw new DocumentResourceLimitExceededException(
                     _maxDecryptedDocumentBytes,
                     bufferedBytes + bytesRead);
             }
@@ -246,9 +246,7 @@ public sealed class ConfigDocumentTextExtractor
             // XML declarations, elements, comments and other XML markup
             // begin with '<'. Malformed XML still goes to the XML parser
             // and must not fall back to INI.
-            if (candidate.StartsWith(
-                    "<",
-                    StringComparison.Ordinal))
+            if (candidate.StartsWith('<'))
             {
                 return ConfigDocumentFormat.Xml;
             }
@@ -266,9 +264,7 @@ public sealed class ConfigDocumentTextExtractor
             // content using syntax that the configured INI parser
             // may not recognize.
 
-            if (candidate.StartsWith(
-                    "[",
-                    StringComparison.Ordinal)
+            if (candidate.StartsWith('[')
                 || candidate.IndexOf('=') > 0)
             {
                 return ConfigDocumentFormat.Ini;

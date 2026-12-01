@@ -1,7 +1,7 @@
 using DeskVault.Application.Configurations;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Extraction;
 using DeskVault.Application.Documents.Normalization;
-using DeskVault.Application.Documents.Processing;
 using DeskVault.Application.Documents.Provenance;
 
 namespace DeskVault.Application.Tests;
@@ -237,7 +237,7 @@ public sealed class DocumentTextNormalizerTests
     }
 
     [Fact]
-    public async Task NormalizeAsync_WhenNormalizedTextExceedsLimit_ThrowsResourceLimitExceededException()
+    public async Task NormalizeAsync_WhenNormalizedTextExceedsLimit_ThrowsDocumentResourceLimitExceededException()
     {
         const string text = "\u0958";
 
@@ -255,8 +255,8 @@ public sealed class DocumentTextNormalizerTests
             new DocumentTextNormalizer(
                 options);
 
-        ResourceLimitExceededException exception =
-            await Assert.ThrowsAsync<ResourceLimitExceededException>(
+        DocumentResourceLimitExceededException exception =
+            await Assert.ThrowsAsync<DocumentResourceLimitExceededException>(
                 () =>
                     normalizer.NormalizeAsync(extractionResult, TestContext.Current.CancellationToken));
 
