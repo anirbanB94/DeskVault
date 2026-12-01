@@ -21,6 +21,7 @@
   </Folder>
 
   <Folder Name="/tests/">
+    <Project Path="tests/DeskVault.ActiveVaultProcessHost/DeskVault.ActiveVaultProcessHost.csproj" Id="0122120a-3a9b-43c8-a3d5-ae3ebf809f7c" />
     <Project Path="tests/DeskVault.Application.Tests/DeskVault.Application.Tests.csproj" Id="bffed1d0-48f3-441b-b671-135746839464" />
     <Project Path="tests/DeskVault.Infrastructure.Tests/DeskVault.Infrastructure.Tests.csproj" Id="56a8bbc0-9e84-4ea3-8fb3-01fe44a84e78" />
     <Project Path="tests/DeskVault.Integration.Tests/DeskVault.Integration.Tests.csproj" />
