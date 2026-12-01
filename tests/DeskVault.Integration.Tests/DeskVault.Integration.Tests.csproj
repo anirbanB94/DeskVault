@@ -24,6 +24,7 @@
     <ProjectReference Include="..\..\src\DeskVault.Application\DeskVault.Application.csproj" />
     <ProjectReference Include="..\..\src\DeskVault.Infrastructure\DeskVault.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\DeskVault.Domain\DeskVault.Domain.csproj" />
+    <ProjectReference Include="..\DeskVault.ActiveVaultProcessHost\DeskVault.ActiveVaultProcessHost.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
 </Project>
