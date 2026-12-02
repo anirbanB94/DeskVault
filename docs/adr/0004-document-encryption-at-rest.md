@@ -108,6 +108,24 @@ This enforcement occurs at the Infrastructure retrieval boundary used by product
 
 Key-related failure diagnostics must not disclose plaintext key bytes, protected key blobs, decrypted document content, or credentials. Failures are surfaced through the existing Infrastructure exception and logging boundary without silent key recovery.
 
+#### Session-Authorized Document-Key Recovery
+
+Backup recovery of an existing document key uses the dedicated `IVaultKeyRecoveryService` capability defined by ADR-0017. This capability is distinct from `IEncryptionKeyService.GetKeyAsync()` because a protected key component supplied by a backup is not
+yet the canonical `master.key` file and must be validated before canonical promotion.
+
+The recovery implementation validates the manifest and the exact supplied protected-artifact bytes against the corresponding component descriptor, including the declared size and SHA-256 digest, before invoking Windows DPAPI with `DataProtectionScope.CurrentUser`.
+It decodes the payload through the shared `ProtectedEncryptionKeyPayload` format and requires the document-key purpose, identity, and version to match the manifest descriptor. Legacy key version `0` and the deterministic identity derived from the exact protected artifact are preserved.
+
+Document and database keys are recovered as one pair. Neither key is returned unless both purposes, identities, versions, distinct key material, and the role-ordered vault identity agree. A partial pair is never exposed to the caller.
+
+Recovery does not read or write the canonical `master.key`, replace or re-protect the protected artifact, provision a key, or invoke either key-provisioning contract. It does not publish recovered material as authoritative vault state; it returns a disposable in-memory pair for the higher-level restore workflow.
+The caller retains ownership of its protected input buffers. The recovery service clears its local protected-artifact copies, DPAPI plaintext payloads, and any recovered key buffers that are not transferred to the result. The returned recovery result owns both key buffers and clears both when disposed.
+
+Production composition exposes this capability through `SessionAuthorizedVaultKeyRecoveryService`, which implements only `IVaultKeyRecoveryService`. It requires an authenticated application security session and captures the session revision before recovery. After recovery completes,
+cancellation is checked and the current snapshot must remain authenticated at the same revision. A transition away from authenticated state, including a lock followed by re-authentication, prevents return and disposes the complete pair. This preserves the existing strict-retrieval revision semantics while applying cleanup to both keys as one result.
+
+Recovery failures use the existing safe-failure diagnostic boundary. Logs must not disclose plaintext key bytes, protected key blobs, document content, credentials, or sensitive local paths.
+
 ### Key Identity and Version Semantics
 
 The document and database key services use a shared key-metadata payload for newly provisioned keys. The complete payload is protected as one unit with Windows DPAPI under `DataProtectionScope.CurrentUser`; plaintext payload bytes are not persisted as a key artifact.
@@ -356,6 +374,8 @@ The Application layer must not construct or accept physical managed artifact pat
 - Whole-document SHA-256 verification prevents the reader from returning plaintext that differs from the persisted document content identity, including for compatible legacy format-2 artifacts.
 - Legacy version-2 compatibility is explicit about integrity properties that its record structure cannot independently guarantee.
 - Safe orphan cleanup can converge after interrupted lifecycle operations without weakening valid document/artifact relationships.
+- Backup document-key recovery validates the supplied protected component under the supported DPAPI CurrentUser context without provisioning or modifying canonical key state.
+- Session-authorized recovery returns both key materials only under an unchanged authenticated session revision and disposes both buffers when the result cannot be returned.
 
 ### Negative
 
@@ -652,7 +672,7 @@ The following are intentionally deferred:
 - Key rotation implementation and the end-to-end data-transition workflow. Runtime rotation remains unsupported until a complete, verifiable, and recoverable transition is implemented.
 - Multiple encryption keys per document.
 - Secure deletion.
-- Backup and restore of encryption keys.
+- Full-vault backup and restore orchestration beyond the protected-key recovery boundary defined by ADR-0017.
 - Portable encrypted document export.
 - Cross-device key synchronization.
 - Enterprise key-management integration.
