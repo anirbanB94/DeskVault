@@ -86,7 +86,8 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $diagnostics = Join-Path $env:GITHUB_WORKSPACE "diagnostics"
-          $summaryPath = Join-Path $env:GITHUB_STEP_SUMMARY
+          New-Item -ItemType Directory -Force -Path $diagnostics | Out-Null
+          $summaryPath = $env:GITHUB_STEP_SUMMARY
           $runSummaries = @()
 
           foreach ($mode in @("NoCoverage", "Coverage")) {
@@ -149,6 +150,11 @@ jobs:
           | With coverage | $env:COVERAGE_SECONDS | $env:COVERAGE_EXIT_CODE |
 
           "@ | Out-File -FilePath $summaryPath -Append -Encoding utf8
+
+          if ($runSummaries.Count -eq 0) {
+            "No TRX results were generated. Check restore, build, and test-run logs." |
+              Out-File -FilePath $summaryPath -Append -Encoding utf8
+          }
 
           foreach ($run in $runSummaries) {
             @"
