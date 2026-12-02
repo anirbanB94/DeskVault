@@ -343,6 +343,15 @@ public static class LogMessages
     public const string DatabaseEncryptionKeyTemporaryFileCleanupFailed =
         "Infrastructure temporary protected database encryption key cleanup failed.";
 
+    public const string VaultKeyRecoveryStarted =
+        "Infrastructure vault key recovery started.";
+
+    public const string VaultKeyRecoveryCompleted =
+        "Infrastructure vault key recovery completed.";
+
+    public const string VaultKeyRecoveryFailed =
+        "Infrastructure vault key recovery failed.";
+
     public const string DocumentHashStarted =
         "Infrastructure document hash computation started.";
 

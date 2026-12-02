@@ -10,6 +10,10 @@ public static class DiagnosticOperationCodes
 
     public const string EncryptionKeyOperationFailure =
         "encryption-key.operation-failure";
+
+    public const string VaultKeyRecoveryFailure =
+        "vault-key-recovery.operation-failure";
+
     public const string DocumentEncryptionFailure =
         "document-encryption.operation-failure";
 

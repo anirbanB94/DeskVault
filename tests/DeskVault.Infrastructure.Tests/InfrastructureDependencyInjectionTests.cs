@@ -11,22 +11,38 @@ using System.Reflection;
 
 namespace DeskVault.Infrastructure.Tests;
 
+/// <summary>
+/// Verifies the Infrastructure dependency injection composition,
+/// including service implementations, lifetimes, security-session
+/// authorization and separation of protected-key capabilities.
+/// </summary>
 public sealed class InfrastructureDependencyInjectionTests
 {
+    /// <summary>
+    /// Verifies that the document-processing pipeline contracts
+    /// are registered and resolvable through Infrastructure composition.
+    /// </summary>
     [Fact]
     public void AddInfrastructure_RegistersDocumentProcessingPipeline()
     {
+        // Arrange
         using ServiceProvider serviceProvider =
             CreateServiceProvider();
 
-        Assert.NotNull(
-            serviceProvider.GetRequiredService<IDocumentRepository>());
+        // Act
+        IDocumentRepository documentRepository =
+            serviceProvider.GetRequiredService<IDocumentRepository>();
 
-        Assert.NotNull(
-            serviceProvider.GetRequiredService<IDocumentProcessingStore>());
+        IDocumentProcessingStore documentProcessingStore =
+            serviceProvider.GetRequiredService<IDocumentProcessingStore>();
 
-        Assert.NotNull(
-            serviceProvider.GetRequiredService<IDocumentReader>());
+        IDocumentReader documentReader =
+            serviceProvider.GetRequiredService<IDocumentReader>();
+
+        // Assert
+        Assert.NotNull(documentRepository);
+        Assert.NotNull(documentProcessingStore);
+        Assert.NotNull(documentReader);
     }
 
     /// <summary>
@@ -77,37 +93,56 @@ public sealed class InfrastructureDependencyInjectionTests
             secondLeasePathResolver);
     }
 
+    /// <summary>
+    /// Verifies that the expected concrete Infrastructure implementations
+    /// are exposed through their application-facing document contracts.
+    /// </summary>
     [Fact]
     public void AddInfrastructure_RegistersExpectedConcreteImplementations()
     {
+        // Arrange
         using ServiceProvider serviceProvider =
             CreateServiceProvider();
 
+        // Act
+        IDocumentRepository documentRepository =
+            serviceProvider.GetRequiredService<IDocumentRepository>();
+
+        IDocumentProcessingStore documentProcessingStore =
+            serviceProvider.GetRequiredService<IDocumentProcessingStore>();
+
+        IDocumentReader documentReader =
+            serviceProvider.GetRequiredService<IDocumentReader>();
+
+        // Assert
         Assert.IsType<SqliteDocumentRepository>(
-            serviceProvider.GetRequiredService<IDocumentRepository>());
+            documentRepository);
 
         Assert.IsType<SqliteDocumentProcessingStore>(
-            serviceProvider.GetRequiredService<IDocumentProcessingStore>());
+            documentProcessingStore);
 
         Assert.IsType<EncryptedDocumentReader>(
-            serviceProvider.GetRequiredService<IDocumentReader>());
+            documentReader);
     }
 
+    /// <summary>
+    /// Verifies that database-encryption key retrieval is exposed through
+    /// the session-authorized adapter and uses the shared application
+    /// security-session singleton.
+    /// </summary>
     [Fact]
     public void AddInfrastructure_RegistersSessionAuthorizedDatabaseKeyRetrieval()
     {
+        // Arrange
         using ServiceProvider serviceProvider =
             CreateServiceProvider();
 
+        // Act
         IDatabaseEncryptionKeyService retrievalService =
             serviceProvider.GetRequiredService<IDatabaseEncryptionKeyService>();
 
-        Assert.IsType<SessionAuthorizedDatabaseEncryptionKeyService>(
-            retrievalService);
-
-        Assert.Same(
-            retrievalService,
-            serviceProvider.GetRequiredService<IDatabaseEncryptionKeyService>());
+        IDatabaseEncryptionKeyService secondRetrievalService =
+            serviceProvider.GetRequiredService<IDatabaseEncryptionKeyService>();
 
         IApplicationSecuritySession firstSecuritySession =
             serviceProvider.GetRequiredService<IApplicationSecuritySession>();
@@ -115,23 +150,44 @@ public sealed class InfrastructureDependencyInjectionTests
         IApplicationSecuritySession secondSecuritySession =
             serviceProvider.GetRequiredService<IApplicationSecuritySession>();
 
+        // Assert
+        Assert.IsType<SessionAuthorizedDatabaseEncryptionKeyService>(
+            retrievalService);
+
+        Assert.Same(
+            retrievalService,
+            secondRetrievalService);
+
         Assert.Same(
             firstSecuritySession,
             secondSecuritySession);
     }
 
+    /// <summary>
+    /// Verifies that document-key retrieval is session-authorized while
+    /// document-key provisioning remains a separate capability.
+    /// </summary>
     [Fact]
     public void AddInfrastructure_RegistersSessionAuthorizedMasterKeyRetrievalAndIsolatedProvisioning()
     {
+        // Arrange
         using ServiceProvider serviceProvider =
             CreateServiceProvider();
 
+        // Act
         IEncryptionKeyService retrievalService =
             serviceProvider.GetRequiredService<IEncryptionKeyService>();
 
         IEncryptionKeyProvisioningService provisioningService =
             serviceProvider.GetRequiredService<IEncryptionKeyProvisioningService>();
 
+        IEncryptionKeyService secondRetrievalService =
+            serviceProvider.GetRequiredService<IEncryptionKeyService>();
+
+        IEncryptionKeyProvisioningService secondProvisioningService =
+            serviceProvider.GetRequiredService<IEncryptionKeyProvisioningService>();
+
+        // Assert
         Assert.IsType<SessionAuthorizedEncryptionKeyService>(
             retrievalService);
 
@@ -142,30 +198,44 @@ public sealed class InfrastructureDependencyInjectionTests
             retrievalService,
             provisioningService);
 
+        // Provisioning must not implicitly grant strict retrieval access.
         Assert.False(
             provisioningService is IEncryptionKeyService);
 
         Assert.Same(
             retrievalService,
-            serviceProvider.GetRequiredService<IEncryptionKeyService>());
+            secondRetrievalService);
 
         Assert.Same(
             provisioningService,
-            serviceProvider.GetRequiredService<IEncryptionKeyProvisioningService>());
+            secondProvisioningService);
     }
 
+    /// <summary>
+    /// Verifies that database-key retrieval and provisioning are registered
+    /// as isolated capabilities with their expected implementations.
+    /// </summary>
     [Fact]
     public void AddInfrastructure_RegistersDatabaseRetrievalAndProvisioningAsIsolatedCapabilities()
     {
+        // Arrange
         using ServiceProvider serviceProvider =
             CreateServiceProvider();
 
+        // Act
         IDatabaseEncryptionKeyService retrievalService =
             serviceProvider.GetRequiredService<IDatabaseEncryptionKeyService>();
 
         IDatabaseEncryptionKeyProvisioningService provisioningService =
             serviceProvider.GetRequiredService<IDatabaseEncryptionKeyProvisioningService>();
 
+        IDatabaseEncryptionKeyService secondRetrievalService =
+            serviceProvider.GetRequiredService<IDatabaseEncryptionKeyService>();
+
+        IDatabaseEncryptionKeyProvisioningService secondProvisioningService =
+            serviceProvider.GetRequiredService<IDatabaseEncryptionKeyProvisioningService>();
+
+        // Assert
         Assert.IsType<SessionAuthorizedDatabaseEncryptionKeyService>(
             retrievalService);
 
@@ -176,24 +246,31 @@ public sealed class InfrastructureDependencyInjectionTests
             retrievalService,
             provisioningService);
 
+        // Database-key provisioning must not expose the retrieval interface.
         Assert.False(
             provisioningService is IDatabaseEncryptionKeyService);
 
         Assert.Same(
             retrievalService,
-            serviceProvider.GetRequiredService<IDatabaseEncryptionKeyService>());
+            secondRetrievalService);
 
         Assert.Same(
             provisioningService,
-            serviceProvider.GetRequiredService<IDatabaseEncryptionKeyProvisioningService>());
+            secondProvisioningService);
     }
 
+    /// <summary>
+    /// Verifies that the raw Windows document and database key services
+    /// are not independently resolvable from the production container.
+    /// </summary>
     [Fact]
     public void AddInfrastructure_DoesNotRegisterRawWindowsKeyServices()
     {
+        // Arrange
         using ServiceProvider serviceProvider =
             CreateServiceProvider();
 
+        // Act / Assert
         Assert.Throws<InvalidOperationException>(
             () => serviceProvider.GetRequiredService<WindowsEncryptionKeyService>());
 
@@ -201,6 +278,79 @@ public sealed class InfrastructureDependencyInjectionTests
             () => serviceProvider.GetRequiredService<WindowsDatabaseEncryptionKeyService>());
     }
 
+    /// <summary>
+    /// Verifies that vault-key recovery resolves through the
+    /// session-authorized adapter and is registered as a singleton.
+    /// </summary>
+    [Fact]
+    public void AddInfrastructure_RegistersSessionAuthorizedVaultKeyRecoveryAsSingleton()
+    {
+        // Arrange
+        using ServiceProvider serviceProvider =
+            CreateServiceProvider();
+
+        // Act
+        IVaultKeyRecoveryService firstRecoveryService =
+            serviceProvider.GetRequiredService<IVaultKeyRecoveryService>();
+
+        IVaultKeyRecoveryService secondRecoveryService =
+            serviceProvider.GetRequiredService<IVaultKeyRecoveryService>();
+
+        IApplicationSecuritySession firstSecuritySession =
+            serviceProvider.GetRequiredService<IApplicationSecuritySession>();
+
+        IApplicationSecuritySession secondSecuritySession =
+            serviceProvider.GetRequiredService<IApplicationSecuritySession>();
+
+        // Assert
+        Assert.IsType<SessionAuthorizedVaultKeyRecoveryService>(
+            firstRecoveryService);
+
+        Assert.Same(
+            firstRecoveryService,
+            secondRecoveryService);
+
+        Assert.Same(
+            firstSecuritySession,
+            secondSecuritySession);
+
+        // Recovery must not imply either key-provisioning capability.
+        Assert.False(
+            firstRecoveryService is IEncryptionKeyProvisioningService);
+
+        Assert.False(
+            firstRecoveryService is IDatabaseEncryptionKeyProvisioningService);
+    }
+
+    /// <summary>
+    /// Verifies that the raw Windows vault-key recovery implementation
+    /// cannot be resolved directly from the production dependency
+    /// injection container.
+    /// </summary>
+    [Fact]
+    public void AddInfrastructure_DoesNotRegisterRawWindowsVaultKeyRecoveryService()
+    {
+        // Arrange
+        using ServiceProvider serviceProvider =
+            CreateServiceProvider();
+
+        // Act / Assert
+        Assert.Throws<InvalidOperationException>(
+            () => serviceProvider.GetRequiredService<WindowsVaultKeyRecoveryService>());
+
+        // The application-facing, session-authorized contract remains available.
+        Assert.NotNull(
+            serviceProvider.GetRequiredService<IVaultKeyRecoveryService>());
+    }
+
+    /// <summary>
+    /// Verifies that document-key and database-key retrieval are denied
+    /// for every application security-session state that does not grant
+    /// protected vault access.
+    /// </summary>
+    /// <param name="state">
+    /// The non-authorized application security-session state to test.
+    /// </param>
     [Theory]
     [InlineData(ApplicationSecuritySessionState.Unauthenticated)]
     [InlineData(ApplicationSecuritySessionState.Authenticating)]
@@ -229,6 +379,20 @@ public sealed class InfrastructureDependencyInjectionTests
             serviceProvider);
     }
 
+    /// <summary>
+    /// Verifies that failed, cancelled or unavailable authentication
+    /// outcomes do not grant document-key or database-key retrieval
+    /// after initial authentication or an attempted unlock.
+    /// </summary>
+    /// <param name="beginFromLockedState">
+    /// Whether authentication starts after the session has been locked.
+    /// </param>
+    /// <param name="outcome">
+    /// The authentication outcome being applied.
+    /// </param>
+    /// <param name="expectedState">
+    /// The session state expected after the outcome is applied.
+    /// </param>
     [Theory]
     [InlineData(
         false,
@@ -294,6 +458,11 @@ public sealed class InfrastructureDependencyInjectionTests
             serviceProvider);
     }
 
+    /// <summary>
+    /// Verifies that the document-key and database-key contracts expose
+    /// retrieval and provisioning as distinct interfaces with their
+    /// intended public operations.
+    /// </summary>
     [Fact]
     public void KeyContracts_ExposeRetrievalAndProvisioningAsSeparateCapabilities()
     {
@@ -331,6 +500,7 @@ public sealed class InfrastructureDependencyInjectionTests
             nameof(IDatabaseEncryptionKeyProvisioningService.GetOrCreateKeyAsync),
             databaseKeyProvisioningMethod.Name);
 
+        // Provisioning interfaces must not inherit retrieval capabilities.
         Assert.Empty(
             typeof(IEncryptionKeyProvisioningService).GetInterfaces());
 
@@ -338,6 +508,10 @@ public sealed class InfrastructureDependencyInjectionTests
             typeof(IDatabaseEncryptionKeyProvisioningService).GetInterfaces());
     }
 
+    /// <summary>
+    /// Verifies that the Windows Hello authentication provider and its
+    /// platform API are registered as shared singleton services.
+    /// </summary>
     [Fact]
     public void AddInfrastructure_RegistersWindowsHelloAuthenticationProviderAndPlatformApiAsSingletons()
     {
@@ -374,6 +548,19 @@ public sealed class InfrastructureDependencyInjectionTests
             secondPlatformApi);
     }
 
+    /// <summary>
+    /// Moves the supplied application security session into the requested
+    /// state using its public lifecycle operations.
+    /// </summary>
+    /// <param name="securitySession">
+    /// The authoritative application security session to transition.
+    /// </param>
+    /// <param name="state">
+    /// The target state to establish.
+    /// </param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// The requested state is not supported by this test helper.
+    /// </exception>
     private static void SetSessionState(
         IApplicationSecuritySession securitySession,
         ApplicationSecuritySessionState state)
@@ -411,6 +598,13 @@ public sealed class InfrastructureDependencyInjectionTests
         }
     }
 
+    /// <summary>
+    /// Completes an authentication attempt successfully and verifies
+    /// that the authoritative session accepts the outcome.
+    /// </summary>
+    /// <param name="securitySession">
+    /// The application security session to authenticate.
+    /// </param>
     private static void CompleteSuccessfulAuthentication(
         IApplicationSecuritySession securitySession)
     {
@@ -423,6 +617,14 @@ public sealed class InfrastructureDependencyInjectionTests
                 ApplicationAuthenticationOutcome.Succeeded));
     }
 
+    /// <summary>
+    /// Verifies that both strict encryption-key retrieval capabilities
+    /// reject access when the application security session is not
+    /// authenticated.
+    /// </summary>
+    /// <param name="serviceProvider">
+    /// The provider resolving the session-authorized retrieval services.
+    /// </param>
     private static async Task AssertBothKeyRetrievalInterfacesDeniedAsync(
         IServiceProvider serviceProvider)
     {
@@ -437,6 +639,13 @@ public sealed class InfrastructureDependencyInjectionTests
                 .GetKeyAsync(TestContext.Current.CancellationToken));
     }
 
+    /// <summary>
+    /// Builds the same application and Infrastructure registrations
+    /// used by the production composition root.
+    /// </summary>
+    /// <returns>
+    /// A service provider containing the configured registrations.
+    /// </returns>
     private static ServiceProvider CreateServiceProvider()
     {
         var services =

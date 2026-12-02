@@ -13,8 +13,24 @@ using Microsoft.Extensions.Logging;
 
 namespace DeskVault.Infrastructure;
 
+/// <summary>
+/// Registers Infrastructure implementations and their application-facing
+/// capabilities with the dependency injection container.
+/// </summary>
 public static class DependencyInjection
 {
+    /// <summary>
+    /// Registers the Infrastructure services required by the application.
+    /// </summary>
+    /// <param name="services">
+    /// The service collection receiving the registrations.
+    /// </param>
+    /// <param name="configuration">
+    /// The application configuration.
+    /// </param>
+    /// <returns>
+    /// The same service collection for further composition.
+    /// </returns>
     public static IServiceCollection AddInfrastructure(
         this IServiceCollection services,
         IConfiguration configuration)
@@ -82,6 +98,22 @@ public static class DependencyInjection
             });
 
         services.AddSingleton<IDatabaseEncryptionKeyProvisioningService, WindowsDatabaseEncryptionKeyProvisioningService>();
+
+        services.AddSingleton<IVaultKeyRecoveryService>(
+            serviceProvider =>
+            {
+                var innerService =
+                    new WindowsVaultKeyRecoveryService(
+                        serviceProvider.GetRequiredService<
+                            ILogger<WindowsVaultKeyRecoveryService>>());
+
+                // Publish only the session-authorized recovery capability.
+                // The raw Windows implementation remains local to this factory
+                // and is never registered as a separately resolvable service.
+                return new SessionAuthorizedVaultKeyRecoveryService(
+                    innerService,
+                    serviceProvider.GetRequiredService<IApplicationSecuritySession>());
+            });
 
         services.AddSingleton<IDatabaseFormatDetector, SqliteDatabaseFormatDetector>();
 
