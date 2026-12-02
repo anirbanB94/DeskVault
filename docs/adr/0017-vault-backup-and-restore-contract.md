@@ -154,6 +154,66 @@ Any future portable recovery representation requires a separately designed
 and explicitly authorized key-recovery decision; it is not obtained by
 copying the existing DPAPI artifacts and is not introduced by this ADR.
 
+### Recovery-Only Protected-Key Boundary
+
+Before canonical promotion, the two protected key-recovery components are
+recovered together through the dedicated `IVaultKeyRecoveryService`
+capability. This is distinct from strict existing-key retrieval:
+the supplied backup components are not yet the canonical `master.key`
+and `database.key` files, so recovery must operate on the exact component
+bytes supplied by the backup workflow rather than reading or changing
+canonical key state.
+
+The recovery service first validates the manifest and then checks the
+actual protected document-key and database-key byte arrays against their
+component descriptors, including exact byte sizes and SHA-256 digests.
+Only after those checks does it invoke Windows DPAPI using
+`DataProtectionScope.CurrentUser` to unprotect the artifacts.
+
+The existing shared `ProtectedEncryptionKeyPayload` decoder remains the
+authoritative payload-format implementation. Recovery validates the
+document and database purposes independently and requires each decoded
+`KeyId` and `KeyVersion` to match the corresponding manifest descriptor.
+It preserves legacy raw-key payloads at version `0` and retains the
+deterministic legacy identity derived from the exact protected artifact.
+The recovered pair must have distinct key identities and distinct key
+material, and the role-ordered vault identity computed from the recovered
+keys must match the manifest.
+
+The service returns neither key unless both artifacts pass the complete
+validation. If either DPAPI operation, payload decode, metadata comparison,
+vault-identity check, or cancellation boundary fails, any key material
+already recovered is cleared and no partial pair is returned.
+
+The recovery operation is non-provisioning and non-authoritative. It does
+not call either `GetOrCreateKeyAsync()` provisioning interface, read or
+write the canonical key files, replace or re-protect either supplied
+artifact, or publish recovered keys as active vault state. The caller
+retains ownership of the supplied protected input buffers. The recovery
+service clears its local protected-artifact copies and plaintext DPAPI
+payloads. The returned disposable recovery result owns both key buffers
+and clears both when disposed.
+
+Production composition exposes the recovery capability through
+`SessionAuthorizedVaultKeyRecoveryService`. It requires an authenticated
+application security session and an unchanged session revision. If
+cancellation or a session transition is observed after the inner recovery
+operation has acquired both keys, the complete recovery result is disposed
+and neither key is returned. The final snapshot check is the authorization
+point for returning the pair; a later lock cannot revoke material already
+returned to a caller.
+
+Successful unprotection establishes that the executing DPAPI CurrentUser
+context can unprotect the supplied artifacts. The manifest declaration
+alone does not prove that the required context is available, and this
+recovery capability does not establish cross-profile or cross-device
+portability. A different user profile or device remains unsupported.
+
+After the higher-level restore workflow promotes a complete verified
+candidate, subsequent normal document and database operations use the
+existing session-authorized strict retrieval interfaces against the
+canonical key files. Strict retrieval remains non-provisioning.
+
 ### Key Identity, Purpose, Version, and Legacy Compatibility
 
 The backup preserves the existing key-lineage semantics defined by ADR-0004
@@ -171,12 +231,13 @@ the protected artifact bytes and therefore change the derived legacy identity.
 The backup must preserve the original protected legacy artifact exactly. It
 must not unprotect and re-protect a legacy key merely to normalize its storage.
 
-Restoration and subsequent normal access use strict existing-key retrieval.
-Missing, unreadable, invalid, inaccessible, unprotectable, or purpose-mismatched
-key material is a recovery failure. The restore workflow must not call
-`GetOrCreateKeyAsync()` or otherwise use ordinary first-run provisioning as a
-fallback. A missing or unusable key never authorizes replacement of the
-existing key lineage.
+Pre-promotion restoration uses the recovery-only protected-key boundary
+defined above. Missing, unreadable, invalid, inaccessible, unprotectable,
+or purpose-mismatched key material is a recovery failure. The recovery
+workflow must not call `GetOrCreateKeyAsync()` or otherwise use ordinary
+first-run provisioning as a fallback. After successful canonical promotion,
+subsequent normal access uses strict existing-key retrieval. A missing or
+unusable key never authorizes replacement of the existing key lineage.
 
 The backup contract does not add key rotation, key replacement, a new key
 hierarchy, or a new cryptographic primitive. Those remain governed by the
@@ -328,9 +389,15 @@ A restore must first inspect the backup descriptor and validate the complete
 component inventory, relative paths, sizes, digests, document relationships,
 key identity/version relationships, format version, and recovery target.
 The restore workflow must verify that the required original DPAPI CurrentUser
-context is available and that both existing keys can be retrieved and
-validated through strict retrieval before the candidate is eligible for
-promotion.
+context can unprotect both exact protected key components and must recover
+and validate the complete key pair through `IVaultKeyRecoveryService` before
+the candidate is eligible for promotion.
+
+This pre-promotion operation is recovery-only; it does not use strict
+canonical-key retrieval because the candidate key artifacts are not yet
+canonical. After promotion, subsequent normal access uses the existing
+strict document-key and database-key retrieval interfaces against the
+canonical key files.
 
 A backup that fails any precondition is rejected while the current canonical
 vault remains unchanged. Unsupported targets and unavailable recovery
@@ -431,6 +498,8 @@ conditions:
 - source changes, missing canonical artifacts, or failed per-document lease
   acquisition during backup capture;
 - cancelled or interrupted backup or restore operations;
+- cancellation or session-revision change after protected key material has
+  been acquired but before the complete recovery pair is authorized for return;
 - failed promotion, failed rollback, or an unresolved restore journal; and
 - inability to acquire whole-vault maintenance exclusion.
 
@@ -440,11 +509,13 @@ as authoritative. A failure to roll back is itself a fail-closed condition;
 DeskVault preserves recoverable data and does not open the vault normally.
 
 Protected document content and plaintext key bytes are not intentionally
-persisted as ordinary backup, staging, journal, or recovery files. Key buffers
-remain caller-owned and must be cleared according to the existing key-service
-contract. Diagnostics use stable non-secret failure classifications and must
-not expose document content, plaintext or protected key bytes, credentials,
-or sensitive local paths.
+persisted as ordinary backup, staging, journal, or recovery files. The
+recovery service clears local protected-artifact copies, plaintext DPAPI
+payloads, and unreturned key buffers. Its returned recovery result owns both
+key buffers and clears both on disposal; the caller is responsible for
+disposing the result after validation or consumption. Diagnostics use stable
+non-secret failure classifications and must not expose document content,
+plaintext or protected key bytes, credentials, or sensitive local paths.
 
 ## Responsibility Boundaries
 
@@ -475,8 +546,9 @@ without replacing or duplicating their responsibilities:
   maintenance-exclusion boundary. ADR-0016 defines these concurrency contracts.
 - Document and database key purpose, identity, version, legacy compatibility,
   and strict retrieval/provisioning separation remain defined by ADR-0004 and
-  ADR-0009. Recovery restores established key material and must not introduce
-  key rotation or a provisioning fallback.
+  ADR-0009. `IVaultKeyRecoveryService` validates and returns the two existing
+  keys as one non-authoritative pair before canonical promotion. Recovery
+  must not introduce key rotation, replacement, or a provisioning fallback.
 - Feature-level backup/restore validation and product release-gate verification
   remain distinct. Recovery validation supplies evidence about the backup and
   restore behavior; release-gate verification consumes that evidence rather
@@ -657,6 +729,14 @@ The implementation and feature-level validation must demonstrate at least:
     as a substitute for whole-vault restore maintenance exclusion.
 30. Diagnostics do not disclose document content, plaintext/protected key
     material, credentials, or sensitive local paths.
+31. The actual protected document-key and database-key component bytes match
+    their declared manifest sizes and SHA-256 digests before DPAPI unprotection.
+32. Both keys are recovered as one pair, with purpose, identity, version,
+    distinct key material, and the role-ordered vault identity validated.
+33. Recovery preserves legacy version-zero identity and exact protected
+    artifacts without re-protection, canonical-file mutation, or provisioning.
+34. An unauthenticated session, cancellation, lock, or session-revision
+    transition prevents return and clears both acquired key buffers.
 
 ## Related Decisions
 

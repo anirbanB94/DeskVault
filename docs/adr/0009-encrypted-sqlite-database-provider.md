@@ -376,6 +376,24 @@ with the new concrete key. A future intentional replacement that starts a new li
 database re-encryption or data-transition procedure, verification before the new key becomes authoritative, and a recoverable failure path. Normal retrieval never infers rotation or replacement from missing,
 unreadable, invalid, or unprotectable key material. The shared key lifecycle policy is defined by ADR-0004.
 
+#### Session-Authorized Database-Key Recovery
+
+Backup recovery of an existing database key uses the dedicated `IVaultKeyRecoveryService` capability defined by ADR-0017.
+It is separate from `IDatabaseEncryptionKeyService.GetKeyAsync()` because the supplied backup component is not yet the canonical `database.key` file.
+
+The recovery implementation validates the supplied protected database-key component against its manifest descriptor,
+including the exact byte count and SHA-256 digest, before unprotecting it with Windows DPAPI under `DataProtectionScope.CurrentUser`.
+It decodes the shared `DVKP` payload with the database-key purpose and requires the recovered `KeyId` and `KeyVersion` to match the descriptor.
+Legacy raw-key payloads remain at version `0`, with their deterministic identity derived from the exact protected artifact.
+
+The database key is returned only as part of the complete document/database recovery pair.
+The recovery boundary does not configure SQLite, read or write the canonical `database.key`, re-protect the key, provision a replacement, or expose provisioning capability.
+After a higher-level restore promotes a coherent candidate, ordinary database context creation continues to use session-authorized strict retrieval of the canonical database key.
+
+Production Infrastructure composition exposes recovery through `SessionAuthorizedVaultKeyRecoveryService`, not the raw Windows recovery implementation.
+The adapter requires an authenticated application security session and an unchanged session revision before returning the recovered pair.
+Cancellation or a session transition after acquisition disposes the pair and clears both key buffers.
+
 ### Database Initialization
 
 Database initialization will configure the encrypted SQLite connection
@@ -602,9 +620,11 @@ separate from the database provider itself.
 The database encryption key is protected by Windows DPAPI using the
 current Windows user context. Consequently, access to the protected key
 depends on continued access to the Windows DPAPI context under which the
-key was protected. DeskVault does not provide an independent recovery
-mechanism for a key that can no longer be unprotected by that Windows
-user context.
+key was protected. The dedicated vault recovery capability can recover
+the backup's protected database-key component only when the executing
+DPAPI CurrentUser context can unprotect that exact artifact. It does not
+provide an independent, portable, or alternate-context recovery mechanism
+when the original DPAPI context is unavailable.
 
 Atomic database-key provisioning ensures that the canonical protected
 key is published only after the complete candidate has been written.
@@ -637,6 +657,8 @@ Database context creation additionally requires a currently authenticated applic
 The production DI composition resolves `IDatabaseEncryptionKeyService` to the session-authorized retrieval adapter and resolves `IDatabaseEncryptionKeyProvisioningService` to a provisioning-only adapter. The underlying dual-capability Windows key service is not registered as a concrete DI service, so production consumers cannot obtain an unguarded retrieval service from the container by resolving that concrete type or by casting the provisioning adapter to the retrieval interface.
 
 Unauthorized retrieval does not invoke the strict underlying key service, create or replace canonical key state, call the provisioning API, or fall back to an unencrypted database. Provisioning remains a separate capability and continues to be invoked by the explicitly authorized initialization lifecycle.
+
+Backup database-key recovery is a separate, session-authorized capability. It validates the protected database-key component under the supported DPAPI CurrentUser context and returns it only as part of a complete, validated document/database key pair. It does not make the database key portable or change the canonical database-key artifact.
 
 Incorrect or unavailable database keys result in controlled database
 initialization failure rather than silently falling back to an unencrypted
