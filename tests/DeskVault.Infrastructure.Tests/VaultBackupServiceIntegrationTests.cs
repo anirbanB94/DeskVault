@@ -9,7 +9,9 @@ using DeskVault.Infrastructure.Persistence;
 using DeskVault.Infrastructure.Services;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 
 namespace DeskVault.Infrastructure.Tests;
 
@@ -976,6 +978,362 @@ public sealed class VaultBackupServiceIntegrationTests
     }
 
     /// <summary>
+    /// Verifies that Windows ACL denial of destination directory creation
+    /// produces a safe failure and preserves an earlier completed backup.
+    /// </summary>
+    [Fact]
+    public async Task CreateAsync_WhenDestinationDeniesDirectoryCreation_ReturnsIoOrSecurityFailureAndPreservesEarlierBackup()
+    {
+        // Arrange
+        string rootDirectory =
+            CreateTemporaryDirectory();
+
+        string destinationDirectory =
+            CreateTemporaryDirectory();
+
+        var destinationInfo =
+            new DirectoryInfo(destinationDirectory);
+
+        DirectorySecurity? originalSecurity = null;
+
+        try
+        {
+            await using ServiceProvider serviceProvider =
+                CreateProductionServiceProvider(
+                    rootDirectory);
+
+            await serviceProvider
+                .GetRequiredService<DatabaseInitializer>()
+                .InitializeAsync(
+                    TestContext.Current.CancellationToken);
+
+            IVaultBackupService backupService =
+                serviceProvider.GetRequiredService<IVaultBackupService>();
+
+            // Establish an earlier completed backup that must remain valid.
+            CreateVaultBackupResult originalResult =
+                await backupService.CreateAsync(
+                    destinationDirectory,
+                    TestContext.Current.CancellationToken);
+
+            Assert.Equal(
+                CreateVaultBackupResultStatus.Completed,
+                originalResult.Status);
+
+            string originalBackupDirectory =
+                Assert.IsType<string>(
+                    originalResult.BackupDirectoryPath);
+
+            Dictionary<string, byte[]> originalFiles =
+                await CaptureDirectoryFilesAsync(
+                    originalBackupDirectory,
+                    TestContext.Current.CancellationToken);
+
+            Assert.Contains(
+                VaultBackupStagedSetValidator.ManifestFileName,
+                originalFiles.Keys);
+
+            await VaultBackupStagedSetValidator.ValidateAsync(
+                originalBackupDirectory,
+                originalFiles[
+                    VaultBackupStagedSetValidator.ManifestFileName],
+                TestContext.Current.CancellationToken);
+
+            // Preserve the original DACL independently so it can be restored
+            // before temporary test-directory cleanup.
+            originalSecurity =
+                destinationInfo.GetAccessControl();
+
+            DirectorySecurity deniedSecurity =
+                destinationInfo.GetAccessControl();
+
+            SecurityIdentifier currentUserSid =
+                GetCurrentWindowsUserSid();
+
+            // Deny creation of child directories without denying read access,
+            // so existing completed backups remain inspectable.
+            deniedSecurity.AddAccessRule(
+                new FileSystemAccessRule(
+                    currentUserSid,
+                    FileSystemRights.CreateDirectories,
+                    AccessControlType.Deny));
+
+            destinationInfo.SetAccessControl(
+                deniedSecurity);
+
+            // Confirm that the Windows ACL actually denies directory creation.
+            string deniedDirectoryProbe =
+                Path.Combine(
+                    destinationDirectory,
+                    ".DeskVault-DeniedDirectory-Probe");
+
+            Assert.Throws<UnauthorizedAccessException>(
+                () => Directory.CreateDirectory(
+                    deniedDirectoryProbe));
+
+            Assert.False(
+                Directory.Exists(deniedDirectoryProbe));
+
+            // Act
+            CreateVaultBackupResult failedResult =
+                await backupService.CreateAsync(
+                    destinationDirectory,
+                    TestContext.Current.CancellationToken);
+
+            // Assert
+            Assert.Equal(
+                CreateVaultBackupResultStatus.IoOrSecurityFailure,
+                failedResult.Status);
+
+            Assert.Null(failedResult.BackupId);
+            Assert.Null(failedResult.BackupDirectoryPath);
+
+            // Directory creation was denied at the destination root.
+            Assert.Empty(
+                Directory.EnumerateDirectories(
+                    destinationDirectory,
+                    ".DeskVault-Backup-*.staging",
+                    SearchOption.TopDirectoryOnly));
+
+            string retainedBackupDirectory =
+                Assert.Single(
+                    Directory.EnumerateDirectories(
+                        destinationDirectory,
+                        "DeskVault-Backup-*",
+                        SearchOption.TopDirectoryOnly));
+
+            Assert.Equal(
+                originalBackupDirectory,
+                retainedBackupDirectory,
+                ignoreCase: true);
+
+            // The earlier backup must retain its complete file inventory and
+            // exact bytes, even while the restrictive destination ACL is active.
+            await AssertDirectoryFilesUnchangedAsync(
+                originalBackupDirectory,
+                originalFiles,
+                TestContext.Current.CancellationToken);
+
+            await VaultBackupStagedSetValidator.ValidateAsync(
+                originalBackupDirectory,
+                originalFiles[
+                    VaultBackupStagedSetValidator.ManifestFileName],
+                TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            // Restore the original security descriptor before removing
+            // the isolated destination directory.
+            try
+            {
+                if (originalSecurity is not null)
+                {
+                    destinationInfo.SetAccessControl(
+                        originalSecurity);
+                }
+            }
+            finally
+            {
+                DeleteTemporaryDirectory(
+                    destinationDirectory);
+
+                DeleteTemporaryDirectory(
+                    rootDirectory);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Verifies that an inherited Windows ACL denying file creation inside
+    /// newly created staging directories causes a safe failure and preserves
+    /// an earlier completed backup.
+    /// </summary>
+    [Fact]
+    public async Task CreateAsync_WhenStagingDirectoriesDenyFileCreation_ReturnsIoOrSecurityFailureAndPreservesEarlierBackup()
+    {
+        // Arrange
+        string rootDirectory =
+            CreateTemporaryDirectory();
+
+        string destinationDirectory =
+            CreateTemporaryDirectory();
+
+        var destinationInfo =
+            new DirectoryInfo(destinationDirectory);
+
+        DirectorySecurity? originalSecurity = null;
+
+        try
+        {
+            await using ServiceProvider serviceProvider =
+                CreateProductionServiceProvider(
+                    rootDirectory);
+
+            await serviceProvider
+                .GetRequiredService<DatabaseInitializer>()
+                .InitializeAsync(
+                    TestContext.Current.CancellationToken);
+
+            IVaultBackupService backupService =
+                serviceProvider.GetRequiredService<IVaultBackupService>();
+
+            // Establish an earlier completed backup before changing permissions.
+            CreateVaultBackupResult originalResult =
+                await backupService.CreateAsync(
+                    destinationDirectory,
+                    TestContext.Current.CancellationToken);
+
+            Assert.Equal(
+                CreateVaultBackupResultStatus.Completed,
+                originalResult.Status);
+
+            string originalBackupDirectory =
+                Assert.IsType<string>(
+                    originalResult.BackupDirectoryPath);
+
+            Dictionary<string, byte[]> originalFiles =
+                await CaptureDirectoryFilesAsync(
+                    originalBackupDirectory,
+                    TestContext.Current.CancellationToken);
+
+            Assert.Contains(
+                VaultBackupStagedSetValidator.ManifestFileName,
+                originalFiles.Keys);
+
+            await VaultBackupStagedSetValidator.ValidateAsync(
+                originalBackupDirectory,
+                originalFiles[
+                    VaultBackupStagedSetValidator.ManifestFileName],
+                TestContext.Current.CancellationToken);
+
+            originalSecurity =
+                destinationInfo.GetAccessControl();
+
+            DirectorySecurity deniedSecurity =
+                destinationInfo.GetAccessControl();
+
+            SecurityIdentifier currentUserSid =
+                GetCurrentWindowsUserSid();
+
+            // Allow directory creation but deny file creation. Container
+            // inheritance carries the denial into newly created staging
+            // component directories such as Database.
+            deniedSecurity.AddAccessRule(
+                new FileSystemAccessRule(
+                    currentUserSid,
+                    FileSystemRights.CreateFiles,
+                    InheritanceFlags.ContainerInherit,
+                    PropagationFlags.None,
+                    AccessControlType.Deny));
+
+            destinationInfo.SetAccessControl(
+                deniedSecurity);
+
+            // Verify that directory creation is still allowed under this ACL.
+            string probeDirectory =
+                Path.Combine(
+                    destinationDirectory,
+                    ".DeskVault-FileCreation-Probe");
+
+            Directory.CreateDirectory(
+                probeDirectory);
+
+            try
+            {
+                // Verify that a child directory inherits the actual file-
+                // creation denial before testing the backup operation.
+                string probeFile =
+                    Path.Combine(
+                        probeDirectory,
+                        "probe.tmp");
+
+                Assert.Throws<UnauthorizedAccessException>(
+                    () =>
+                    {
+                        using var stream =
+                            new FileStream(
+                                probeFile,
+                                FileMode.CreateNew,
+                                FileAccess.ReadWrite,
+                                FileShare.None);
+                    });
+
+                Assert.False(
+                    File.Exists(probeFile));
+            }
+            finally
+            {
+                Directory.Delete(
+                    probeDirectory);
+            }
+
+            // Act
+            CreateVaultBackupResult failedResult =
+                await backupService.CreateAsync(
+                    destinationDirectory,
+                    TestContext.Current.CancellationToken);
+
+            // Assert
+            Assert.Equal(
+                CreateVaultBackupResultStatus.IoOrSecurityFailure,
+                failedResult.Status);
+
+            Assert.Null(failedResult.BackupId);
+            Assert.Null(failedResult.BackupDirectoryPath);
+
+            // The operation should have removed its staging directories because
+            // it did not successfully reserve the database snapshot file.
+            Assert.Empty(
+                Directory.EnumerateDirectories(
+                    destinationDirectory,
+                    ".DeskVault-Backup-*.staging",
+                    SearchOption.TopDirectoryOnly));
+
+            string retainedBackupDirectory =
+                Assert.Single(
+                    Directory.EnumerateDirectories(
+                        destinationDirectory,
+                        "DeskVault-Backup-*",
+                        SearchOption.TopDirectoryOnly));
+
+            Assert.Equal(
+                originalBackupDirectory,
+                retainedBackupDirectory,
+                ignoreCase: true);
+
+            await AssertDirectoryFilesUnchangedAsync(
+                originalBackupDirectory,
+                originalFiles,
+                TestContext.Current.CancellationToken);
+
+            await VaultBackupStagedSetValidator.ValidateAsync(
+                originalBackupDirectory,
+                originalFiles[
+                    VaultBackupStagedSetValidator.ManifestFileName],
+                TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            try
+            {
+                if (originalSecurity is not null)
+                {
+                    destinationInfo.SetAccessControl(
+                        originalSecurity);
+                }
+            }
+            finally
+            {
+                DeleteTemporaryDirectory(
+                    destinationDirectory);
+
+                DeleteTemporaryDirectory(
+                    rootDirectory);
+            }
+        }
+    }
+
+    /// <summary>
     /// Builds the production Application and Infrastructure registrations
     /// against an isolated temporary vault root.
     /// </summary>
@@ -1078,6 +1436,106 @@ public sealed class VaultBackupServiceIntegrationTests
         }
     }
 
+    /// <summary>
+    /// Gets the SID of the Windows account executing the current integration test.
+    /// </summary>
+    private static SecurityIdentifier GetCurrentWindowsUserSid()
+    {
+        using WindowsIdentity identity =
+            WindowsIdentity.GetCurrent();
+
+        return identity.User ??
+               throw new InvalidOperationException(
+                   "The current Windows user SID is unavailable.");
+    }
+
+    /// <summary>
+    /// Captures every file beneath a directory using its relative path
+    /// and exact contents.
+    /// </summary>
+    private static async Task<Dictionary<string, byte[]>>
+        CaptureDirectoryFilesAsync(
+            string directory,
+            CancellationToken cancellationToken)
+    {
+        var snapshot =
+            new Dictionary<string, byte[]>(
+                StringComparer.OrdinalIgnoreCase);
+
+        foreach (string filePath in Directory.EnumerateFiles(
+                     directory,
+                     "*",
+                     SearchOption.AllDirectories))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            string relativePath =
+                Path.GetRelativePath(
+                    directory,
+                    filePath);
+
+            byte[] content =
+                await File.ReadAllBytesAsync(
+                    filePath,
+                    cancellationToken);
+
+            snapshot.Add(
+                relativePath,
+                content);
+        }
+
+        return snapshot;
+    }
+
+    /// <summary>
+    /// Verifies the exact file inventory and byte contents of a previously
+    /// captured backup directory.
+    /// </summary>
+    private static async Task AssertDirectoryFilesUnchangedAsync(
+        string directory,
+        IReadOnlyDictionary<string, byte[]> expectedFiles,
+        CancellationToken cancellationToken)
+    {
+        string[] actualRelativePaths =
+            [.. Directory.EnumerateFiles(
+                    directory,
+                    "*",
+                    SearchOption.AllDirectories)
+                .Select(
+                    path => Path.GetRelativePath(
+                        directory,
+                        path))
+                .OrderBy(
+                    path => path,
+                    StringComparer.OrdinalIgnoreCase)];
+
+        string[] expectedRelativePaths =
+            [.. expectedFiles.Keys
+                .OrderBy(
+                    path => path,
+                    StringComparer.OrdinalIgnoreCase)];
+
+        Assert.Equal(
+            expectedRelativePaths,
+            actualRelativePaths);
+
+        foreach (KeyValuePair<string, byte[]> expectedFile
+                 in expectedFiles)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            byte[] actualContent =
+                await File.ReadAllBytesAsync(
+                    Path.Combine(
+                        directory,
+                        expectedFile.Key),
+                    cancellationToken);
+
+            Assert.True(
+                expectedFile.Value.SequenceEqual(actualContent),
+                $"The completed backup file changed: {expectedFile.Key}");
+        }
+    }
 
     /// <summary>
     /// Supplies the existing database encryption key and requests

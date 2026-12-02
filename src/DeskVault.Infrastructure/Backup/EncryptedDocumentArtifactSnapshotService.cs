@@ -665,7 +665,11 @@ public sealed partial class EncryptedDocumentArtifactSnapshotService
     /// The sharing mode prevents another handle from opening the file for
     /// writing or deletion while this capture holds the source handle.
     /// </summary>
-    private static FileStream OpenCanonicalSourceArtifact(
+    /// <remarks>
+    /// Internal visibility allows the Infrastructure test assembly to verify
+    /// the production Windows sharing contract directly.
+    /// </remarks>
+    internal static FileStream OpenCanonicalSourceArtifact(
         string sourcePath)
     {
         if (!OperatingSystem.IsWindows())
