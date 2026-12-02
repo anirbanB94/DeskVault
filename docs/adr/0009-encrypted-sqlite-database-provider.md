@@ -417,6 +417,71 @@ through the existing persistence abstractions.
 
 Fresh databases must therefore be created encrypted from the beginning.
 
+### Consistent Encrypted Database Snapshots
+
+Infrastructure creates encrypted database snapshots using SQLite's
+incremental online backup API exposed through the configured
+SQLitePCLRaw/SQLite3MC provider.
+
+The implementation does not copy the active database file as an ordinary
+filesystem file. It opens the active encrypted database and a uniquely
+reserved destination database through SQLitePCLRaw, applies the established
+database encryption key to both database handles, and verifies that the
+source database can be read before starting the snapshot.
+
+The snapshot uses the SQLite backup API:
+
+```text
+Open active encrypted database
+        ↓
+Open reserved snapshot database
+        ↓
+Apply the established database key to both handles
+        ↓
+Verify source database readability
+        ↓
+sqlite3_backup_init(destination, "main", source, "main")
+        ↓
+Copy database pages incrementally
+        ↓
+sqlite3_backup_finish()
+        ↓
+Verify snapshot integrity
+        ↓
+Read document IDs from the completed snapshot
+```
+
+The incremental operation uses `sqlite3_backup_step()` with a
+maximum batch size of 128 pages. Cancellation is checked between page batches
+and during asynchronous retry delays. A successful intermediate step
+yields asynchronously for 1 millisecond. `SQLITE_BUSY` and `SQLITE_LOCKED`
+results are retried after a cancellation-aware 25-millisecond delay.
+Other SQLite errors fail the snapshot operation.
+
+The backup handle is finalized with `sqlite3_backup_finish()` after
+successful page transfer. If the operation fails or is cancelled before
+normal finalization, Infrastructure attempts to finalize the incomplete
+backup handle before closing the source and destination database handles.
+
+After finalization, Infrastructure verifies the destination database
+integrity and reads the document identities directly from the completed
+snapshot. The resulting document inventory, rather than a filesystem
+enumeration or the active database's separately queried state, determines
+which canonical encrypted document artifacts must be captured.
+
+The snapshot service reserves its destination using create-new semantics.
+When snapshot creation fails after reservation, it removes only the
+snapshot file and known SQLite sidecar files owned by that operation.
+Transient database and key buffers are cleared according to their
+existing ownership contracts.
+
+This provider-specific snapshot implementation establishes consistency
+at the SQLite database boundary. It does not claim a distributed
+transaction across the database and document-artifact filesystem.
+Document-artifact capture remains coordinated by the per-document
+lease contract in ADR-0016, and the complete backup protocol remains
+defined by ADR-0017.
+
 ### Plaintext-to-Encrypted Migration
 
 Existing plaintext SQLite databases are migrated by
