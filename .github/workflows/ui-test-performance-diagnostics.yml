@@ -1,0 +1,206 @@
+name: UI Test Performance Diagnostics
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ui-test-performance-diagnostics-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  diagnose-ui-tests:
+    name: Diagnose UI test performance
+    runs-on: windows-2025
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore UI test project
+        shell: pwsh
+        run: dotnet restore .\tests\DeskVault.UI.Tests\DeskVault.UI.Tests.csproj
+
+      - name: Build UI test project
+        shell: pwsh
+        run: dotnet build .\tests\DeskVault.UI.Tests\DeskVault.UI.Tests.csproj --configuration Release --no-restore
+
+      - name: Run UI tests without coverage
+        id: no-coverage
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = "Stop"
+          $project = ".\tests\DeskVault.UI.Tests\DeskVault.UI.Tests.csproj"
+          $results = Join-Path $env:GITHUB_WORKSPACE "diagnostics\NoCoverage"
+          New-Item -ItemType Directory -Force -Path $results | Out-Null
+
+          $timer = [System.Diagnostics.Stopwatch]::StartNew()
+          dotnet test $project --configuration Release --no-build --no-restore --logger "trx;LogFileName=ui-no-coverage.trx" --results-directory $results
+          $exitCode = $LASTEXITCODE
+          $timer.Stop()
+
+          "NO_COVERAGE_EXIT_CODE=$exitCode" >> $env:GITHUB_OUTPUT
+          "NO_COVERAGE_SECONDS=$([math]::Round($timer.Elapsed.TotalSeconds, 3))" >> $env:GITHUB_OUTPUT
+          Write-Host "No-coverage exit code: $exitCode"
+          Write-Host "No-coverage elapsed: $($timer.Elapsed)"
+          if ($exitCode -ne 0) { exit $exitCode }
+
+      - name: Run UI tests with coverage
+        id: coverage
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = "Stop"
+          $project = ".\tests\DeskVault.UI.Tests\DeskVault.UI.Tests.csproj"
+          $results = Join-Path $env:GITHUB_WORKSPACE "diagnostics\Coverage"
+          New-Item -ItemType Directory -Force -Path $results | Out-Null
+
+          $timer = [System.Diagnostics.Stopwatch]::StartNew()
+          dotnet test $project --configuration Release --no-build --no-restore --collect:"XPlat Code Coverage" --logger "trx;LogFileName=ui-with-coverage.trx" --results-directory $results
+          $exitCode = $LASTEXITCODE
+          $timer.Stop()
+
+          "COVERAGE_EXIT_CODE=$exitCode" >> $env:GITHUB_OUTPUT
+          "COVERAGE_SECONDS=$([math]::Round($timer.Elapsed.TotalSeconds, 3))" >> $env:GITHUB_OUTPUT
+          Write-Host "Coverage exit code: $exitCode"
+          Write-Host "Coverage elapsed: $($timer.Elapsed)"
+          if ($exitCode -ne 0) { exit $exitCode }
+
+      - name: Summarize TRX results and timings
+        if: always()
+        shell: pwsh
+        env:
+          NO_COVERAGE_EXIT_CODE: ${{ steps.no-coverage.outputs.NO_COVERAGE_EXIT_CODE }}
+          NO_COVERAGE_SECONDS: ${{ steps.no-coverage.outputs.NO_COVERAGE_SECONDS }}
+          COVERAGE_EXIT_CODE: ${{ steps.coverage.outputs.COVERAGE_EXIT_CODE }}
+          COVERAGE_SECONDS: ${{ steps.coverage.outputs.COVERAGE_SECONDS }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $diagnostics = Join-Path $env:GITHUB_WORKSPACE "diagnostics"
+          $summaryPath = Join-Path $env:GITHUB_STEP_SUMMARY
+          $runSummaries = @()
+
+          foreach ($mode in @("NoCoverage", "Coverage")) {
+            $directory = Join-Path $diagnostics $mode
+            $trxFiles = @(Get-ChildItem -Path $directory -Filter "*.trx" -Recurse -ErrorAction SilentlyContinue)
+
+            foreach ($trxFile in $trxFiles) {
+              [xml]$trx = Get-Content -LiteralPath $trxFile.FullName -Raw
+              $definitions = @{}
+              foreach ($definition in $trx.SelectNodes("//*[local-name()='UnitTest']")) {
+                $testId = $definition.GetAttribute("id")
+                $className = $definition.SelectSingleNode("./*[local-name()='TestMethod']")?.GetAttribute("className")
+                if ($testId) { $definitions[$testId] = $className }
+              }
+
+              $results = @($trx.SelectNodes("//*[local-name()='UnitTestResult']"))
+              $measurements = foreach ($result in $results) {
+                $duration = [TimeSpan]::Zero
+                [void][TimeSpan]::TryParse($result.GetAttribute("duration"), [ref]$duration)
+                $testId = $result.GetAttribute("testId")
+                $className = $definitions[$testId]
+                [pscustomobject]@{
+                  Test = $result.GetAttribute("testName")
+                  Class = if ($className) { $className } else { "(class unavailable in TRX)" }
+                  Outcome = $result.GetAttribute("outcome")
+                  Seconds = [math]::Round($duration.TotalSeconds, 3)
+                }
+              }
+
+              $passed = @($measurements | Where-Object Outcome -eq "Passed").Count
+              $failed = @($measurements | Where-Object Outcome -eq "Failed").Count
+              $notPassed = @($measurements | Where-Object { $_.Outcome -notin @("Passed", "Failed") }).Count
+              $runSummaries += [pscustomobject]@{
+                Mode = $mode
+                File = $trxFile.Name
+                Total = $measurements.Count
+                Passed = $passed
+                Failed = $failed
+                Other = $notPassed
+                SlowestTests = @($measurements | Sort-Object Seconds -Descending | Select-Object -First 10)
+                SlowestClasses = @($measurements | Group-Object Class | ForEach-Object {
+                  [pscustomobject]@{
+                    Class = $_.Name
+                    TotalSeconds = [math]::Round((($_.Group | Measure-Object Seconds -Sum).Sum), 3)
+                    TestCount = $_.Count
+                  }
+                } | Sort-Object TotalSeconds -Descending | Select-Object -First 10)
+              }
+            }
+          }
+
+          $runSummaries | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $diagnostics "trx-summary.json") -Encoding utf8
+
+          @"
+          ## UI test performance diagnostics
+
+          | Mode | Elapsed seconds | Exit code |
+          |---|---:|---:|
+          | Without coverage | $env:NO_COVERAGE_SECONDS | $env:NO_COVERAGE_EXIT_CODE |
+          | With coverage | $env:COVERAGE_SECONDS | $env:COVERAGE_EXIT_CODE |
+
+          "@ | Out-File -FilePath $summaryPath -Append -Encoding utf8
+
+          foreach ($run in $runSummaries) {
+            @"
+          ### $($run.Mode) — $($run.File)
+
+          - Total: $($run.Total)
+          - Passed: $($run.Passed)
+          - Failed: $($run.Failed)
+          - Other outcomes: $($run.Other)
+
+          **Slowest individual tests**
+
+          | Test | Class | Seconds | Outcome |
+          |---|---|---:|---|
+          "@ | Out-File -FilePath $summaryPath -Append -Encoding utf8
+
+            foreach ($test in $run.SlowestTests) {
+              "| $($test.Test -replace '\|', '\\|') | $($test.Class -replace '\|', '\\|') | $($test.Seconds) | $($test.Outcome) |" |
+                Out-File -FilePath $summaryPath -Append -Encoding utf8
+            }
+
+            @"
+
+          **Slowest classes by summed test duration**
+
+          | Class | Summed test seconds | Test count |
+          |---|---:|---:|
+          "@ | Out-File -FilePath $summaryPath -Append -Encoding utf8
+
+            foreach ($class in $run.SlowestClasses) {
+              "| $($class.Class -replace '\|', '\\|') | $($class.TotalSeconds) | $($class.TestCount) |" |
+                Out-File -FilePath $summaryPath -Append -Encoding utf8
+            }
+            "" | Out-File -FilePath $summaryPath -Append -Encoding utf8
+          }
+
+      - name: Upload diagnostic results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-test-performance-diagnostics
+          path: diagnostics/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Enforce diagnostic test outcomes
+        if: always()
+        shell: pwsh
+        env:
+          NO_COVERAGE_OUTCOME: ${{ steps.no-coverage.outcome }}
+          COVERAGE_OUTCOME: ${{ steps.coverage.outcome }}
+        run: |
+          if ($env:NO_COVERAGE_OUTCOME -ne "success" -or $env:COVERAGE_OUTCOME -ne "success") {
+            throw "One or both UI diagnostic test runs failed. Review the TRX artifacts and workflow summary."
+          }
