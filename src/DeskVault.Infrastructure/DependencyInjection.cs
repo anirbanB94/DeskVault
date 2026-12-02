@@ -1,4 +1,5 @@
 using DeskVault.Application.Interfaces;
+using DeskVault.Infrastructure.Backup;
 using DeskVault.Infrastructure.Persistence;
 using DeskVault.Infrastructure.Persistence.Context;
 using DeskVault.Infrastructure.Repositories;
@@ -56,6 +57,14 @@ public static class DependencyInjection
         services.AddSingleton<IDocumentArtifactCoordinator, DocumentArtifactCoordinator>();
 
         services.AddSingleton<DocumentArtifactPathResolver>();
+
+        services.AddSingleton<EncryptedSqliteDatabaseSnapshotService>();
+
+        services.AddSingleton<EncryptedDocumentArtifactSnapshotService>();
+
+        services.AddSingleton<VaultBackupManifestFactory>();
+
+        services.AddSingleton<IVaultBackupService, VaultBackupService>();
 
         services.AddSingleton<IDbContextFactory<DeskVaultDbContext>, EncryptedDeskVaultDbContextFactory>();
 

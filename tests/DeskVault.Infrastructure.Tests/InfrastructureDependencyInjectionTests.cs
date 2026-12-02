@@ -1,6 +1,8 @@
 using DeskVault.Application;
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Security.Sessions;
+using DeskVault.Infrastructure.Backup;
+using DeskVault.Infrastructure.Persistence;
 using DeskVault.Infrastructure.Repositories;
 using DeskVault.Infrastructure.Security.Authentication;
 using DeskVault.Infrastructure.Services;
@@ -91,6 +93,64 @@ public sealed class InfrastructureDependencyInjectionTests
         Assert.Same(
             firstLeasePathResolver,
             secondLeasePathResolver);
+    }
+
+    /// <summary>
+    /// Verifies that the encrypted database snapshot service,
+    /// document-artifact snapshot service, manifest factory and
+    /// application-facing backup service are registered as singletons.
+    /// </summary>
+    [Fact]
+    public void AddInfrastructure_RegistersVaultBackupServicesAsSingletons()
+    {
+        // Arrange
+        using ServiceProvider serviceProvider =
+            CreateServiceProvider();
+
+        // Act
+        EncryptedSqliteDatabaseSnapshotService firstDatabaseSnapshotService =
+            serviceProvider.GetRequiredService<EncryptedSqliteDatabaseSnapshotService>();
+
+        EncryptedSqliteDatabaseSnapshotService secondDatabaseSnapshotService =
+            serviceProvider.GetRequiredService<EncryptedSqliteDatabaseSnapshotService>();
+
+        EncryptedDocumentArtifactSnapshotService firstDocumentSnapshotService =
+            serviceProvider.GetRequiredService<EncryptedDocumentArtifactSnapshotService>();
+
+        EncryptedDocumentArtifactSnapshotService secondDocumentSnapshotService =
+            serviceProvider.GetRequiredService<EncryptedDocumentArtifactSnapshotService>();
+
+        VaultBackupManifestFactory firstManifestFactory =
+            serviceProvider.GetRequiredService<VaultBackupManifestFactory>();
+
+        VaultBackupManifestFactory secondManifestFactory =
+            serviceProvider.GetRequiredService<VaultBackupManifestFactory>();
+
+        IVaultBackupService firstBackupService =
+            serviceProvider.GetRequiredService<IVaultBackupService>();
+
+        IVaultBackupService secondBackupService =
+            serviceProvider.GetRequiredService<IVaultBackupService>();
+
+        // Assert
+        Assert.Same(
+            firstDatabaseSnapshotService,
+            secondDatabaseSnapshotService);
+
+        Assert.Same(
+            firstDocumentSnapshotService,
+            secondDocumentSnapshotService);
+
+        Assert.Same(
+            firstManifestFactory,
+            secondManifestFactory);
+
+        Assert.IsType<VaultBackupService>(
+            firstBackupService);
+
+        Assert.Same(
+            firstBackupService,
+            secondBackupService);
     }
 
     /// <summary>
