@@ -1,4 +1,4 @@
-# Trigger required PR validation.
+# Trigger required PR validation via GitHub Mobile.
 name: UI Test Performance Diagnostics
 
 on:
