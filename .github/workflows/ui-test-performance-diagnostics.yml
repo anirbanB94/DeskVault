@@ -1,3 +1,4 @@
+# Trigger required PR validation.
 name: UI Test Performance Diagnostics
 
 on:
