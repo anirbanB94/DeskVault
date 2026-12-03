@@ -9,6 +9,7 @@
     </PropertyGroup>
 
     <ItemGroup>
+        <ProjectReference Include="..\..\src\DeskVault.Application\DeskVault.Application.csproj" />
         <ProjectReference Include="..\..\src\DeskVault.Infrastructure\DeskVault.Infrastructure.csproj" />
     </ItemGroup>
 

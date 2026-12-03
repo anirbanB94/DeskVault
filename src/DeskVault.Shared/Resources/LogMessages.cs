@@ -352,6 +352,27 @@ public static class LogMessages
     public const string VaultKeyRecoveryFailed =
         "Infrastructure vault key recovery failed.";
 
+    public const string VaultBackupStarted =
+        "Infrastructure vault backup started.";
+
+    public const string VaultBackupCompleted =
+        "Infrastructure vault backup completed and validated.";
+
+    public const string VaultBackupCancelled =
+        "Infrastructure vault backup was cancelled.";
+
+    public const string VaultBackupDestinationRejected =
+        "Infrastructure vault backup rejected an unsupported destination.";
+
+    public const string VaultBackupInvalidSourceState =
+        "Infrastructure vault backup rejected an invalid source state.";
+
+    public const string VaultBackupOperationFailed =
+        "Infrastructure vault backup operation failed.";
+
+    public const string VaultBackupStagingCleanupFailed =
+        "Infrastructure vault backup staging cleanup failed.";
+
     public const string DocumentHashStarted =
         "Infrastructure document hash computation started.";
 

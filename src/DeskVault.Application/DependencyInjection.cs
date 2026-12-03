@@ -24,6 +24,7 @@ using DeskVault.Application.Security.Authentication;
 using DeskVault.Application.Security.AutomaticLock;
 using DeskVault.Application.Security.Sessions;
 using DeskVault.Application.Security.Workstation;
+using DeskVault.Application.VaultBackup.Commands.CreateVaultBackup;
 using DeskVault.Application.Workspaces;
 using DeskVault.Application.Workspaces.Commands.ActivateWorkspace;
 using DeskVault.Application.Workspaces.Commands.AddDocumentToWorkspace;
@@ -58,6 +59,8 @@ public static class DependencyInjection
         services.AddSingleton<RemoveDocumentHandler>();
 
         services.AddSingleton<RecoverDocumentArtifactsHandler>();
+
+        services.AddSingleton<CreateVaultBackupHandler>();
 
         services.AddSingleton<ISearchDocumentsRanker, SearchDocumentsRanker>();
 
