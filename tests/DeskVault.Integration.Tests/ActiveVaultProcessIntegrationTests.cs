@@ -4,9 +4,9 @@ using DeskVault.Application.VaultBackup.Commands.CreateVaultBackup;
 using DeskVault.Infrastructure;
 using DeskVault.Infrastructure.Backup;
 using DeskVault.Infrastructure.Services;
+using DeskVault.Tests.ProcessHosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using System.Diagnostics;
 
 namespace DeskVault.Integration.Tests;
 
@@ -58,16 +58,7 @@ public sealed class ActiveVaultProcessIntegrationTests
         Guid documentId = Guid.NewGuid();
         Guid independentDocumentId = Guid.NewGuid();
 
-        string readyFilePath =
-            Path.Combine(testDirectory, "process-ready.txt");
-
-        string errorFilePath =
-            Path.Combine(testDirectory, "process-error.txt");
-
-        string releaseFilePath =
-            Path.Combine(testDirectory, "process-release.txt");
-
-        Process? ownerProcess = null;
+        ProcessHostClient? ownerProcess = null;
 
         Task<IAsyncDisposable>? waitingAcquisition = null;
 
@@ -94,20 +85,15 @@ public sealed class ActiveVaultProcessIntegrationTests
             ownerProcess =
                 StartProductionCoordinatorProcess(
                     vaultRoot,
-                    documentId,
-                    readyFilePath,
-                    errorFilePath,
-                    releaseFilePath);
+                    documentId);
 
-            await WaitForProcessReadinessAsync(
-                ownerProcess,
-                readyFilePath,
-                errorFilePath,
+            await ownerProcess.WaitForReadyAsync(
+                ProcessReadinessTimeout,
                 cancellationToken);
 
-            Assert.False(ownerProcess.HasExited);
+            Assert.False(ownerProcess.Process.HasExited);
 
-            // The readiness marker proves that the child already owns
+            // The READY protocol message proves that the child already owns
             // the production document-artifact lease.
             waitingAcquisition =
                 coordinator.AcquireAsync(
@@ -155,10 +141,10 @@ public sealed class ActiveVaultProcessIntegrationTests
 
             // Terminating the owning process must release the actual
             // operating-system handle.
-            ownerProcess.Kill(
+            ownerProcess.Process.Kill(
                 entireProcessTree: true);
 
-            await ownerProcess.WaitForExitAsync(
+            await ownerProcess.Process.WaitForExitAsync(
                 cancellationToken);
 
             reacquiredLease =
@@ -172,7 +158,7 @@ public sealed class ActiveVaultProcessIntegrationTests
                 "A second production coordinator acquired the same document lease while the child process still owned it.");
 
             Assert.True(
-                ownerProcess.HasExited);
+                ownerProcess.Process.HasExited);
 
             Assert.NotNull(reacquiredLease);
         }
@@ -184,9 +170,7 @@ public sealed class ActiveVaultProcessIntegrationTests
             {
                 try
                 {
-                    await StopProcessAsync(
-                        ownerProcess,
-                        releaseFilePath);
+                    await StopProcessAsync(ownerProcess);
                 }
                 finally
                 {
@@ -257,22 +241,13 @@ public sealed class ActiveVaultProcessIntegrationTests
                 sourceDirectory,
                 "process-interrupted-backup.txt");
 
-        string readyFilePath =
-            Path.Combine(testDirectory, "backup-ready.txt");
-
-        string errorFilePath =
-            Path.Combine(testDirectory, "backup-error.txt");
-
-        string releaseFilePath =
-            Path.Combine(testDirectory, "backup-release.txt");
-
         const string sourceContent =
             "This document verifies backup process interruption.";
 
         await using var environment =
             new EncryptedActiveVaultTestEnvironment();
 
-        Process? backupProcess = null;
+        ProcessHostClient? backupProcess = null;
 
         try
         {
@@ -345,18 +320,13 @@ public sealed class ActiveVaultProcessIntegrationTests
             backupProcess =
                 StartVaultBackupProcess(
                     environment.RootDirectory,
-                    destinationDirectory,
-                    readyFilePath,
-                    errorFilePath,
-                    releaseFilePath);
+                    destinationDirectory);
 
-            await WaitForProcessReadinessAsync(
-                backupProcess,
-                readyFilePath,
-                errorFilePath,
+            await backupProcess.WaitForReadyAsync(
+                ProcessReadinessTimeout,
                 cancellationToken);
 
-            Assert.False(backupProcess.HasExited);
+            Assert.False(backupProcess.Process.HasExited);
 
             // Act 1: inspect the backup while the child is paused.
             string stagingDirectory =
@@ -432,16 +402,16 @@ public sealed class ActiveVaultProcessIntegrationTests
             // Act 2: forcibly terminate the process.
             //
             // Kill does not execute the child process's managed finally blocks.
-            backupProcess.Kill(
+            backupProcess.Process.Kill(
                 entireProcessTree: true);
 
-            await backupProcess.WaitForExitAsync(
+            await backupProcess.Process.WaitForExitAsync(
                 cancellationToken).WaitAsync(
                     ProcessCleanupTimeout,
                     cancellationToken);
 
             // Assert: the process really terminated.
-            Assert.True(backupProcess.HasExited);
+            Assert.True(backupProcess.Process.HasExited);
 
             // No completed directory may have been published by the interrupted
             // process. The original completed backup must remain the only one.
@@ -523,9 +493,7 @@ public sealed class ActiveVaultProcessIntegrationTests
             {
                 try
                 {
-                    await StopProcessAsync(
-                        backupProcess,
-                        releaseFilePath);
+                    await StopProcessAsync(backupProcess);
                 }
                 finally
                 {
@@ -540,6 +508,295 @@ public sealed class ActiveVaultProcessIntegrationTests
                     recursive: true);
             }
         }
+    }
+
+    /// <summary>
+    /// Verifies that an incorrect number of arguments is reported
+    /// through the stable stderr protocol before readiness.
+    /// </summary>
+    [Fact]
+    public async Task WaitForReadyAsync_WhenHostReceivesInvalidArgumentCount_ReportsStableProtocolError()
+    {
+        InvalidOperationException exception =
+            await StartHostAndCaptureReadinessFailureAsync(
+                "hold");
+
+        Assert.Contains(
+            "ERROR arguments InvalidArgumentCount",
+            exception.Message,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Verifies that an unknown command reports a stable error without
+    /// echoing potentially sensitive command arguments.
+    /// </summary>
+    [Fact]
+    public async Task WaitForReadyAsync_WhenHostReceivesUnknownCommand_ReportsStableErrorWithoutEchoingArguments()
+    {
+        const string sensitiveSentinel =
+            "DeskVault-Protocol-Sensitive-Path-Sentinel";
+
+        InvalidOperationException exception =
+            await StartHostAndCaptureReadinessFailureAsync(
+                "unknown-command",
+                sensitiveSentinel,
+                sensitiveSentinel);
+
+        Assert.Contains(
+            "ERROR arguments UnknownCommand",
+            exception.Message,
+            StringComparison.Ordinal);
+
+        Assert.DoesNotContain(
+            sensitiveSentinel,
+            exception.Message,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Verifies that release input must match the protocol command exactly.
+    /// </summary>
+    [Fact]
+    public async Task HoldCommand_WhenReleaseInputIsNotExact_ReportsStableProtocolError()
+    {
+        CancellationToken cancellationToken =
+            TestContext.Current.CancellationToken;
+
+        string testDirectory =
+            Path.Combine(
+                Path.GetTempPath(),
+                nameof(ActiveVaultProcessIntegrationTests),
+                Guid.NewGuid().ToString("N"));
+
+        string vaultRoot =
+            Path.Combine(testDirectory, "vault");
+
+        Directory.CreateDirectory(vaultRoot);
+
+        ProcessHostClient? processHost = null;
+
+        try
+        {
+            processHost =
+                StartProductionCoordinatorProcess(
+                    vaultRoot,
+                    Guid.NewGuid());
+
+            await processHost.WaitForReadyAsync(
+                ProcessReadinessTimeout,
+                cancellationToken);
+
+            // The protocol is ordinal and case-sensitive.
+            await processHost.Process.StandardInput.WriteLineAsync(
+                "release".AsMemory(),
+                cancellationToken);
+
+            await processHost.Process.StandardInput.FlushAsync(
+                cancellationToken);
+
+            await processHost.Process.WaitForExitAsync(
+                cancellationToken).WaitAsync(
+                    ProcessCleanupTimeout,
+                    cancellationToken);
+
+            Assert.Equal(
+                1,
+                processHost.Process.ExitCode);
+
+            string diagnostics =
+                await processHost.GetCapturedDiagnosticsAsync();
+
+            Assert.Contains(
+                "ERROR hold.release InvalidReleaseCommand",
+                diagnostics,
+                StringComparison.Ordinal);
+
+            Assert.DoesNotContain(
+                vaultRoot,
+                diagnostics,
+                StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (processHost is not null)
+            {
+                try
+                {
+                    await StopProcessAsync(processHost);
+                }
+                finally
+                {
+                    processHost.Dispose();
+                }
+            }
+
+            if (Directory.Exists(testDirectory))
+            {
+                Directory.Delete(
+                    testDirectory,
+                    recursive: true);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Verifies that readiness times out while another process owns the
+    /// production document lease, then succeeds after that lease is released.
+    /// </summary>
+    [Fact]
+    public async Task WaitForReadyAsync_WhenProductionLeaseIsHeld_TimesOutAndSucceedsAfterLeaseRelease()
+    {
+        CancellationToken cancellationToken =
+            TestContext.Current.CancellationToken;
+
+        string testDirectory =
+            Path.Combine(
+                Path.GetTempPath(),
+                nameof(ActiveVaultProcessIntegrationTests),
+                Guid.NewGuid().ToString("N"));
+
+        string vaultRoot =
+            Path.Combine(testDirectory, "vault");
+
+        Directory.CreateDirectory(vaultRoot);
+
+        ServiceProvider? serviceProvider = null;
+        IAsyncDisposable? blockingLease = null;
+        ProcessHostClient? waitingProcess = null;
+
+        try
+        {
+            serviceProvider =
+                CreateInfrastructureServiceProvider(vaultRoot);
+
+            IDocumentArtifactCoordinator coordinator =
+                serviceProvider.GetRequiredService<
+                    IDocumentArtifactCoordinator>();
+
+            Guid documentId = Guid.NewGuid();
+
+            // Retain the production lease in this process so the child
+            // cannot reach its actual readiness boundary yet.
+            blockingLease =
+                await coordinator.AcquireAsync(
+                    documentId,
+                    cancellationToken);
+
+            waitingProcess =
+                StartProductionCoordinatorProcess(
+                    vaultRoot,
+                    documentId);
+
+            // Allow the child time to start and reach the blocked acquisition.
+            await Task.Delay(
+                TimeSpan.FromMilliseconds(500),
+                cancellationToken);
+
+            Assert.False(waitingProcess.Process.HasExited);
+
+            await Assert.ThrowsAsync<TimeoutException>(
+                () => waitingProcess.WaitForReadyAsync(
+                    TimeSpan.FromMilliseconds(250),
+                    cancellationToken));
+
+            // Releasing the production lease must allow the child to acquire
+            // it and emit READY. The same client must remain usable after timeout.
+            await blockingLease.DisposeAsync();
+            blockingLease = null;
+
+            await waitingProcess.WaitForReadyAsync(
+                ProcessReadinessTimeout,
+                cancellationToken);
+
+            Assert.False(waitingProcess.Process.HasExited);
+
+            await waitingProcess.RequestReleaseAsync();
+
+            await waitingProcess.Process.WaitForExitAsync(
+                cancellationToken).WaitAsync(
+                    ProcessCleanupTimeout,
+                    cancellationToken);
+
+            Assert.Equal(
+                0,
+                waitingProcess.Process.ExitCode);
+        }
+        finally
+        {
+            try
+            {
+                if (blockingLease is not null)
+                {
+                    await blockingLease.DisposeAsync();
+                }
+            }
+            finally
+            {
+                try
+                {
+                    if (waitingProcess is not null)
+                    {
+                        try
+                        {
+                            await StopProcessAsync(waitingProcess);
+                        }
+                        finally
+                        {
+                            waitingProcess.Dispose();
+                        }
+                    }
+                }
+                finally
+                {
+                    serviceProvider?.Dispose();
+
+                    if (Directory.Exists(testDirectory))
+                    {
+                        Directory.Delete(
+                            testDirectory,
+                            recursive: true);
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Starts a host with the supplied arguments, waits for its expected
+    /// early exit, and captures the readiness failure with stderr diagnostics.
+    /// </summary>
+    private static async Task<InvalidOperationException>
+        StartHostAndCaptureReadinessFailureAsync(
+            params string[] hostArguments)
+    {
+        ArgumentNullException.ThrowIfNull(hostArguments);
+
+        if (hostArguments.Length == 0)
+        {
+            throw new ArgumentException(
+                "At least a process-host command is required.",
+                nameof(hostArguments));
+        }
+
+        CancellationToken cancellationToken =
+            TestContext.Current.CancellationToken;
+
+        using ProcessHostClient processHost =
+            ProcessHostClient.Start(
+                ResolveProcessHostAssemblyPath(),
+                hostArguments[0],
+                [.. hostArguments.Skip(1)]);
+
+        await processHost.Process.WaitForExitAsync(
+            cancellationToken).WaitAsync(
+                ProcessCleanupTimeout,
+                cancellationToken);
+
+        return await Assert.ThrowsAsync<InvalidOperationException>(
+            () => processHost.WaitForReadyAsync(
+                ProcessReadinessTimeout,
+                cancellationToken));
     }
 
     /// <summary>
@@ -565,85 +822,37 @@ public sealed class ActiveVaultProcessIntegrationTests
     /// Starts the process host to execute a real vault backup and pause
     /// during manifest creation.
     /// </summary>
-    private static Process StartVaultBackupProcess(
+    /// <param name="vaultRoot">The isolated vault root.</param>
+    /// <param name="destinationDirectory">The backup destination directory.</param>
+    /// <returns>The started process-host communication client.</returns>
+    private static ProcessHostClient StartVaultBackupProcess(
         string vaultRoot,
-        string destinationDirectory,
-        string readyFilePath,
-        string errorFilePath,
-        string releaseFilePath)
+        string destinationDirectory)
     {
-        string hostAssemblyPath =
-            ResolveProcessHostAssemblyPath();
-
-        string dotnetHost =
-            Environment.GetEnvironmentVariable(
-                "DOTNET_HOST_PATH") is { Length: > 0 } configuredHost
-                ? configuredHost
-                : "dotnet";
-
-        var startInfo =
-            new ProcessStartInfo
-            {
-                FileName = dotnetHost,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WorkingDirectory = vaultRoot
-            };
-
-        startInfo.ArgumentList.Add(hostAssemblyPath);
-        startInfo.ArgumentList.Add("backup-hold");
-        startInfo.ArgumentList.Add(vaultRoot);
-        startInfo.ArgumentList.Add(destinationDirectory);
-        startInfo.ArgumentList.Add(readyFilePath);
-        startInfo.ArgumentList.Add(errorFilePath);
-        startInfo.ArgumentList.Add(releaseFilePath);
-
-        return Process.Start(startInfo) ??
-               throw new InvalidOperationException(
-                   "Unable to start the vault-backup process host.");
+        return ProcessHostClient.StartInDirectory(
+            ResolveProcessHostAssemblyPath(),
+            vaultRoot,
+            "backup-hold",
+            vaultRoot,
+            destinationDirectory);
     }
-
     /// <summary>
-    /// Starts the test executable using the current .NET runtime host.
+    /// Starts the process host to acquire the production document-artifact lease.
     /// </summary>
-    private static Process StartProductionCoordinatorProcess(
+    /// <param name="vaultRoot">The isolated vault root.</param>
+    /// <param name="documentId">The document identity to hold.</param>
+    /// <returns>The started process-host communication client.</returns>
+    private static ProcessHostClient StartProductionCoordinatorProcess(
         string vaultRoot,
-        Guid documentId,
-        string readyFilePath,
-        string errorFilePath,
-        string releaseFilePath)
+        Guid documentId)
     {
-        string hostAssemblyPath =
-            ResolveProcessHostAssemblyPath();
-
-        string dotnetHost =
-            Environment.GetEnvironmentVariable(
-                "DOTNET_HOST_PATH") is { Length: > 0 } configuredHost
-                ? configuredHost
-                : "dotnet";
-
-        var startInfo =
-            new ProcessStartInfo
-            {
-                FileName = dotnetHost,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WorkingDirectory = vaultRoot
-            };
-
-        startInfo.ArgumentList.Add(hostAssemblyPath);
-        startInfo.ArgumentList.Add("hold");
-        startInfo.ArgumentList.Add(vaultRoot);
-        startInfo.ArgumentList.Add(documentId.ToString("D"));
-        startInfo.ArgumentList.Add(readyFilePath);
-        startInfo.ArgumentList.Add(errorFilePath);
-        startInfo.ArgumentList.Add(releaseFilePath);
-
-        return Process.Start(startInfo) ??
-               throw new InvalidOperationException(
-                   "Unable to start the production coordinator process host.");
+        return ProcessHostClient.StartInDirectory(
+            ResolveProcessHostAssemblyPath(),
+            vaultRoot,
+            "hold",
+            vaultRoot,
+            documentId.ToString("D"));
     }
-
     /// <summary>
     /// Locates the process-host build output using the integration
     /// project's active configuration and target framework.
@@ -687,59 +896,18 @@ public sealed class ActiveVaultProcessIntegrationTests
     }
 
     /// <summary>
-    /// Waits until the child process confirms successful lease acquisition.
+    /// Requests graceful release through the process-host protocol and
+    /// forcibly terminates the child only when graceful shutdown times out.
     /// </summary>
-    private static async Task WaitForProcessReadinessAsync(
-        Process ownerProcess,
-        string readyFilePath,
-        string errorFilePath,
-        CancellationToken cancellationToken)
-    {
-        var stopwatch = Stopwatch.StartNew();
-
-        while (stopwatch.Elapsed < ProcessReadinessTimeout)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            if (File.Exists(errorFilePath))
-            {
-                string failureType =
-                    await File.ReadAllTextAsync(
-                        errorFilePath,
-                        cancellationToken);
-
-                throw new InvalidOperationException(
-                    $"The process host failed with {failureType}.");
-            }
-
-            if (File.Exists(readyFilePath))
-            {
-                return;
-            }
-
-            if (ownerProcess.HasExited)
-            {
-                throw new InvalidOperationException(
-                    $"The process host exited before signaling readiness. Exit code: {ownerProcess.ExitCode}.");
-            }
-
-            await Task.Delay(
-                TimeSpan.FromMilliseconds(50),
-                cancellationToken);
-        }
-
-        throw new TimeoutException(
-            "The process host did not signal readiness within the configured timeout.");
-    }
-
-    /// <summary>
-    /// Requests graceful release and forcibly terminates the child only
-    /// when graceful shutdown does not complete within the bounded timeout.
-    /// </summary>
+    /// <param name="processHostClient">The managed process-host communication client.</param>
     private static async Task StopProcessAsync(
-        Process process,
-        string releaseFilePath)
+        ProcessHostClient processHostClient)
     {
+        ArgumentNullException.ThrowIfNull(processHostClient);
+
+        System.Diagnostics.Process process =
+            processHostClient.Process;
+
         if (process.HasExited)
         {
             return;
@@ -747,9 +915,7 @@ public sealed class ActiveVaultProcessIntegrationTests
 
         try
         {
-            await File.WriteAllTextAsync(
-                releaseFilePath,
-                "release");
+            await processHostClient.RequestReleaseAsync();
 
             await process.WaitForExitAsync().WaitAsync(
                 ProcessCleanupTimeout);
@@ -760,11 +926,11 @@ public sealed class ActiveVaultProcessIntegrationTests
         }
         catch (IOException)
         {
-            // Continue with forced termination if the signal cannot be written.
+            // Continue with forced termination if the release pipe is unavailable.
         }
-        catch (UnauthorizedAccessException)
+        catch (InvalidOperationException)
         {
-            // Continue with forced termination if the signal cannot be written.
+            // The child may have exited while the release request was being sent.
         }
 
         if (!process.HasExited)
@@ -782,7 +948,6 @@ public sealed class ActiveVaultProcessIntegrationTests
             await process.WaitForExitAsync();
         }
     }
-
     /// <summary>
     /// Captures the relative paths and exact bytes of every file beneath
     /// a completed backup or staging directory.

@@ -19,24 +19,27 @@ internal static class Program
 {
     private const string HoldCommand = "hold";
     private const string BackupHoldCommand = "backup-hold";
+    private const string ReadySignal = "READY";
+    private const string ReleaseCommand = "RELEASE";
 
-    private const int ArgumentCount = 6;
-    private const int SignalPollingIntervalMilliseconds = 50;
+    private const int ProtocolArgumentCount = 3;
 
     /// <summary>
-    /// Dispatches a process-host operation using its command-line arguments.
+    /// Dispatches a process-host operation using the standard-stream protocol.
     /// </summary>
-    /// <param name="args">
-    /// Command-specific arguments supplied by the integration test.
-    /// </param>
+    /// <param name="args">Command-specific process-host arguments.</param>
     /// <returns>
     /// Zero for successful completion, two for invalid arguments,
     /// or one when the requested operation fails.
     /// </returns>
     private static async Task<int> Main(string[] args)
     {
-        if (args.Length != ArgumentCount)
+        if (args.Length != ProtocolArgumentCount)
         {
+            await WriteProtocolErrorAsync(
+                "arguments",
+                "InvalidArgumentCount").ConfigureAwait(false);
+
             return 2;
         }
 
@@ -50,37 +53,47 @@ internal static class Program
                 await HoldVaultBackupAtManifestCreationAsync(
                     args).ConfigureAwait(false),
 
-            _ => 2
+            _ => await InvalidCommandAsync().ConfigureAwait(false)
         };
+    }
+    /// <summary>
+    /// Reports an unknown process-host command without exposing command-line data.
+    /// </summary>
+    private static async Task<int> InvalidCommandAsync()
+    {
+        await WriteProtocolErrorAsync(
+            "arguments",
+            "UnknownCommand").ConfigureAwait(false);
+
+        return 2;
     }
 
     /// <summary>
     /// Acquires a production document-artifact lease and holds it until
-    /// the integration test requests graceful release or terminates the process.
+    /// the parent test requests graceful release or terminates the process.
     /// </summary>
-    /// <param name="args">
-    /// Command, vault root, document ID, readiness marker,
-    /// error marker, and release marker.
-    /// </param>
+    /// <param name="args">The command, vault root, and document ID.</param>
     private static async Task<int> HoldDocumentArtifactLeaseAsync(
         string[] args)
     {
+
         if (!Guid.TryParseExact(
                 args[2],
                 "D",
                 out Guid documentId) ||
             documentId == Guid.Empty)
         {
+            await WriteProtocolErrorAsync(
+                "hold.arguments",
+                "InvalidDocumentId").ConfigureAwait(false);
+
             return 2;
         }
 
-        string vaultRoot = Path.GetFullPath(args[1]);
-        string readyFilePath = Path.GetFullPath(args[3]);
-        string errorFilePath = Path.GetFullPath(args[4]);
-        string releaseFilePath = Path.GetFullPath(args[5]);
-
         try
         {
+            string vaultRoot = Path.GetFullPath(args[1]);
+
             var services = new ServiceCollection();
 
             // Override the optional default root before production
@@ -99,28 +112,22 @@ internal static class Program
                 serviceProvider.GetRequiredService<
                     IDocumentArtifactCoordinator>();
 
-            // The lease remains alive until this process exits or the
-            // parent test explicitly requests normal release.
+            // The operating-system handle remains owned until the parent
+            // explicitly releases this process or terminates it.
             await using IAsyncDisposable lease =
                 await coordinator.AcquireAsync(
                     documentId).ConfigureAwait(false);
 
-            await File.WriteAllTextAsync(
-                readyFilePath,
-                "ready").ConfigureAwait(false);
+            bool released =
+                await SignalReadyAndWaitForReleaseAsync(
+                    "hold").ConfigureAwait(false);
 
-            while (!File.Exists(releaseFilePath))
-            {
-                await Task.Delay(
-                    SignalPollingIntervalMilliseconds).ConfigureAwait(false);
-            }
-
-            return 0;
+            return released ? 0 : 1;
         }
         catch (Exception exception)
         {
-            await TryWriteFailureMarkerAsync(
-                errorFilePath,
+            await WriteProtocolErrorAsync(
+                "hold.acquire",
                 exception.GetType().Name).ConfigureAwait(false);
 
             return 1;
@@ -131,27 +138,22 @@ internal static class Program
     /// Runs the production backup workflow and pauses after the document
     /// encryption key has been retrieved during manifest creation.
     /// </summary>
-    /// <param name="args">
-    /// Command, vault root, destination directory, readiness marker,
-    /// error marker, and release marker.
-    /// </param>
+    /// <param name="args">The command, vault root, and destination directory.</param>
     /// <remarks>
-    /// The pause occurs after the encrypted database snapshot and all
-    /// required encrypted document artifacts have been captured. It occurs
-    /// before the manifest factory can finish capturing protected key
-    /// components or publishing the completed backup.
+    /// The pause occurs after the encrypted database snapshot and all required
+    /// encrypted document artifacts have been captured. It occurs before the
+    /// manifest factory can finish capturing protected key components or
+    /// publishing the completed backup.
     /// </remarks>
     private static async Task<int> HoldVaultBackupAtManifestCreationAsync(
         string[] args)
     {
-        string vaultRoot = Path.GetFullPath(args[1]);
-        string destinationDirectory = Path.GetFullPath(args[2]);
-        string readyFilePath = Path.GetFullPath(args[3]);
-        string errorFilePath = Path.GetFullPath(args[4]);
-        string releaseFilePath = Path.GetFullPath(args[5]);
 
         try
         {
+            string vaultRoot = Path.GetFullPath(args[1]);
+            string destinationDirectory = Path.GetFullPath(args[2]);
+
             var services = new ServiceCollection();
 
             services.AddLogging();
@@ -167,9 +169,8 @@ internal static class Program
             services.AddInfrastructure(
                 new ConfigurationBuilder().Build());
 
-            // Preserve the actual production registration and wrap its
-            // factory. The wrapper delegates strict retrieval to the
-            // session-authorized service before introducing the test pause.
+            // Preserve the actual production registration and wrap its factory.
+            // The wrapper delegates strict retrieval before introducing the test pause.
             ServiceDescriptor keyServiceDescriptor =
                 services.LastOrDefault(
                     descriptor =>
@@ -193,9 +194,7 @@ internal static class Program
                         originalKeyServiceFactory(serviceProvider);
 
                     return new ProcessPausingEncryptionKeyService(
-                        productionService,
-                        readyFilePath,
-                        releaseFilePath);
+                        productionService);
                 });
 
             await using ServiceProvider serviceProvider =
@@ -216,10 +215,10 @@ internal static class Program
 
             if (result.Status != CreateVaultBackupResultStatus.Completed)
             {
-                // Reaching a result without the pause means the test's
-                // expected manifest-creation boundary was not reached.
-                await TryWriteFailureMarkerAsync(
-                    errorFilePath,
+                // A result without the pause means the expected manifest
+                // creation boundary was not reached.
+                await WriteProtocolErrorAsync(
+                    "backup.create",
                     result.Status.ToString()).ConfigureAwait(false);
 
                 return 1;
@@ -229,8 +228,8 @@ internal static class Program
         }
         catch (Exception exception)
         {
-            await TryWriteFailureMarkerAsync(
-                errorFilePath,
+            await WriteProtocolErrorAsync(
+                "backup.create",
                 exception.GetType().Name).ConfigureAwait(false);
 
             return 1;
@@ -257,60 +256,68 @@ internal static class Program
     }
 
     /// <summary>
-    /// Writes a bounded failure marker without exposing exception messages
-    /// or sensitive operation details.
+    /// Announces readiness over stdout and accepts exactly one graceful-release
+    /// command over stdin. stdout remains reserved for protocol messages.
     /// </summary>
-    private static async Task TryWriteFailureMarkerAsync(
-        string errorFilePath,
-        string failureCategory)
+    private static async Task<bool> SignalReadyAndWaitForReleaseAsync(
+        string operationStage,
+        CancellationToken cancellationToken = default)
     {
-        try
+        await Console.Out.WriteLineAsync(
+            ReadySignal).ConfigureAwait(false);
+        await Console.Out.FlushAsync(cancellationToken).ConfigureAwait(false);
+
+        string? command =
+            await Console.In.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+
+        if (string.Equals(
+                command,
+                ReleaseCommand,
+                StringComparison.Ordinal))
         {
-            await File.WriteAllTextAsync(
-                errorFilePath,
-                failureCategory).ConfigureAwait(false);
+            return true;
         }
-        catch (IOException)
-        {
-            // Preserve the original process-host failure.
-        }
-        catch (UnauthorizedAccessException)
-        {
-            // Preserve the original process-host failure.
-        }
+
+        await WriteProtocolErrorAsync(
+            $"{operationStage}.release",
+            command is null
+                ? "InputClosed"
+                : "InvalidReleaseCommand").ConfigureAwait(false);
+
+        return false;
     }
 
     /// <summary>
-    /// Delegates strict key retrieval to production and pauses after the
-    /// real key material has been returned to the backup manifest factory.
+    /// Reports a bounded, non-sensitive process-host failure on stderr.
+    /// Exception messages and filesystem paths are intentionally excluded.
     /// </summary>
+    private static async Task WriteProtocolErrorAsync(
+        string stage,
+        string failureCategory)
+    {
+        await Console.Error.WriteLineAsync(
+            $"ERROR {stage} {failureCategory}").ConfigureAwait(false);
+        await Console.Error.FlushAsync().ConfigureAwait(false);
+    }
+
     private sealed class ProcessPausingEncryptionKeyService :
         IEncryptionKeyService
     {
         private readonly IEncryptionKeyService _innerService;
-        private readonly string _readyFilePath;
-        private readonly string _releaseFilePath;
 
         /// <summary>
         /// Initializes the process-only key retrieval decorator.
         /// </summary>
         public ProcessPausingEncryptionKeyService(
-            IEncryptionKeyService innerService,
-            string readyFilePath,
-            string releaseFilePath)
+            IEncryptionKeyService innerService)
         {
             ArgumentNullException.ThrowIfNull(innerService);
-            ArgumentException.ThrowIfNullOrWhiteSpace(readyFilePath);
-            ArgumentException.ThrowIfNullOrWhiteSpace(releaseFilePath);
 
             _innerService = innerService;
-            _readyFilePath = readyFilePath;
-            _releaseFilePath = releaseFilePath;
         }
-
         /// <summary>
-        /// Retrieves the existing key through the production service,
-        /// signals the parent process, and waits for the release marker.
+        /// Retrieves the existing key through production, signals readiness
+        /// at the manifest-creation boundary, and waits for parent release.
         /// </summary>
         public async Task<EncryptionKeyMaterial> GetKeyAsync(
             CancellationToken cancellationToken = default)
@@ -321,19 +328,15 @@ internal static class Program
 
             try
             {
-                // The signal is written only after real strict retrieval
-                // succeeds. At this point backup capture has reached manifest
-                // creation but has not yet completed key-component publication.
-                await File.WriteAllTextAsync(
-                    _readyFilePath,
-                    "ready",
-                    cancellationToken).ConfigureAwait(false);
-
-                while (!File.Exists(_releaseFilePath))
-                {
-                    await Task.Delay(
-                        SignalPollingIntervalMilliseconds,
+                bool released =
+                    await SignalReadyAndWaitForReleaseAsync(
+                        "backup.manifest",
                         cancellationToken).ConfigureAwait(false);
+
+                if (!released)
+                {
+                    throw new InvalidOperationException(
+                        "The process-host release protocol was not completed.");
                 }
 
                 return keyMaterial;
