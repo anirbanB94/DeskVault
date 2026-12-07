@@ -19,6 +19,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\DeskVault.Infrastructure\DeskVault.Infrastructure.csproj" />
+    <ProjectReference Include="..\DeskVault.ActiveVaultProcessHost\DeskVault.ActiveVaultProcessHost.csproj" ReferenceOutputAssembly="false" />
+    <Compile Include="..\Shared\ProcessHostClient.cs" Link="ProcessHostClient.cs" />
   </ItemGroup>
 
   <ItemGroup>

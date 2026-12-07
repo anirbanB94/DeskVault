@@ -1,6 +1,6 @@
 using DeskVault.Infrastructure.Services;
+using DeskVault.Tests.ProcessHosting;
 using System.Diagnostics;
-using System.Text;
 
 namespace DeskVault.Infrastructure.Tests;
 
@@ -392,8 +392,8 @@ public sealed class DocumentArtifactCoordinatorTests
     }
 
     /// <summary>
-    /// Verifies that terminating a separate process releases its exclusive
-    /// operating-system handle and permits a new process to acquire the lease.
+    /// Verifies that terminating a managed process releases its exclusive
+    /// operating-system handle and permits a new coordinator to acquire the lease.
     /// </summary>
     [Fact]
     public async Task AcquireAsync_WhenOwningProcessTerminates_ReleasesOperatingSystemLease()
@@ -407,47 +407,28 @@ public sealed class DocumentArtifactCoordinatorTests
             vault.LeasePathResolver.GetPath(
                 documentId);
 
-        string startedFilePath =
-            Path.Combine(
-                vault.TestDirectory,
-                "lease-owner-started.txt");
-
-        string readyFilePath =
-            Path.Combine(
-                vault.TestDirectory,
-                "lease-owner-ready.txt");
-
-        string errorFilePath =
-            Path.Combine(
-                vault.TestDirectory,
-                "lease-owner-error.txt");
-
         DocumentArtifactCoordinator coordinator =
             CreateCoordinator(vault.RootDirectory);
 
-        using Process ownerProcess =
+        using ProcessHostClient ownerProcess =
             StartExclusiveLockHolder(
-                leaseFilePath,
-                startedFilePath,
-                readyFilePath,
-                errorFilePath);
+                vault.RootDirectory,
+                documentId);
 
         Task<IAsyncDisposable>? acquisitionTask = null;
         IAsyncDisposable? acquiredLease = null;
-
         bool acquisitionWasBlocked = false;
 
         try
         {
-            await WaitForLockHolderReadyAsync(
-                ownerProcess,
-                startedFilePath,
-                readyFilePath,
-                errorFilePath,
+            await ownerProcess.WaitForReadyAsync(
+                ProcessReadinessTimeout,
                 TestContext.Current.CancellationToken);
 
-            // The readiness marker is written only after the child process
-            // successfully opens the coordination file exclusively.
+            Assert.False(ownerProcess.Process.HasExited);
+
+            // READY is emitted only after the managed child owns the real
+            // production document-artifact lease.
             acquisitionTask =
                 coordinator.AcquireAsync(
                     documentId,
@@ -460,9 +441,8 @@ public sealed class DocumentArtifactCoordinatorTests
             acquisitionWasBlocked =
                 !acquisitionTask.IsCompleted;
 
-            // Process termination must release the operating-system handle.
-            TerminateProcess(
-                ownerProcess);
+            // Abrupt process termination must release the OS-owned handle.
+            TerminateProcess(ownerProcess.Process);
 
             acquiredLease =
                 await acquisitionTask.WaitAsync(
@@ -471,10 +451,8 @@ public sealed class DocumentArtifactCoordinatorTests
         }
         finally
         {
-            // Always terminate the child before waiting for any pending
-            // acquisition, including when an assertion or timeout fails.
-            TerminateProcess(
-                ownerProcess);
+            // Always terminate the child before observing a pending acquisition.
+            TerminateProcess(ownerProcess.Process);
 
             if (acquiredLease is null &&
                 acquisitionTask is not null)
@@ -488,28 +466,13 @@ public sealed class DocumentArtifactCoordinatorTests
                 }
                 catch (Exception)
                 {
-                    // Preserve the original test failure while still
-                    // ensuring the child process and any acquired lease
-                    // are cleaned up.
+                    // Preserve the original test failure while still attempting cleanup.
                 }
             }
 
             if (acquiredLease is not null)
             {
                 await acquiredLease.DisposeAsync();
-            }
-
-            foreach (string markerFilePath in new[]
-                     {
-                     startedFilePath,
-                     readyFilePath,
-                     errorFilePath
-                 })
-            {
-                if (File.Exists(markerFilePath))
-                {
-                    File.Delete(markerFilePath);
-                }
             }
         }
 
@@ -518,10 +481,8 @@ public sealed class DocumentArtifactCoordinatorTests
             acquisitionWasBlocked,
             "The coordinator acquired the lease while the separate process still held the exclusive handle.");
 
-        Assert.True(
-            File.Exists(leaseFilePath));
+        Assert.True(File.Exists(leaseFilePath));
     }
-
     /// <summary>
     /// Creates a coordinator bound to the supplied vault root.
     /// </summary>
@@ -551,225 +512,78 @@ public sealed class DocumentArtifactCoordinatorTests
     }
 
     /// <summary>
-    /// Starts a separate Windows PowerShell process that opens the supplied
-    /// coordination file exclusively and remains alive.
+    /// Starts the managed process host to acquire the production document-artifact lease.
     /// </summary>
-    /// <param name="leaseFilePath">
-    /// The coordination file to hold exclusively.
-    /// </param>
-    /// <param name="startedFilePath">
-    /// The startup marker written when the child script begins execution.
-    /// </param>
-    /// <param name="readyFilePath">
-    /// The readiness marker written after exclusive ownership is obtained.
-    /// </param>
-    /// <param name="errorFilePath">
-    /// The error marker written if the child script fails.
-    /// </param>
-    /// <returns>
-    /// The started process.
-    /// </returns>
-    /// <exception cref="FileNotFoundException">
-    /// Windows PowerShell is unavailable at its expected Windows location.
-    /// </exception>
-    /// <exception cref="InvalidOperationException">
-    /// The child process could not be started.
-    /// </exception>
-    private static Process StartExclusiveLockHolder(
-        string leaseFilePath,
-        string startedFilePath,
-        string readyFilePath,
-        string errorFilePath)
+    /// <param name="vaultRoot">The isolated vault root used by the child process.</param>
+    /// <param name="documentId">The document identity whose lease is held by the child.</param>
+    /// <returns>The started process-host communication client.</returns>
+    private static ProcessHostClient StartExclusiveLockHolder(
+        string vaultRoot,
+        Guid documentId)
     {
-        string powerShellPath =
-            Path.Combine(
-                Environment.GetFolderPath(
-                    Environment.SpecialFolder.System),
-                "WindowsPowerShell",
-                "v1.0",
-                "powershell.exe");
+        string hostAssemblyPath =
+            ResolveProcessHostAssemblyPath();
 
-        if (!File.Exists(powerShellPath))
+        return ProcessHostClient.Start(
+            hostAssemblyPath,
+            "hold",
+            vaultRoot,
+            documentId.ToString("D"));
+    }
+
+    /// <summary>
+    /// Locates the process-host assembly using the Infrastructure test project's
+    /// active configuration and target framework.
+    /// </summary>
+    private static string ResolveProcessHostAssemblyPath()
+    {
+        var outputDirectory =
+            new DirectoryInfo(AppContext.BaseDirectory);
+
+        string targetFramework = outputDirectory.Name;
+
+        string configuration =
+            outputDirectory.Parent?.Name ??
+            throw new DirectoryNotFoundException(
+                "The Infrastructure test configuration directory could not be determined.");
+
+        DirectoryInfo testsDirectory =
+            outputDirectory.Parent?.Parent?.Parent?.Parent ??
+            throw new DirectoryNotFoundException(
+                "The Infrastructure test repository directory could not be determined.");
+
+        string hostAssemblyPath =
+            Path.Combine(
+                testsDirectory.FullName,
+                "DeskVault.ActiveVaultProcessHost",
+                "bin",
+                configuration,
+                targetFramework,
+                "DeskVault.ActiveVaultProcessHost.dll");
+
+        if (!File.Exists(hostAssemblyPath))
         {
             throw new FileNotFoundException(
-                "Windows PowerShell was not found for the process-termination test.",
-                powerShellPath);
+                "The managed process host was not built as an Infrastructure test dependency.",
+                hostAssemblyPath);
         }
 
-        string script =
-            string.Join(
-                Environment.NewLine,
-                "$ErrorActionPreference = 'Stop'",
-                $"$leasePath = '{EscapePowerShellLiteral(leaseFilePath)}'",
-                $"$startedPath = '{EscapePowerShellLiteral(startedFilePath)}'",
-                $"$readyPath = '{EscapePowerShellLiteral(readyFilePath)}'",
-                $"$errorPath = '{EscapePowerShellLiteral(errorFilePath)}'",
-                "try {",
-                "    [System.IO.File]::WriteAllText($startedPath, 'started')",
-                "    $leaseStream = [System.IO.File]::Open($leasePath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)",
-                "    [System.IO.File]::WriteAllText($readyPath, 'ready')",
-                "    while ($true) { Start-Sleep -Milliseconds 100 }",
-                "}",
-                "catch {",
-                "    [System.IO.File]::WriteAllText($errorPath, $_.ToString())",
-                "    exit 1",
-                "}");
-
-        // Windows PowerShell -EncodedCommand expects UTF-16LE text.
-        string encodedCommand =
-            Convert.ToBase64String(
-                Encoding.Unicode.GetBytes(
-                    script));
-
-        var startInfo =
-            new ProcessStartInfo
-            {
-                FileName = powerShellPath,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardError = true
-            };
-
-        startInfo.ArgumentList.Add("-NoLogo");
-        startInfo.ArgumentList.Add("-NoProfile");
-        startInfo.ArgumentList.Add("-NonInteractive");
-        startInfo.ArgumentList.Add("-EncodedCommand");
-        startInfo.ArgumentList.Add(encodedCommand);
-
-        return Process.Start(startInfo) ??
-               throw new InvalidOperationException(
-                   "Could not start the process used for the process-termination test.");
+        return hostAssemblyPath;
     }
 
     /// <summary>
-    /// Escapes a string for use as a single-quoted PowerShell literal.
+    /// Terminates the supplied process and waits for the operating system
+    /// to release its process-owned handles.
     /// </summary>
-    /// <param name="value">
-    /// The path value to escape.
-    /// </param>
-    /// <returns>
-    /// The escaped PowerShell literal content.
-    /// </returns>
-    private static string EscapePowerShellLiteral(
-        string value)
-    {
-        return value.Replace(
-            "'",
-            "''",
-            StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Waits until the child process confirms that it has acquired the
-    /// exclusive coordination-file handle.
-    /// </summary>
-    /// <param name="process">
-    /// The child process holding the handle.
-    /// </param>
-    /// <param name="startedFilePath">
-    /// The startup marker written when the child script begins execution.
-    /// </param>
-    /// <param name="readyFilePath">
-    /// The readiness marker written after exclusive ownership is obtained.
-    /// </param>
-    /// <param name="errorFilePath">
-    /// The error marker written if the child script fails.
-    /// </param>
-    /// <param name="cancellationToken">
-    /// Cancels the readiness wait.
-    /// </param>
-    /// <exception cref="InvalidOperationException">
-    /// The child process exits or reports an error before announcing ownership.
-    /// </exception>
-    /// <exception cref="TimeoutException">
-    /// The child process does not announce ownership within the bounded period.
-    /// </exception>
-    private static async Task WaitForLockHolderReadyAsync(
-        Process process,
-        string startedFilePath,
-        string readyFilePath,
-        string errorFilePath,
-        CancellationToken cancellationToken)
-    {
-        Stopwatch stopwatch =
-            Stopwatch.StartNew();
-
-        while (!File.Exists(readyFilePath))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            if (File.Exists(errorFilePath))
-            {
-                string childError =
-                    await File.ReadAllTextAsync(
-                        errorFilePath,
-                        cancellationToken);
-
-                throw new InvalidOperationException(
-                    $"The separate process failed while acquiring the coordination handle. Error: {childError}");
-            }
-
-            if (process.HasExited)
-            {
-                string standardError =
-                    await process.StandardError.ReadToEndAsync(
-                        cancellationToken);
-
-                string childError =
-                    File.Exists(errorFilePath)
-                        ? await File.ReadAllTextAsync(
-                            errorFilePath,
-                            cancellationToken)
-                        : "No child-process error marker was produced.";
-
-                string executionStage =
-                    File.Exists(startedFilePath)
-                        ? "after starting the helper script"
-                        : "before starting the helper script";
-
-                throw new InvalidOperationException(
-                    $"The process exited {executionStage} before acquiring the coordination handle. " +
-                    $"Exit code: {process.ExitCode}. " +
-                    $"Child error: {childError}. " +
-                    $"Standard error: {standardError}");
-            }
-
-            if (stopwatch.Elapsed >= ProcessReadinessTimeout)
-            {
-                string executionStage =
-                    File.Exists(startedFilePath)
-                        ? "started the helper script but did not confirm exclusive-handle acquisition"
-                        : "did not reach the helper-script startup marker";
-
-                throw new TimeoutException(
-                    $"The separate process (PID {process.Id}) {executionStage} " +
-                    $"within {ProcessReadinessTimeout.TotalSeconds:0} seconds.");
-            }
-
-            await Task.Delay(
-                TimeSpan.FromMilliseconds(50),
-                cancellationToken);
-        }
-    }
-
-    /// <summary>
-    /// Terminates the supplied process and waits for its handles to be closed.
-    /// </summary>
-    /// <param name="process">
-    /// The process to terminate.
-    /// </param>
-    private static void TerminateProcess(
-        Process process)
+    /// <param name="process">The process to terminate.</param>
+    private static void TerminateProcess(Process process)
     {
         if (!process.HasExited)
         {
-            process.Kill(
-                entireProcessTree: true);
-
+            process.Kill(entireProcessTree: true);
             process.WaitForExit();
         }
     }
-
     /// <summary>
     /// Owns a unique temporary vault and its coordination path resolver.
     /// </summary>
