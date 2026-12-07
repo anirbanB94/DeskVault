@@ -5,8 +5,10 @@ using DeskVault.Application.Security.Sessions;
 using DeskVault.Infrastructure;
 using DeskVault.Infrastructure.Persistence;
 using DeskVault.Infrastructure.Services;
+using DeskVault.Tests.ProcessHosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using System.Runtime.ExceptionServices;
 
 namespace DeskVault.Integration.Tests;
 
@@ -26,6 +28,7 @@ internal sealed class EncryptedActiveVaultTestEnvironment : IAsyncDisposable
         "DeskVaultEncryptedActiveVaultIntegrationTests";
 
     private readonly List<ServiceProvider> _serviceProviders = [];
+    private readonly TemporaryTestWorkspace _workspace;
 
     /// <summary>
     /// Gets the isolated vault root shared by all providers in this environment.
@@ -33,18 +36,14 @@ internal sealed class EncryptedActiveVaultTestEnvironment : IAsyncDisposable
     public string RootDirectory { get; }
 
     /// <summary>
-    /// Creates a fresh isolated vault directory.
+    /// Creates a fresh isolated vault directory owned by a bounded test workspace.
     /// </summary>
     public EncryptedActiveVaultTestEnvironment()
     {
-        RootDirectory =
-            Path.Combine(
-                Path.GetTempPath(),
-                TestRootDirectoryName,
-                Guid.NewGuid().ToString("N"));
+        _workspace = TemporaryTestWorkspace.Create(
+            TestRootDirectoryName);
 
-        Directory.CreateDirectory(
-            RootDirectory);
+        RootDirectory = _workspace.RootDirectory;
     }
 
     /// <summary>
@@ -114,7 +113,7 @@ internal sealed class EncryptedActiveVaultTestEnvironment : IAsyncDisposable
     /// <param name="cancellationToken">
     /// A token used to cancel initialization.
     /// </param>
-    public async Task InitializeAsync(
+    public static async Task InitializeAsync(
         ServiceProvider serviceProvider,
         CancellationToken cancellationToken = default)
     {
@@ -149,27 +148,66 @@ internal sealed class EncryptedActiveVaultTestEnvironment : IAsyncDisposable
     }
 
     /// <summary>
-    /// Disposes every independent provider before removing the shared vault.
+    /// Registers a process host that may access this environment's encrypted
+    /// vault as a prerequisite of deleting the environment workspace.
     /// </summary>
-    public async ValueTask DisposeAsync()
+    public void RegisterProcessHostCleanup(
+        ProcessHostClient processHost)
     {
-        try
+        ArgumentNullException.ThrowIfNull(processHost);
+
+        processHost.RegisterWorkspaceCleanupPrerequisite(
+            _workspace);
+    }
+
+    /// <summary>
+    /// Disposes every independent provider before removing the shared vault.
+    /// Both provider-disposal and workspace-cleanup failures are retained.
+    /// </summary>
+    public ValueTask DisposeAsync()
+    {
+        return new ValueTask(
+            TestCleanupExecutor.ExecuteAsync(
+                DisposeServiceProvidersAsync,
+                () => _workspace.DisposeAsync().AsTask()));
+    }
+
+    /// <summary>
+    /// Attempts asynchronous disposal of every provider in reverse creation order.
+    /// </summary>
+    private async Task DisposeServiceProvidersAsync()
+    {
+        List<Exception> disposalFailures = [];
+
+        // Later-created application instances are disposed before earlier ones.
+        for (int index = _serviceProviders.Count - 1;
+             index >= 0;
+             index--)
         {
-            for (int index = _serviceProviders.Count - 1;
-                 index >= 0;
-                 index--)
+            try
             {
                 await _serviceProviders[index].DisposeAsync();
             }
-        }
-        finally
-        {
-            if (Directory.Exists(RootDirectory))
+            catch (Exception exception)
             {
-                Directory.Delete(
-                    RootDirectory,
-                    recursive: true);
+                // A provider failure must not prevent remaining providers from closing.
+                disposalFailures.Add(exception);
             }
+        }
+
+        _serviceProviders.Clear();
+
+        if (disposalFailures.Count == 1)
+        {
+            ExceptionDispatchInfo.Capture(
+                disposalFailures[0]).Throw();
+        }
+
+        if (disposalFailures.Count > 1)
+        {
+            throw new AggregateException(
+                "Multiple integration-test service providers failed during disposal.",
+                disposalFailures);
         }
     }
 }

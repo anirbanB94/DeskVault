@@ -82,7 +82,7 @@ public sealed class VaultBackupSourceFailureIntegrationTests
             ServiceProvider importProvider =
                 environment.CreateServiceProvider();
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 importProvider,
                 cancellationToken);
 
@@ -156,7 +156,7 @@ public sealed class VaultBackupSourceFailureIntegrationTests
                                     releaseLease));
                     });
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 backupProvider,
                 cancellationToken);
 
@@ -291,7 +291,7 @@ public sealed class VaultBackupSourceFailureIntegrationTests
             ServiceProvider importProvider =
                 environment.CreateServiceProvider();
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 importProvider,
                 cancellationToken);
 
@@ -350,7 +350,7 @@ public sealed class VaultBackupSourceFailureIntegrationTests
                                     releaseLease));
                     });
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 backupProvider,
                 cancellationToken);
 

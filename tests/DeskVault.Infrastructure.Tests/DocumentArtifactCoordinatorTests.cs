@@ -1,6 +1,5 @@
 using DeskVault.Infrastructure.Services;
 using DeskVault.Tests.ProcessHosting;
-using System.Diagnostics;
 
 namespace DeskVault.Infrastructure.Tests;
 
@@ -16,6 +15,9 @@ public sealed class DocumentArtifactCoordinatorTests
     private static readonly TimeSpan ProcessReadinessTimeout =
         TimeSpan.FromSeconds(30);
 
+    private static readonly TimeSpan ProcessShutdownTimeout =
+        TimeSpan.FromSeconds(5);
+
     /// <summary>
     /// Verifies that independent coordinator instances cannot simultaneously
     /// acquire a lease for the same document in the same vault.
@@ -24,7 +26,7 @@ public sealed class DocumentArtifactCoordinatorTests
     public async Task AcquireAsync_WhenSameDocumentIsAlreadyLeased_WaitsUntilFirstLeaseIsDisposed()
     {
         // Arrange
-        using var vault = new TemporaryVault();
+        await using var vault = new TemporaryVault();
 
         Guid documentId = Guid.NewGuid();
 
@@ -89,7 +91,7 @@ public sealed class DocumentArtifactCoordinatorTests
     public async Task AcquireAsync_WhenDocumentIdsAreDifferent_AllowsConcurrentLeases()
     {
         // Arrange
-        using var vault = new TemporaryVault();
+        await using var vault = new TemporaryVault();
 
         DocumentArtifactCoordinator firstCoordinator =
             CreateCoordinator(vault.RootDirectory);
@@ -127,8 +129,8 @@ public sealed class DocumentArtifactCoordinatorTests
     public async Task AcquireAsync_WhenVaultsAreDifferent_AllowsConcurrentLeases()
     {
         // Arrange
-        using var firstVault = new TemporaryVault();
-        using var secondVault = new TemporaryVault();
+        await using var firstVault = new TemporaryVault();
+        await using var secondVault = new TemporaryVault();
 
         Guid documentId = Guid.NewGuid();
 
@@ -165,7 +167,7 @@ public sealed class DocumentArtifactCoordinatorTests
     public async Task AcquireAsync_WhenWaitingIsCancelled_DoesNotGrantLease()
     {
         // Arrange
-        using var vault = new TemporaryVault();
+        await using var vault = new TemporaryVault();
 
         Guid documentId = Guid.NewGuid();
 
@@ -212,7 +214,7 @@ public sealed class DocumentArtifactCoordinatorTests
     public async Task AcquireAsync_WhenCancellationIsRequestedBeforeAcquisition_DoesNotCreateCoordinationDirectory()
     {
         // Arrange
-        using var vault = new TemporaryVault();
+        await using var vault = new TemporaryVault();
 
         DocumentArtifactCoordinator coordinator =
             CreateCoordinator(vault.RootDirectory);
@@ -243,7 +245,7 @@ public sealed class DocumentArtifactCoordinatorTests
     public async Task AcquireAsync_WhenProtectedOperationThrows_ReleasesLeaseForSubsequentAcquisition()
     {
         // Arrange
-        using var vault = new TemporaryVault();
+        await using var vault = new TemporaryVault();
 
         Guid documentId = Guid.NewGuid();
 
@@ -283,7 +285,7 @@ public sealed class DocumentArtifactCoordinatorTests
     public async Task DisposeAsync_WhenCalledRepeatedly_ReleasesHandleAndPreservesEmptyCoordinationFile()
     {
         // Arrange
-        using var vault = new TemporaryVault();
+        await using var vault = new TemporaryVault();
 
         Guid documentId = Guid.NewGuid();
 
@@ -332,7 +334,7 @@ public sealed class DocumentArtifactCoordinatorTests
     public async Task AcquireAsync_WhenCoordinationPathIsADirectory_FailsClosed()
     {
         // Arrange
-        using var vault = new TemporaryVault();
+        await using var vault = new TemporaryVault();
 
         Guid documentId = Guid.NewGuid();
 
@@ -368,7 +370,7 @@ public sealed class DocumentArtifactCoordinatorTests
     public async Task AcquireAsync_WhenDocumentIdIsEmpty_ThrowsArgumentException()
     {
         // Arrange
-        using var vault = new TemporaryVault();
+        await using var vault = new TemporaryVault();
 
         DocumentArtifactCoordinator coordinator =
             CreateCoordinator(vault.RootDirectory);
@@ -399,7 +401,7 @@ public sealed class DocumentArtifactCoordinatorTests
     public async Task AcquireAsync_WhenOwningProcessTerminates_ReleasesOperatingSystemLease()
     {
         // Arrange
-        using var vault = new TemporaryVault();
+        var vault = new TemporaryVault();
 
         Guid documentId = Guid.NewGuid();
 
@@ -410,78 +412,101 @@ public sealed class DocumentArtifactCoordinatorTests
         DocumentArtifactCoordinator coordinator =
             CreateCoordinator(vault.RootDirectory);
 
-        using ProcessHostClient ownerProcess =
-            StartExclusiveLockHolder(
-                vault.RootDirectory,
-                documentId);
-
+        ProcessHostClient? ownerProcess = null;
         Task<IAsyncDisposable>? acquisitionTask = null;
         IAsyncDisposable? acquiredLease = null;
         bool acquisitionWasBlocked = false;
 
-        try
-        {
-            await ownerProcess.WaitForReadyAsync(
-                ProcessReadinessTimeout,
-                TestContext.Current.CancellationToken);
+        await TestCleanupExecutor.ExecuteAsync(
+            async () =>
+            {
+                ownerProcess =
+                    StartExclusiveLockHolder(
+                        vault.RootDirectory,
+                        documentId);
 
-            Assert.False(ownerProcess.Process.HasExited);
+                vault.RegisterProcessHostCleanup(ownerProcess);
 
-            // READY is emitted only after the managed child owns the real
-            // production document-artifact lease.
-            acquisitionTask =
-                coordinator.AcquireAsync(
-                    documentId,
+                await ownerProcess.WaitForReadyAsync(
+                    ProcessReadinessTimeout,
                     TestContext.Current.CancellationToken);
 
-            await Task.Delay(
-                TimeSpan.FromMilliseconds(250),
-                TestContext.Current.CancellationToken);
+                Assert.False(ownerProcess.Process.HasExited);
 
-            acquisitionWasBlocked =
-                !acquisitionTask.IsCompleted;
+                // READY is emitted only after the managed child owns the real
+                // production document-artifact lease.
+                acquisitionTask =
+                    coordinator.AcquireAsync(
+                        documentId,
+                        TestContext.Current.CancellationToken);
 
-            // Abrupt process termination must release the OS-owned handle.
-            TerminateProcess(ownerProcess.Process);
-
-            acquiredLease =
-                await acquisitionTask.WaitAsync(
-                    AcquisitionTimeout,
+                await Task.Delay(
+                    TimeSpan.FromMilliseconds(250),
                     TestContext.Current.CancellationToken);
-        }
-        finally
-        {
-            // Always terminate the child before observing a pending acquisition.
-            TerminateProcess(ownerProcess.Process);
 
-            if (acquiredLease is null &&
-                acquisitionTask is not null)
-            {
-                try
+                acquisitionWasBlocked =
+                    !acquisitionTask.IsCompleted;
+
+                // Abrupt process termination must release the OS-owned handle.
+                ProcessHostShutdownResult terminationResult =
+                    await ownerProcess.TerminateAsync(
+                        ProcessShutdownTimeout);
+
+                Assert.True(
+                    terminationResult.ForcedTerminationUsed,
+                    "The lease-owning child was expected to require deliberate forced termination.");
+
+                acquiredLease =
+                    await acquisitionTask.WaitAsync(
+                        AcquisitionTimeout,
+                        TestContext.Current.CancellationToken);
+
+                Assert.True(
+                    acquisitionWasBlocked,
+                    "The coordinator acquired the lease while the separate process still held the exclusive handle.");
+
+                Assert.True(File.Exists(leaseFilePath));
+            },
+            () => TestCleanupExecutor.ExecuteCleanupActionsAsync(
+                async () =>
                 {
-                    acquiredLease =
-                        await acquisitionTask.WaitAsync(
-                            AcquisitionTimeout,
-                            CancellationToken.None);
-                }
-                catch (Exception)
+                    // Stop the lease owner before observing acquisition or deleting its workspace.
+                    if (ownerProcess is not null &&
+                        !ownerProcess.Process.HasExited)
+                    {
+                        await ownerProcess.TerminateAsync(
+                            ProcessShutdownTimeout);
+                    }
+                },
+                async () =>
                 {
-                    // Preserve the original test failure while still attempting cleanup.
-                }
-            }
-
-            if (acquiredLease is not null)
-            {
-                await acquiredLease.DisposeAsync();
-            }
-        }
-
-        // Assert
-        Assert.True(
-            acquisitionWasBlocked,
-            "The coordinator acquired the lease while the separate process still held the exclusive handle.");
-
-        Assert.True(File.Exists(leaseFilePath));
+                    if (ownerProcess is not null)
+                    {
+                        await ownerProcess.DisposeAsync();
+                    }
+                },
+                async () =>
+                {
+                    // Observe a still-pending acquisition after process termination.
+                    // A completed faulted acquisition is already represented by the
+                    // functional failure and must not be reported a second time.
+                    if (acquiredLease is null &&
+                        acquisitionTask is { IsCompleted: false })
+                    {
+                        acquiredLease =
+                            await acquisitionTask.WaitAsync(
+                                AcquisitionTimeout,
+                                CancellationToken.None);
+                    }
+                },
+                async () =>
+                {
+                    if (acquiredLease is not null)
+                    {
+                        await acquiredLease.DisposeAsync();
+                    }
+                },
+                () => vault.DisposeAsync().AsTask()));
     }
     /// <summary>
     /// Creates a coordinator bound to the supplied vault root.
@@ -572,23 +597,12 @@ public sealed class DocumentArtifactCoordinatorTests
     }
 
     /// <summary>
-    /// Terminates the supplied process and waits for the operating system
-    /// to release its process-owned handles.
+    /// Owns a unique temporary vault and the workspace that contains its artifacts.
     /// </summary>
-    /// <param name="process">The process to terminate.</param>
-    private static void TerminateProcess(Process process)
+    private sealed class TemporaryVault : IAsyncDisposable
     {
-        if (!process.HasExited)
-        {
-            process.Kill(entireProcessTree: true);
-            process.WaitForExit();
-        }
-    }
-    /// <summary>
-    /// Owns a unique temporary vault and its coordination path resolver.
-    /// </summary>
-    private sealed class TemporaryVault : IDisposable
-    {
+        private readonly TemporaryTestWorkspace _workspace;
+
         /// <summary>
         /// Gets the unique temporary test directory.
         /// </summary>
@@ -610,15 +624,14 @@ public sealed class DocumentArtifactCoordinatorTests
         public DocumentArtifactLeasePathResolver LeasePathResolver { get; }
 
         /// <summary>
-        /// Creates a unique temporary vault and its path resolver.
+        /// Creates a unique temporary workspace, vault, and path resolver.
         /// </summary>
         public TemporaryVault()
         {
-            TestDirectory =
-                Path.Combine(
-                    Path.GetTempPath(),
-                    "DeskVaultDocumentArtifactCoordinatorTests",
-                    Guid.NewGuid().ToString("N"));
+            _workspace = TemporaryTestWorkspace.Create(
+                "DeskVaultDocumentArtifactCoordinatorTests");
+
+            TestDirectory = _workspace.RootDirectory;
 
             RootDirectory =
                 Path.Combine(
@@ -642,16 +655,23 @@ public sealed class DocumentArtifactCoordinatorTests
         }
 
         /// <summary>
-        /// Removes the temporary vault and all test artifacts.
+        /// Registers a child process as a prerequisite of deleting this vault workspace.
         /// </summary>
-        public void Dispose()
+        public void RegisterProcessHostCleanup(
+            ProcessHostClient processHost)
         {
-            if (Directory.Exists(TestDirectory))
-            {
-                Directory.Delete(
-                    TestDirectory,
-                    recursive: true);
-            }
+            ArgumentNullException.ThrowIfNull(processHost);
+
+            processHost.RegisterWorkspaceCleanupPrerequisite(
+                _workspace);
+        }
+
+        /// <summary>
+        /// Removes the temporary workspace using bounded cleanup retries.
+        /// </summary>
+        public ValueTask DisposeAsync()
+        {
+            return _workspace.DisposeAsync();
         }
     }
 }

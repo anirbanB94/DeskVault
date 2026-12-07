@@ -100,7 +100,7 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
                                     releaseImport));
                     });
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 importProvider,
                 cancellationToken);
 
@@ -121,7 +121,7 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
                                     recoveryWaitingForLease));
                     });
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 recoveryProvider,
                 cancellationToken);
 
@@ -130,7 +130,7 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
             ServiceProvider backupProvider =
                 environment.CreateServiceProvider();
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 backupProvider,
                 cancellationToken);
 
@@ -365,7 +365,7 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
             ServiceProvider importProvider =
                 environment.CreateServiceProvider();
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 importProvider,
                 cancellationToken);
 
@@ -399,7 +399,7 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
                                     releaseBackupLease));
                     });
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 backupProvider,
                 cancellationToken);
 
@@ -420,7 +420,7 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
                                     removalWaitingForLease));
                     });
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 removalProvider,
                 cancellationToken);
 
@@ -618,7 +618,7 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
             ServiceProvider setupProvider =
                 environment.CreateServiceProvider();
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 setupProvider,
                 cancellationToken);
 
@@ -685,7 +685,7 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
                                     releaseRecoveryLease));
                     });
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 recoveryProvider,
                 cancellationToken);
 
@@ -694,7 +694,7 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
             ServiceProvider backupProvider =
                 environment.CreateServiceProvider();
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 backupProvider,
                 cancellationToken);
 
@@ -895,7 +895,7 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
             ServiceProvider setupProvider =
                 environment.CreateServiceProvider();
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 setupProvider,
                 cancellationToken);
 
@@ -929,7 +929,7 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
                                     releaseBackupLease));
                     });
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 backupProvider,
                 cancellationToken);
 
@@ -938,7 +938,7 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
             ServiceProvider importProvider =
                 environment.CreateServiceProvider();
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 importProvider,
                 cancellationToken);
 
@@ -1162,7 +1162,7 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
             ServiceProvider setupProvider =
                 environment.CreateServiceProvider();
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 setupProvider,
                 cancellationToken);
 
@@ -1199,7 +1199,7 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
                                     releaseBackupLeaseAcquisition));
                     });
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 backupProvider,
                 cancellationToken);
 
@@ -1208,7 +1208,7 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
             ServiceProvider removalProvider =
                 environment.CreateServiceProvider();
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 removalProvider,
                 cancellationToken);
 
@@ -1405,7 +1405,7 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
             ServiceProvider setupProvider =
                 environment.CreateServiceProvider();
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 setupProvider,
                 testCancellationToken);
 
@@ -1482,7 +1482,7 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
                             });
                     });
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 backupProvider,
                 testCancellationToken);
 
