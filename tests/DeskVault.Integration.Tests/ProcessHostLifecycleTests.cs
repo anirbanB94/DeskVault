@@ -6,6 +6,7 @@ namespace DeskVault.Integration.Tests;
 /// Verifies the shared process-host lifecycle owner against the real
 /// Windows process-host executable.
 /// </summary>
+[Collection(ProcessSensitiveTestCollectionDefinition.CollectionName)]
 public sealed class ProcessHostLifecycleTests
 {
     private static readonly TimeSpan ReadinessTimeout =

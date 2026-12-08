@@ -24,6 +24,7 @@
     <Compile Include="..\Shared\BoundedProcessRunner.cs" Link="BoundedProcessRunner.cs" />
     <Compile Include="..\Shared\TemporaryTestWorkspace.cs" Link="TemporaryTestWorkspace.cs" />
     <Compile Include="..\Shared\TestCleanupExecutor.cs" Link="TestCleanupExecutor.cs" />
+    <Compile Include="..\Shared\ProcessSensitiveTestCollectionDefinition.cs" Link="ProcessSensitiveTestCollectionDefinition.cs" />
   </ItemGroup>
 
   <ItemGroup>

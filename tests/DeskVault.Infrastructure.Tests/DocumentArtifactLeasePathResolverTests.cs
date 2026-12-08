@@ -8,6 +8,7 @@ namespace DeskVault.Infrastructure.Tests;
 /// Verifies document-artifact coordination paths are isolated by canonical
 /// vault identity and document identity.
 /// </summary>
+[Collection(ProcessSensitiveTestCollectionDefinition.CollectionName)]
 public sealed class DocumentArtifactLeasePathResolverTests
 {
     /// <summary>

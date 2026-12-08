@@ -7,6 +7,7 @@ namespace DeskVault.Infrastructure.Tests;
 /// Verifies cross-process document-artifact lease acquisition, ownership,
 /// cancellation, and release behavior.
 /// </summary>
+[Collection(ProcessSensitiveTestCollectionDefinition.CollectionName)]
 public sealed class DocumentArtifactCoordinatorTests
 {
     private static readonly TimeSpan AcquisitionTimeout =

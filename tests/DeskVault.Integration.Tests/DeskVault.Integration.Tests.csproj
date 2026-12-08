@@ -28,6 +28,7 @@
     <Compile Include="..\Shared\ProcessHostClient.cs" Link="ProcessHostClient.cs" />
     <Compile Include="..\Shared\TemporaryTestWorkspace.cs" Link="TemporaryTestWorkspace.cs" />
     <Compile Include="..\Shared\TestCleanupExecutor.cs" Link="TestCleanupExecutor.cs" />
+    <Compile Include="..\Shared\ProcessSensitiveTestCollectionDefinition.cs" Link="ProcessSensitiveTestCollectionDefinition.cs" />
   </ItemGroup>
 
 </Project>

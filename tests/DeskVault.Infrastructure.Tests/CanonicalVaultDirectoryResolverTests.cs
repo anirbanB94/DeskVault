@@ -8,6 +8,7 @@ namespace DeskVault.Infrastructure.Tests;
 /// Verifies canonical vault directory resolution against real Windows
 /// filesystem paths and directory reparse-point behavior.
 /// </summary>
+[Collection(ProcessSensitiveTestCollectionDefinition.CollectionName)]
 public sealed class CanonicalVaultDirectoryResolverTests
 {
     /// <summary>
