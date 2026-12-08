@@ -39,14 +39,14 @@ public sealed class WorkspaceConcurrencyIntegrationTests
         ServiceProvider firstProvider =
             environment.CreateServiceProvider();
 
-        await environment.InitializeAsync(
+        await EncryptedActiveVaultTestEnvironment.InitializeAsync(
             firstProvider,
             cancellationToken);
 
         ServiceProvider secondProvider =
             environment.CreateServiceProvider();
 
-        await environment.InitializeAsync(
+        await EncryptedActiveVaultTestEnvironment.InitializeAsync(
             secondProvider,
             cancellationToken);
 
@@ -446,14 +446,14 @@ public sealed class WorkspaceConcurrencyIntegrationTests
         ServiceProvider firstProvider =
             environment.CreateServiceProvider();
 
-        await environment.InitializeAsync(
+        await EncryptedActiveVaultTestEnvironment.InitializeAsync(
             firstProvider,
             cancellationToken);
 
         ServiceProvider secondProvider =
             environment.CreateServiceProvider();
 
-        await environment.InitializeAsync(
+        await EncryptedActiveVaultTestEnvironment.InitializeAsync(
             secondProvider,
             cancellationToken);
 

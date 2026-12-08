@@ -1,4 +1,3 @@
-
 using System.Diagnostics;
 using System.Text;
 
@@ -8,11 +7,19 @@ namespace DeskVault.Tests.ProcessHosting;
 /// Starts the DeskVault test process host and handles its standard-stream
 /// readiness, diagnostics, and graceful-release protocol.
 /// </summary>
-internal sealed class ProcessHostClient : IDisposable
+internal sealed class ProcessHostClient : IDisposable, IAsyncDisposable
 {
     private const string ReadySignal = "READY";
     private const string ReleaseCommand = "RELEASE";
     private const int MaximumDiagnosticCharacters = 4096;
+
+    private static readonly TimeSpan DefaultGracefulShutdownTimeout =
+        TimeSpan.FromSeconds(5);
+
+    private static readonly TimeSpan DefaultTerminationTimeout =
+        TimeSpan.FromSeconds(5);
+
+    private bool _disposed;
 
     private readonly Process _process;
     private readonly TaskCompletionSource<string?> _firstStandardOutputLine =
@@ -29,6 +36,12 @@ internal sealed class ProcessHostClient : IDisposable
     /// deliberate abrupt-termination tests. Lifecycle policy remains with the caller.
     /// </summary>
     public Process Process => _process;
+
+    /// <summary>
+    /// Gets a value indicating whether process exit and both redirected
+    /// output drains have been verified and the process handle released.
+    /// </summary>
+    internal bool HasCompletedShutdownAndOutputDrain => _disposed;
 
     private ProcessHostClient(Process process)
     {
@@ -295,6 +308,63 @@ internal sealed class ProcessHostClient : IDisposable
     }
 
     /// <summary>
+    /// Waits for the child process to exit and both redirected output streams
+    /// to finish within the supplied cleanup window. This supports expected
+    /// early-exit protocols that do not complete the normal READY/RELEASE flow.
+    /// </summary>
+    /// <param name="timeout">The maximum elapsed time allowed for process exit and stream completion.</param>
+    /// <param name="cancellationToken">Cancels the wait when the test operation is canceled.</param>
+    /// <returns>The observed operating-system process exit code.</returns>
+    public async Task<int> WaitForExitAndDrainAsync(
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        ValidateTimeout(timeout, nameof(timeout));
+
+        int processId = _process.Id;
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+
+        try
+        {
+            if (!_process.HasExited)
+            {
+                await _process.WaitForExitAsync(cancellationToken)
+                    .WaitAsync(timeout, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            TimeSpan remaining = timeout - stopwatch.Elapsed;
+
+            bool outputDrainsAreIncomplete =
+                !_standardOutputDrainTask.IsCompleted ||
+                !_standardErrorDrainTask.IsCompleted;
+
+            if (remaining <= TimeSpan.Zero &&
+                outputDrainsAreIncomplete)
+            {
+                throw new TimeoutException(
+                    "The process exited, but no cleanup time remained for its output drains.");
+            }
+
+            await WaitForOutputDrainsAsync(
+                processId,
+                remaining > TimeSpan.Zero
+                    ? remaining
+                    : TimeSpan.Zero).ConfigureAwait(false);
+
+            return _process.ExitCode;
+        }
+        catch (TimeoutException exception)
+        {
+            throw new ProcessHostCleanupException(
+                "The process host did not exit and complete its redirected output drains within the supplied cleanup window.",
+                processId,
+                GetDiagnostics(),
+                exception);
+        }
+    }
+    /// <summary>
     /// Waits for both redirected output streams to finish and returns
     /// the captured stderr and any unexpected extra stdout protocol lines.
     /// The caller must ensure the child process has exited first.
@@ -338,11 +408,403 @@ internal sealed class ProcessHostClient : IDisposable
     }
 
     /// <summary>
-    /// Releases the process handle. The caller must stop or terminate the process first.
+    /// Requests graceful process-host release and observes process termination.
+    /// Forced process-tree termination is used only when graceful release exceeds
+    /// the supplied time limit.
+    /// </summary>
+    /// <param name="gracefulTimeout">Maximum time allowed for graceful release.</param>
+    /// <param name="terminationTimeout">Maximum combined time allowed for forced termination and output draining.</param>
+    /// <returns>Verified process-exit and diagnostic information.</returns>
+    public async Task<ProcessHostShutdownResult> StopAsync(
+        TimeSpan gracefulTimeout,
+        TimeSpan terminationTimeout)
+    {
+        ThrowIfDisposed();
+        ValidateTimeout(gracefulTimeout, nameof(gracefulTimeout));
+        ValidateTimeout(terminationTimeout, nameof(terminationTimeout));
+
+        return await StopCoreAsync(
+            gracefulTimeout,
+            terminationTimeout,
+            forceImmediately: false).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Terminates the process tree immediately and waits for the process and
+    /// redirected output streams to finish.
+    /// This is reserved for tests that deliberately simulate abrupt termination.
+    /// </summary>
+    /// <param name="terminationTimeout">Maximum time allowed for termination and stream completion.</param>
+    /// <returns>Verified process-exit and diagnostic information.</returns>
+    public async Task<ProcessHostShutdownResult> TerminateAsync(
+        TimeSpan terminationTimeout)
+    {
+        ThrowIfDisposed();
+        ValidateTimeout(terminationTimeout, nameof(terminationTimeout));
+
+        return await StopCoreAsync(
+            TimeSpan.Zero,
+            terminationTimeout,
+            forceImmediately: true).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Applies the selected shutdown policy and waits for both redirected streams
+    /// to close before returning process diagnostics.
+    /// </summary>
+    private async Task<ProcessHostShutdownResult> StopCoreAsync(
+        TimeSpan gracefulTimeout,
+        TimeSpan terminationTimeout,
+        bool forceImmediately)
+    {
+        int processId = _process.Id;
+        bool wasAlreadyExited = _process.HasExited;
+        bool gracefulReleaseRequested = false;
+        bool forcedTerminationUsed = false;
+        string? gracefulReleaseFailure = null;
+        System.Diagnostics.Stopwatch? forcedTerminationStopwatch = null;
+
+        if (!wasAlreadyExited)
+        {
+            if (forceImmediately)
+            {
+                forcedTerminationStopwatch =
+                    System.Diagnostics.Stopwatch.StartNew();
+
+                forcedTerminationUsed =
+                    await ForceTerminateAsync(
+                        terminationTimeout,
+                        forcedTerminationStopwatch).ConfigureAwait(false);
+            }
+            else
+            {
+                try
+                {
+                    await RequestReleaseAsync().ConfigureAwait(false);
+                    gracefulReleaseRequested = true;
+                }
+                catch (Exception exception)
+                {
+                    // A process-exit race is not a release failure. Otherwise,
+                    // retain the failure and continue with bounded termination.
+                    if (!_process.HasExited)
+                    {
+                        gracefulReleaseFailure =
+                            $"{exception.GetType().Name}: {exception.Message}";
+                    }
+                }
+
+                bool exitedGracefully =
+                    await WaitForExitWithinAsync(
+                        gracefulTimeout).ConfigureAwait(false);
+
+                if (!exitedGracefully)
+                {
+                    forcedTerminationStopwatch =
+                        System.Diagnostics.Stopwatch.StartNew();
+
+                    forcedTerminationUsed =
+                        await ForceTerminateAsync(
+                            terminationTimeout,
+                            forcedTerminationStopwatch).ConfigureAwait(false);
+                }
+            }
+        }
+
+        if (!_process.HasExited)
+        {
+            throw new ProcessHostCleanupException(
+                "The process host remained alive after its shutdown window.",
+                processId,
+                GetDiagnostics());
+        }
+
+        TimeSpan outputDrainTimeout = terminationTimeout;
+
+        if (forcedTerminationStopwatch is not null)
+        {
+            outputDrainTimeout =
+                terminationTimeout - forcedTerminationStopwatch.Elapsed;
+
+            bool outputDrainsAreIncomplete =
+                !_standardOutputDrainTask.IsCompleted ||
+                !_standardErrorDrainTask.IsCompleted;
+
+            if (outputDrainTimeout <= TimeSpan.Zero &&
+                outputDrainsAreIncomplete)
+            {
+                throw new ProcessHostCleanupException(
+                    "The process host exited, but its redirected output streams did not close within the remaining termination window.",
+                    processId,
+                    GetDiagnostics(),
+                    new TimeoutException(
+                        "The combined process-termination and output-drain window expired."));
+            }
+
+            if (outputDrainTimeout < TimeSpan.Zero)
+            {
+                outputDrainTimeout = TimeSpan.Zero;
+            }
+        }
+
+        await WaitForOutputDrainsAsync(
+            processId,
+            outputDrainTimeout).ConfigureAwait(false);
+
+        return new ProcessHostShutdownResult(
+            processId,
+            wasAlreadyExited,
+            gracefulReleaseRequested,
+            forcedTerminationUsed,
+            _process.ExitCode,
+            GetDiagnostics(),
+            gracefulReleaseFailure);
+    }
+
+    /// <summary>
+    /// Requests termination of the complete process tree and verifies that
+    /// the primary process exits within the bounded termination window.
+    /// </summary>
+    private async Task<bool> ForceTerminateAsync(
+        TimeSpan timeout,
+        Stopwatch terminationStopwatch)
+    {
+        int processId = _process.Id;
+        bool terminationRequested = false;
+
+        if (!_process.HasExited)
+        {
+            try
+            {
+                // The host currently starts no descendants. Tree termination
+                // remains explicit so future host-owned descendants are covered.
+                _process.Kill(entireProcessTree: true);
+                terminationRequested = true;
+            }
+            catch (InvalidOperationException) when (_process.HasExited)
+            {
+                // The process exited between the state check and the kill request.
+            }
+        }
+
+        TimeSpan remainingTerminationTimeout =
+            timeout - terminationStopwatch.Elapsed;
+
+        bool exited =
+            await WaitForExitWithinAsync(
+                remainingTerminationTimeout > TimeSpan.Zero
+                    ? remainingTerminationTimeout
+                    : TimeSpan.Zero).ConfigureAwait(false);
+
+        if (!exited)
+        {
+            throw new ProcessHostCleanupException(
+                "The process host did not exit after forced process-tree termination.",
+                processId,
+                GetDiagnostics());
+        }
+
+        return terminationRequested;
+    }
+
+    /// <summary>
+    /// Waits for process exit without allowing the cleanup operation to wait indefinitely.
+    /// </summary>
+    private async Task<bool> WaitForExitWithinAsync(TimeSpan timeout)
+    {
+        if (_process.HasExited)
+        {
+            return true;
+        }
+
+        try
+        {
+            await _process.WaitForExitAsync()
+                .WaitAsync(timeout)
+                .ConfigureAwait(false);
+
+            return true;
+        }
+        catch (TimeoutException)
+        {
+            // Process exit may race the timeout boundary.
+            return _process.HasExited;
+        }
+    }
+
+    /// <summary>
+    /// Waits for both stdout and stderr drains to finish before their owning
+    /// process resources are disposed.
+    /// </summary>
+    private async Task WaitForOutputDrainsAsync(
+        int processId,
+        TimeSpan timeout)
+    {
+        try
+        {
+            await Task.WhenAll(
+                    _standardOutputDrainTask,
+                    _standardErrorDrainTask)
+                .WaitAsync(timeout)
+                .ConfigureAwait(false);
+        }
+        catch (TimeoutException exception)
+        {
+            throw new ProcessHostCleanupException(
+                "The process host exited, but its redirected output streams did not close within the cleanup window.",
+                processId,
+                GetDiagnostics(),
+                exception);
+        }
+    }
+
+    /// <summary>
+    /// Validates a finite, positive lifecycle timeout.
+    /// </summary>
+    private static void ValidateTimeout(
+        TimeSpan timeout,
+        string parameterName)
+    {
+        if (timeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                parameterName,
+                "A positive, finite timeout is required.");
+        }
+    }
+
+    /// <summary>
+    /// Prevents lifecycle operations from using a disposed process handle.
+    /// </summary>
+    private void ThrowIfDisposed()
+    {
+        if (!_disposed)
+        {
+            return;
+        }
+        throw new ObjectDisposedException(nameof(ProcessHostClient));
+    }
+
+    /// <summary>
+    /// Registers this process owner as a prerequisite of workspace deletion.
+    /// The workspace cannot be deleted until process exit and both redirected
+    /// output drains have been verified.
+    /// </summary>
+    internal void RegisterWorkspaceCleanupPrerequisite(
+        TemporaryTestWorkspace workspace)
+    {
+        ArgumentNullException.ThrowIfNull(workspace);
+
+        workspace.RegisterCleanupPrerequisite(
+            StopAndDisposeForWorkspaceCleanupAsync);
+    }
+
+    /// <summary>
+    /// Stops the process and drains redirected output before releasing its handle.
+    /// Forced tree termination is acceptable for this safety prerequisite once
+    /// process exit and both output-drain completions have been verified.
+    /// </summary>
+    private async Task StopAndDisposeForWorkspaceCleanupAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _ = await StopCoreAsync(
+            DefaultGracefulShutdownTimeout,
+            DefaultTerminationTimeout,
+            forceImmediately: false).ConfigureAwait(false);
+
+        // StopCoreAsync returns only after process exit and output drains
+        // have been verified. On failure, the process handle remains owned
+        // and the workspace retains this prerequisite for a later retry.
+        _process.Dispose();
+        _disposed = true;
+    }
+
+    /// <summary>
+    /// Disposes the process handle synchronously after the caller has already
+    /// observed process exit. Use <see cref="DisposeAsync"/> when the client
+    /// still owns a running process.
     /// </summary>
     public void Dispose()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (!_process.HasExited)
+        {
+            throw new InvalidOperationException(
+                "A running process host must be stopped with StopAsync or disposed with DisposeAsync.");
+        }
+
+        int processId = _process.Id;
+
+        try
+        {
+            Task.WhenAll(
+                    _standardOutputDrainTask,
+                    _standardErrorDrainTask)
+                .WaitAsync(DefaultTerminationTimeout)
+                .GetAwaiter()
+                .GetResult();
+        }
+        catch (Exception exception)
+        {
+            throw new ProcessHostCleanupException(
+                "Synchronous disposal could not complete the redirected output drains.",
+                processId,
+                GetDiagnostics(),
+                exception);
+        }
+
+        // Keep ownership of the process handle when drain verification fails.
+        // A later Dispose or DisposeAsync call can retry after the streams close.
         _process.Dispose();
+        _disposed = true;
+    }
+
+    /// <summary>
+    /// Stops a running process host, waits for output drains, and releases
+    /// the process handle. A forced-termination fallback is reported as a
+    /// cleanup failure even when the operating-system process was stopped.
+    /// </summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        ProcessHostShutdownResult result =
+            await StopCoreAsync(
+                DefaultGracefulShutdownTimeout,
+                DefaultTerminationTimeout,
+                forceImmediately: false).ConfigureAwait(false);
+
+        // StopCoreAsync returns only after process exit and both output drains
+        // have been verified. If it fails, retain the handle for a later retry.
+        _process.Dispose();
+        _disposed = true;
+
+        if (result.ForcedTerminationUsed)
+        {
+            throw new ProcessHostCleanupException(
+                "Graceful process-host release timed out and required forced termination.",
+                result.ProcessId,
+                result.Diagnostics);
+        }
+
+        if (result.GracefulReleaseFailure is not null)
+        {
+            throw new ProcessHostCleanupException(
+                "The process-host graceful-release request failed.",
+                result.ProcessId,
+                result.Diagnostics);
+        }
     }
 }
 
@@ -360,10 +822,7 @@ internal sealed class BoundedDiagnosticBuffer
 
     internal BoundedDiagnosticBuffer(int maximumCharacters)
     {
-        if (maximumCharacters <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(maximumCharacters));
-        }
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumCharacters);
 
         _maximumCharacters = maximumCharacters;
     }
@@ -399,4 +858,60 @@ internal sealed class BoundedDiagnosticBuffer
             return (_content.ToString(), _wasTruncated);
         }
     }
+}
+
+/// <summary>
+/// Describes the observed outcome of stopping a managed process host.
+/// </summary>
+/// <param name="ProcessId">Operating-system process identifier.</param>
+/// <param name="WasAlreadyExited">Whether the process had exited before shutdown began.</param>
+/// <param name="GracefulReleaseRequested">Whether the release command was sent successfully.</param>
+/// <param name="ForcedTerminationUsed">Whether process-tree termination was requested.</param>
+/// <param name="ExitCode">The observed exit code after process termination.</param>
+/// <param name="Diagnostics">Captured stderr and unexpected stdout diagnostics.</param>
+/// <param name="GracefulReleaseFailure">Any release-request failure retained for diagnosis.</param>
+internal sealed record ProcessHostShutdownResult(
+    int ProcessId,
+    bool WasAlreadyExited,
+    bool GracefulReleaseRequested,
+    bool ForcedTerminationUsed,
+    int ExitCode,
+    string Diagnostics,
+    string? GracefulReleaseFailure);
+
+/// <summary>
+/// Reports a failure to complete bounded process-host shutdown or resource cleanup.
+/// </summary>
+internal sealed class ProcessHostCleanupException : InvalidOperationException
+{
+    /// <summary>
+    /// Initializes a process-host cleanup exception with the process identity
+    /// and the diagnostics captured before its handle is released.
+    /// </summary>
+    /// <param name="message">Description of the failed cleanup operation.</param>
+    /// <param name="processId">Operating-system process identifier.</param>
+    /// <param name="diagnostics">Captured process-host diagnostics.</param>
+    /// <param name="innerException">Optional underlying cleanup failure.</param>
+    public ProcessHostCleanupException(
+        string message,
+        int processId,
+        string diagnostics,
+        Exception? innerException = null)
+        : base(
+            $"{message} Process ID: {processId}. {diagnostics}",
+            innerException)
+    {
+        ProcessId = processId;
+        Diagnostics = diagnostics;
+    }
+
+    /// <summary>
+    /// Gets the process identifier associated with the cleanup failure.
+    /// </summary>
+    public int ProcessId { get; }
+
+    /// <summary>
+    /// Gets the diagnostic snapshot captured during cleanup.
+    /// </summary>
+    public string Diagnostics { get; }
 }

@@ -1,4 +1,5 @@
 using DeskVault.Infrastructure.Services;
+using DeskVault.Tests.ProcessHosting;
 using System.Diagnostics;
 
 namespace DeskVault.Infrastructure.Tests;
@@ -109,6 +110,7 @@ public sealed class CanonicalVaultDirectoryResolverTests
             // A directory junction exercises reparse-point resolution
             // without requiring symbolic-link privileges.
             CreateDirectoryJunction(
+                context.Workspace,
                 junctionDirectory,
                 targetDirectory);
 
@@ -233,22 +235,22 @@ public sealed class CanonicalVaultDirectoryResolverTests
     /// Creates a Windows directory junction for testing physical path
     /// resolution through a directory reparse point.
     /// </summary>
+    /// <param name="workspace">The workspace that must remain until the junction process is cleaned up.</param>
     /// <param name="junctionPath">
     /// The path at which the directory junction is created.
     /// </param>
     /// <param name="targetDirectoryPath">
     /// The existing directory targeted by the junction.
     /// </param>
-    /// <exception cref="InvalidOperationException">
-    /// The junction command cannot be started or fails.
-    /// </exception>
-    /// <exception cref="TimeoutException">
-    /// The junction command does not finish within the allowed time.
+    /// <exception cref="BoundedProcessException">
+    /// The junction command exceeds its execution or cleanup bound, or fails to start.
     /// </exception>
     private static void CreateDirectoryJunction(
+        TemporaryTestWorkspace workspace,
         string junctionPath,
         string targetDirectoryPath)
     {
+        ArgumentNullException.ThrowIfNull(workspace);
         var startInfo =
             new ProcessStartInfo
             {
@@ -266,34 +268,17 @@ public sealed class CanonicalVaultDirectoryResolverTests
                 RedirectStandardError = true
             };
 
-        using Process process =
-            Process.Start(startInfo) ??
-            throw new InvalidOperationException(
-                "Could not start the Windows command processor to create a directory junction.");
+        BoundedProcessResult result =
+            BoundedProcessRunner.Run(
+                workspace,
+                startInfo,
+                TimeSpan.FromSeconds(10),
+                TimeSpan.FromSeconds(5));
 
-        if (!process.WaitForExit(
-                (int)TimeSpan.FromSeconds(10).TotalMilliseconds))
-        {
-            // Stop the command if junction creation becomes unresponsive.
-            process.Kill(
-                entireProcessTree: true);
-
-            process.WaitForExit();
-
-            throw new TimeoutException(
-                "Creating the directory junction did not finish within the expected time.");
-        }
-
-        string standardOutput =
-            process.StandardOutput.ReadToEnd();
-
-        string standardError =
-            process.StandardError.ReadToEnd();
-
-        if (process.ExitCode != 0)
+        if (result.ExitCode != 0)
         {
             throw new InvalidOperationException(
-                $"Creating the directory junction failed. Output: {standardOutput} Error: {standardError}");
+                $"Creating the directory junction failed. Output: {result.StandardOutput} Error: {result.StandardError}");
         }
     }
 
@@ -301,8 +286,15 @@ public sealed class CanonicalVaultDirectoryResolverTests
     /// Owns an isolated temporary directory for one resolver test and
     /// removes it after the test completes.
     /// </summary>
-    private sealed class TestContext : IDisposable
+    private sealed class TestContext : IDisposable, IAsyncDisposable
     {
+        private readonly TemporaryTestWorkspace _workspace;
+
+        /// <summary>
+        /// Gets the lifecycle owner for this test's temporary workspace.
+        /// </summary>
+        public TemporaryTestWorkspace Workspace => _workspace;
+
         /// <summary>
         /// Gets the temporary root directory used by this test.
         /// </summary>
@@ -313,27 +305,26 @@ public sealed class CanonicalVaultDirectoryResolverTests
         /// </summary>
         public TestContext()
         {
-            RootDirectory =
-                Path.Combine(
-                    Path.GetTempPath(),
-                    "DeskVaultCanonicalVaultDirectoryResolverTests",
-                    Guid.NewGuid().ToString("N"));
+            _workspace = TemporaryTestWorkspace.Create(
+                nameof(CanonicalVaultDirectoryResolverTests));
 
-            Directory.CreateDirectory(
-                RootDirectory);
+            RootDirectory = _workspace.RootDirectory;
         }
 
         /// <summary>
-        /// Removes the temporary directory and its test artifacts.
+        /// Synchronously bridges to the bounded asynchronous workspace cleanup.
         /// </summary>
         public void Dispose()
         {
-            if (Directory.Exists(RootDirectory))
-            {
-                Directory.Delete(
-                    RootDirectory,
-                    recursive: true);
-            }
+            DisposeAsync().AsTask().GetAwaiter().GetResult();
+        }
+
+        /// <summary>
+        /// Removes the temporary directory using bounded cleanup retries.
+        /// </summary>
+        public ValueTask DisposeAsync()
+        {
+            return _workspace.DisposeAsync();
         }
     }
 }

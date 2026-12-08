@@ -1,4 +1,5 @@
 using DeskVault.Infrastructure.Services;
+using DeskVault.Tests.ProcessHosting;
 using System.Diagnostics;
 
 namespace DeskVault.Infrastructure.Tests;
@@ -131,6 +132,7 @@ public sealed class DocumentArtifactLeasePathResolverTests
                 "VaultAlias");
 
         CreateDirectoryJunction(
+            context.Workspace,
             junctionPath,
             context.RootDirectory);
 
@@ -192,6 +194,7 @@ public sealed class DocumentArtifactLeasePathResolverTests
             outsideDirectory);
 
         CreateDirectoryJunction(
+            context.Workspace,
             securityDirectory,
             outsideDirectory);
 
@@ -284,22 +287,22 @@ public sealed class DocumentArtifactLeasePathResolverTests
     /// Creates a Windows directory junction for testing canonical vault
     /// resolution and coordination-directory redirection.
     /// </summary>
+    /// <param name="workspace">The workspace that must remain until the junction process is cleaned up.</param>
     /// <param name="junctionPath">
     /// The path at which the junction is created.
     /// </param>
     /// <param name="targetDirectoryPath">
     /// The existing directory targeted by the junction.
     /// </param>
-    /// <exception cref="InvalidOperationException">
-    /// The junction command cannot be started or fails.
-    /// </exception>
-    /// <exception cref="TimeoutException">
-    /// The junction command does not finish within the allowed time.
+    /// <exception cref="BoundedProcessException">
+    /// The junction command exceeds its execution or cleanup bound, or fails to start.
     /// </exception>
     private static void CreateDirectoryJunction(
+        TemporaryTestWorkspace workspace,
         string junctionPath,
         string targetDirectoryPath)
     {
+        ArgumentNullException.ThrowIfNull(workspace);
         var startInfo =
             new ProcessStartInfo
             {
@@ -317,42 +320,32 @@ public sealed class DocumentArtifactLeasePathResolverTests
                 RedirectStandardError = true
             };
 
-        using Process process =
-            Process.Start(startInfo) ??
-            throw new InvalidOperationException(
-                "Could not start the Windows command processor to create a directory junction.");
+        BoundedProcessResult result =
+            BoundedProcessRunner.Run(
+                workspace,
+                startInfo,
+                TimeSpan.FromSeconds(10),
+                TimeSpan.FromSeconds(5));
 
-        if (!process.WaitForExit(
-                (int)TimeSpan.FromSeconds(10).TotalMilliseconds))
-        {
-            // Terminate the command if junction creation becomes unresponsive.
-            process.Kill(
-                entireProcessTree: true);
-
-            process.WaitForExit();
-
-            throw new TimeoutException(
-                "Creating the directory junction did not finish within the expected time.");
-        }
-
-        string standardOutput =
-            process.StandardOutput.ReadToEnd();
-
-        string standardError =
-            process.StandardError.ReadToEnd();
-
-        if (process.ExitCode != 0)
+        if (result.ExitCode != 0)
         {
             throw new InvalidOperationException(
-                $"Creating the directory junction failed. Output: {standardOutput} Error: {standardError}");
+                $"Creating the directory junction failed. Output: {result.StandardOutput} Error: {result.StandardError}");
         }
     }
 
     /// <summary>
     /// Owns an isolated temporary directory and resolver for one test.
     /// </summary>
-    private sealed class TestContext : IDisposable
+    private sealed class TestContext : IDisposable, IAsyncDisposable
     {
+        private readonly TemporaryTestWorkspace _workspace;
+
+        /// <summary>
+        /// Gets the lifecycle owner for this test's temporary workspace.
+        /// </summary>
+        public TemporaryTestWorkspace Workspace => _workspace;
+
         /// <summary>
         /// Gets the temporary test directory containing the vault.
         /// </summary>
@@ -383,11 +376,10 @@ public sealed class DocumentArtifactLeasePathResolverTests
         /// </summary>
         public TestContext()
         {
-            TestDirectory =
-                Path.Combine(
-                    Path.GetTempPath(),
-                    "DeskVaultDocumentArtifactLeasePathResolverTests",
-                    Guid.NewGuid().ToString("N"));
+            _workspace = TemporaryTestWorkspace.Create(
+                nameof(DocumentArtifactLeasePathResolverTests));
+
+            TestDirectory = _workspace.RootDirectory;
 
             RootDirectory =
                 Path.Combine(
@@ -411,16 +403,19 @@ public sealed class DocumentArtifactLeasePathResolverTests
         }
 
         /// <summary>
-        /// Removes the temporary test directory and its artifacts.
+        /// Synchronously bridges to the bounded asynchronous workspace cleanup.
         /// </summary>
         public void Dispose()
         {
-            if (Directory.Exists(TestDirectory))
-            {
-                Directory.Delete(
-                    TestDirectory,
-                    recursive: true);
-            }
+            DisposeAsync().AsTask().GetAwaiter().GetResult();
+        }
+
+        /// <summary>
+        /// Removes the temporary directory using bounded cleanup retries.
+        /// </summary>
+        public ValueTask DisposeAsync()
+        {
+            return _workspace.DisposeAsync();
         }
     }
 }

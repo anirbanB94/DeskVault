@@ -84,7 +84,7 @@ public sealed class DocumentArtifactConcurrencyIntegrationTests
                                     releaseImport));
                     });
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 importProvider,
                 cancellationToken);
 
@@ -106,7 +106,7 @@ public sealed class DocumentArtifactConcurrencyIntegrationTests
                                     recoveryWaitingForLease));
                     });
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 recoveryProvider,
                 cancellationToken);
 
@@ -262,7 +262,7 @@ public sealed class DocumentArtifactConcurrencyIntegrationTests
             ServiceProvider verificationProvider =
                 environment.CreateServiceProvider();
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 verificationProvider,
                 cancellationToken);
 
@@ -354,12 +354,9 @@ public sealed class DocumentArtifactConcurrencyIntegrationTests
         Task operation)
     {
         ArgumentNullException.ThrowIfNull(operation);
-
-#pragma warning disable xUnit1051 // Cleanup must outlive test cancellation.
         await operation.WaitAsync(
             OperationTimeout,
             CancellationToken.None);
-#pragma warning restore xUnit1051
     }
 
     /// <summary>

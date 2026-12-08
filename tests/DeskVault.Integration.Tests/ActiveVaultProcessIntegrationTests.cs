@@ -36,11 +36,11 @@ public sealed class ActiveVaultProcessIntegrationTests
         CancellationToken cancellationToken =
             TestContext.Current.CancellationToken;
 
-        string testDirectory =
-            Path.Combine(
-                Path.GetTempPath(),
-                nameof(ActiveVaultProcessIntegrationTests),
-                Guid.NewGuid().ToString("N"));
+        TemporaryTestWorkspace testWorkspace =
+            TemporaryTestWorkspace.Create(
+                nameof(ActiveVaultProcessIntegrationTests));
+
+        string testDirectory = testWorkspace.RootDirectory;
 
         string vaultRoot =
             Path.Combine(
@@ -52,8 +52,6 @@ public sealed class ActiveVaultProcessIntegrationTests
                 testDirectory,
                 "other-vault");
 
-        Directory.CreateDirectory(vaultRoot);
-        Directory.CreateDirectory(otherVaultRoot);
 
         Guid documentId = Guid.NewGuid();
         Guid independentDocumentId = Guid.NewGuid();
@@ -64,8 +62,13 @@ public sealed class ActiveVaultProcessIntegrationTests
 
         IAsyncDisposable? reacquiredLease = null;
 
+        Exception? functionalFailure = null;
+
         try
         {
+            Directory.CreateDirectory(vaultRoot);
+            Directory.CreateDirectory(otherVaultRoot);
+
             using ServiceProvider vaultServiceProvider =
                 CreateInfrastructureServiceProvider(vaultRoot);
 
@@ -84,6 +87,7 @@ public sealed class ActiveVaultProcessIntegrationTests
             // Infrastructure coordinator through dependency injection.
             ownerProcess =
                 StartProductionCoordinatorProcess(
+                    testWorkspace,
                     vaultRoot,
                     documentId);
 
@@ -141,11 +145,13 @@ public sealed class ActiveVaultProcessIntegrationTests
 
             // Terminating the owning process must release the actual
             // operating-system handle.
-            ownerProcess.Process.Kill(
-                entireProcessTree: true);
+            ProcessHostShutdownResult terminationResult =
+                await ownerProcess.TerminateAsync(
+                    ProcessCleanupTimeout);
 
-            await ownerProcess.Process.WaitForExitAsync(
-                cancellationToken);
+            Assert.True(
+                terminationResult.ForcedTerminationUsed,
+                "The lease-owning process was expected to require deliberate forced termination.");
 
             reacquiredLease =
                 await waitingAcquisition.WaitAsync(
@@ -162,51 +168,51 @@ public sealed class ActiveVaultProcessIntegrationTests
 
             Assert.NotNull(reacquiredLease);
         }
-        finally
+        catch (Exception exception)
         {
-            // If an earlier assertion failed, request graceful child
-            // termination before using forced termination as a fallback.
-            if (ownerProcess is not null)
-            {
-                try
-                {
-                    await StopProcessAsync(ownerProcess);
-                }
-                finally
-                {
-                    ownerProcess.Dispose();
-                }
-            }
-
-            // Observe and dispose a lease acquired during test cleanup.
-            if (waitingAcquisition is not null &&
-                reacquiredLease is null)
-            {
-                try
-                {
-                    reacquiredLease =
-                        await waitingAcquisition.WaitAsync(
-                            LeaseAcquisitionTimeout,
-                            CancellationToken.None);
-                }
-                catch (Exception)
-                {
-                    // Preserve the original assertion or process failure.
-                }
-            }
-
-            if (reacquiredLease is not null)
-            {
-                await reacquiredLease.DisposeAsync();
-            }
-
-            if (Directory.Exists(testDirectory))
-            {
-                Directory.Delete(
-                    testDirectory,
-                    recursive: true);
-            }
+            // Keep the functional failure while cleanup attempts every owned resource.
+            functionalFailure = exception;
         }
+
+        await TestCleanupExecutor.ExecuteAsync(
+            () => functionalFailure is null
+                ? Task.CompletedTask
+                : Task.FromException(functionalFailure),
+            () => TestCleanupExecutor.ExecuteCleanupActionsAsync(
+                async () =>
+                {
+                    if (ownerProcess is not null)
+                    {
+                        await StopProcessAsync(ownerProcess);
+                    }
+                },
+                async () =>
+                {
+                    if (ownerProcess is not null)
+                    {
+                        await ownerProcess.DisposeAsync();
+                    }
+                },
+                async () =>
+                {
+                    // Process termination must precede observing the pending lease acquisition.
+                    if (waitingAcquisition is not null &&
+                        reacquiredLease is null)
+                    {
+                        reacquiredLease =
+                            await waitingAcquisition.WaitAsync(
+                                LeaseAcquisitionTimeout,
+                                CancellationToken.None);
+                    }
+                },
+                async () =>
+                {
+                    if (reacquiredLease is not null)
+                    {
+                        await reacquiredLease.DisposeAsync();
+                    }
+                },
+                () => testWorkspace.DisposeAsync().AsTask()));
     }
 
     /// <summary>
@@ -221,11 +227,11 @@ public sealed class ActiveVaultProcessIntegrationTests
         CancellationToken cancellationToken =
             TestContext.Current.CancellationToken;
 
-        string testDirectory =
-            Path.Combine(
-                Path.GetTempPath(),
-                nameof(ActiveVaultProcessIntegrationTests),
-                Guid.NewGuid().ToString("N"));
+        TemporaryTestWorkspace testWorkspace =
+            TemporaryTestWorkspace.Create(
+                nameof(ActiveVaultProcessIntegrationTests));
+
+        string testDirectory = testWorkspace.RootDirectory;
 
         string sourceDirectory =
             Path.Combine(testDirectory, "source");
@@ -233,8 +239,6 @@ public sealed class ActiveVaultProcessIntegrationTests
         string destinationDirectory =
             Path.Combine(testDirectory, "destination");
 
-        Directory.CreateDirectory(sourceDirectory);
-        Directory.CreateDirectory(destinationDirectory);
 
         string sourceFilePath =
             Path.Combine(
@@ -244,18 +248,23 @@ public sealed class ActiveVaultProcessIntegrationTests
         const string sourceContent =
             "This document verifies backup process interruption.";
 
-        await using var environment =
+        var environment =
             new EncryptedActiveVaultTestEnvironment();
 
         ProcessHostClient? backupProcess = null;
 
+        Exception? functionalFailure = null;
+
         try
         {
+            Directory.CreateDirectory(sourceDirectory);
+            Directory.CreateDirectory(destinationDirectory);
+
             // Initialize and populate the vault through production composition.
             ServiceProvider serviceProvider =
                 environment.CreateServiceProvider();
 
-            await environment.InitializeAsync(
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
                 serviceProvider,
                 cancellationToken);
 
@@ -319,8 +328,11 @@ public sealed class ActiveVaultProcessIntegrationTests
             // and pauses during manifest creation.
             backupProcess =
                 StartVaultBackupProcess(
+                    testWorkspace,
                     environment.RootDirectory,
                     destinationDirectory);
+
+            environment.RegisterProcessHostCleanup(backupProcess);
 
             await backupProcess.WaitForReadyAsync(
                 ProcessReadinessTimeout,
@@ -402,13 +414,13 @@ public sealed class ActiveVaultProcessIntegrationTests
             // Act 2: forcibly terminate the process.
             //
             // Kill does not execute the child process's managed finally blocks.
-            backupProcess.Process.Kill(
-                entireProcessTree: true);
+            ProcessHostShutdownResult terminationResult =
+                await backupProcess.TerminateAsync(
+                    ProcessCleanupTimeout);
 
-            await backupProcess.Process.WaitForExitAsync(
-                cancellationToken).WaitAsync(
-                    ProcessCleanupTimeout,
-                    cancellationToken);
+            Assert.True(
+                terminationResult.ForcedTerminationUsed,
+                "The backup process was expected to require deliberate forced termination.");
 
             // Assert: the process really terminated.
             Assert.True(backupProcess.Process.HasExited);
@@ -484,30 +496,34 @@ public sealed class ActiveVaultProcessIntegrationTests
                 originalBackupFiles["manifest.json"],
                 cancellationToken);
         }
-        finally
+        catch (Exception exception)
         {
-            // If an assertion fails before the deliberate termination,
-            // release the child normally, using forced termination only as
-            // the bounded cleanup fallback.
-            if (backupProcess is not null)
-            {
-                try
-                {
-                    await StopProcessAsync(backupProcess);
-                }
-                finally
-                {
-                    backupProcess.Dispose();
-                }
-            }
-
-            if (Directory.Exists(testDirectory))
-            {
-                Directory.Delete(
-                    testDirectory,
-                    recursive: true);
-            }
+            // Retain the functional failure until every cleanup stage has been attempted.
+            functionalFailure = exception;
         }
+
+        await TestCleanupExecutor.ExecuteAsync(
+            () => functionalFailure is null
+                ? Task.CompletedTask
+                : Task.FromException(functionalFailure),
+            () => TestCleanupExecutor.ExecuteCleanupActionsAsync(
+                async () =>
+                {
+                    if (backupProcess is not null)
+                    {
+                        // Stop the child before disposing the environment or workspace.
+                        await StopProcessAsync(backupProcess);
+                    }
+                },
+                async () =>
+                {
+                    if (backupProcess is not null)
+                    {
+                        await backupProcess.DisposeAsync();
+                    }
+                },
+                () => environment.DisposeAsync().AsTask(),
+                () => testWorkspace.DisposeAsync().AsTask()));
     }
 
     /// <summary>
@@ -563,23 +579,25 @@ public sealed class ActiveVaultProcessIntegrationTests
         CancellationToken cancellationToken =
             TestContext.Current.CancellationToken;
 
-        string testDirectory =
-            Path.Combine(
-                Path.GetTempPath(),
-                nameof(ActiveVaultProcessIntegrationTests),
-                Guid.NewGuid().ToString("N"));
+        TemporaryTestWorkspace testWorkspace =
+            TemporaryTestWorkspace.Create(
+                nameof(ActiveVaultProcessIntegrationTests));
+
+        string testDirectory = testWorkspace.RootDirectory;
 
         string vaultRoot =
             Path.Combine(testDirectory, "vault");
 
-        Directory.CreateDirectory(vaultRoot);
-
         ProcessHostClient? processHost = null;
+        Exception? functionalFailure = null;
 
         try
         {
+            Directory.CreateDirectory(vaultRoot);
+
             processHost =
                 StartProductionCoordinatorProcess(
+                    testWorkspace,
                     vaultRoot,
                     Guid.NewGuid());
 
@@ -595,14 +613,14 @@ public sealed class ActiveVaultProcessIntegrationTests
             await processHost.Process.StandardInput.FlushAsync(
                 cancellationToken);
 
-            await processHost.Process.WaitForExitAsync(
-                cancellationToken).WaitAsync(
+            int exitCode =
+                await processHost.WaitForExitAndDrainAsync(
                     ProcessCleanupTimeout,
                     cancellationToken);
 
             Assert.Equal(
                 1,
-                processHost.Process.ExitCode);
+                exitCode);
 
             string diagnostics =
                 await processHost.GetCapturedDiagnosticsAsync();
@@ -617,27 +635,31 @@ public sealed class ActiveVaultProcessIntegrationTests
                 diagnostics,
                 StringComparison.OrdinalIgnoreCase);
         }
-        finally
+        catch (Exception exception)
         {
-            if (processHost is not null)
-            {
-                try
-                {
-                    await StopProcessAsync(processHost);
-                }
-                finally
-                {
-                    processHost.Dispose();
-                }
-            }
-
-            if (Directory.Exists(testDirectory))
-            {
-                Directory.Delete(
-                    testDirectory,
-                    recursive: true);
-            }
+            functionalFailure = exception;
         }
+
+        await TestCleanupExecutor.ExecuteAsync(
+            () => functionalFailure is null
+                ? Task.CompletedTask
+                : Task.FromException(functionalFailure),
+            () => TestCleanupExecutor.ExecuteCleanupActionsAsync(
+                async () =>
+                {
+                    if (processHost is not null)
+                    {
+                        await StopProcessAsync(processHost);
+                    }
+                },
+                async () =>
+                {
+                    if (processHost is not null)
+                    {
+                        await processHost.DisposeAsync();
+                    }
+                },
+                () => testWorkspace.DisposeAsync().AsTask()));
     }
 
     /// <summary>
@@ -650,23 +672,24 @@ public sealed class ActiveVaultProcessIntegrationTests
         CancellationToken cancellationToken =
             TestContext.Current.CancellationToken;
 
-        string testDirectory =
-            Path.Combine(
-                Path.GetTempPath(),
-                nameof(ActiveVaultProcessIntegrationTests),
-                Guid.NewGuid().ToString("N"));
+        TemporaryTestWorkspace testWorkspace =
+            TemporaryTestWorkspace.Create(
+                nameof(ActiveVaultProcessIntegrationTests));
+
+        string testDirectory = testWorkspace.RootDirectory;
 
         string vaultRoot =
             Path.Combine(testDirectory, "vault");
 
-        Directory.CreateDirectory(vaultRoot);
-
         ServiceProvider? serviceProvider = null;
         IAsyncDisposable? blockingLease = null;
         ProcessHostClient? waitingProcess = null;
+        Exception? functionalFailure = null;
 
         try
         {
+            Directory.CreateDirectory(vaultRoot);
+
             serviceProvider =
                 CreateInfrastructureServiceProvider(vaultRoot);
 
@@ -685,6 +708,7 @@ public sealed class ActiveVaultProcessIntegrationTests
 
             waitingProcess =
                 StartProductionCoordinatorProcess(
+                    testWorkspace,
                     vaultRoot,
                     documentId);
 
@@ -711,55 +735,58 @@ public sealed class ActiveVaultProcessIntegrationTests
 
             Assert.False(waitingProcess.Process.HasExited);
 
-            await waitingProcess.RequestReleaseAsync();
-
-            await waitingProcess.Process.WaitForExitAsync(
-                cancellationToken).WaitAsync(
+            ProcessHostShutdownResult shutdownResult =
+                await waitingProcess.StopAsync(
                     ProcessCleanupTimeout,
-                    cancellationToken);
+                    ProcessCleanupTimeout);
+
+            Assert.False(
+                shutdownResult.ForcedTerminationUsed,
+                "The process host should complete its normal graceful-release protocol.");
 
             Assert.Equal(
                 0,
-                waitingProcess.Process.ExitCode);
+                shutdownResult.ExitCode);
         }
-        finally
+        catch (Exception exception)
         {
-            try
-            {
-                if (blockingLease is not null)
+            functionalFailure = exception;
+        }
+
+        await TestCleanupExecutor.ExecuteAsync(
+            () => functionalFailure is null
+                ? Task.CompletedTask
+                : Task.FromException(functionalFailure),
+            () => TestCleanupExecutor.ExecuteCleanupActionsAsync(
+                async () =>
                 {
-                    await blockingLease.DisposeAsync();
-                }
-            }
-            finally
-            {
-                try
+                    // Release the blocker before gracefully stopping its waiting process.
+                    if (blockingLease is not null)
+                    {
+                        await blockingLease.DisposeAsync();
+                    }
+                },
+                async () =>
                 {
                     if (waitingProcess is not null)
                     {
-                        try
-                        {
-                            await StopProcessAsync(waitingProcess);
-                        }
-                        finally
-                        {
-                            waitingProcess.Dispose();
-                        }
+                        await StopProcessAsync(waitingProcess);
                     }
-                }
-                finally
+                },
+                async () =>
+                {
+                    if (waitingProcess is not null)
+                    {
+                        await waitingProcess.DisposeAsync();
+                    }
+                },
+                () =>
                 {
                     serviceProvider?.Dispose();
 
-                    if (Directory.Exists(testDirectory))
-                    {
-                        Directory.Delete(
-                            testDirectory,
-                            recursive: true);
-                    }
-                }
-            }
-        }
+                    return Task.CompletedTask;
+                },
+                () => testWorkspace.DisposeAsync().AsTask()));
     }
 
     /// <summary>
@@ -782,21 +809,41 @@ public sealed class ActiveVaultProcessIntegrationTests
         CancellationToken cancellationToken =
             TestContext.Current.CancellationToken;
 
-        using ProcessHostClient processHost =
+        ProcessHostClient processHost =
             ProcessHostClient.Start(
                 ResolveProcessHostAssemblyPath(),
                 hostArguments[0],
                 [.. hostArguments.Skip(1)]);
 
-        await processHost.Process.WaitForExitAsync(
-            cancellationToken).WaitAsync(
+        InvalidOperationException? readinessFailure = null;
+        Exception? functionalFailure = null;
+
+        try
+        {
+            await processHost.WaitForExitAndDrainAsync(
                 ProcessCleanupTimeout,
                 cancellationToken);
 
-        return await Assert.ThrowsAsync<InvalidOperationException>(
-            () => processHost.WaitForReadyAsync(
-                ProcessReadinessTimeout,
-                cancellationToken));
+            readinessFailure =
+                await Assert.ThrowsAsync<InvalidOperationException>(
+                    () => processHost.WaitForReadyAsync(
+                        ProcessReadinessTimeout,
+                        cancellationToken));
+        }
+        catch (Exception exception)
+        {
+            functionalFailure = exception;
+        }
+
+        await TestCleanupExecutor.ExecuteAsync(
+            () => functionalFailure is null
+                ? Task.CompletedTask
+                : Task.FromException(functionalFailure),
+            () => processHost.DisposeAsync().AsTask());
+
+        return readinessFailure ??
+            throw new InvalidOperationException(
+                "The process host did not produce the expected readiness failure.");
     }
 
     /// <summary>
@@ -822,36 +869,52 @@ public sealed class ActiveVaultProcessIntegrationTests
     /// Starts the process host to execute a real vault backup and pause
     /// during manifest creation.
     /// </summary>
+    /// <param name="workspace">The test workspace that contains backup artifacts.</param>
     /// <param name="vaultRoot">The isolated vault root.</param>
     /// <param name="destinationDirectory">The backup destination directory.</param>
     /// <returns>The started process-host communication client.</returns>
     private static ProcessHostClient StartVaultBackupProcess(
+        TemporaryTestWorkspace workspace,
         string vaultRoot,
         string destinationDirectory)
     {
-        return ProcessHostClient.StartInDirectory(
-            ResolveProcessHostAssemblyPath(),
-            vaultRoot,
-            "backup-hold",
-            vaultRoot,
-            destinationDirectory);
+        ProcessHostClient processHost =
+            ProcessHostClient.StartInDirectory(
+                ResolveProcessHostAssemblyPath(),
+                vaultRoot,
+                "backup-hold",
+                vaultRoot,
+                destinationDirectory);
+
+        processHost.RegisterWorkspaceCleanupPrerequisite(
+            workspace);
+
+        return processHost;
     }
     /// <summary>
     /// Starts the process host to acquire the production document-artifact lease.
     /// </summary>
+    /// <param name="workspace">The workspace that must remain until the child process exits.</param>
     /// <param name="vaultRoot">The isolated vault root.</param>
     /// <param name="documentId">The document identity to hold.</param>
     /// <returns>The started process-host communication client.</returns>
     private static ProcessHostClient StartProductionCoordinatorProcess(
+        TemporaryTestWorkspace workspace,
         string vaultRoot,
         Guid documentId)
     {
-        return ProcessHostClient.StartInDirectory(
-            ResolveProcessHostAssemblyPath(),
-            vaultRoot,
-            "hold",
-            vaultRoot,
-            documentId.ToString("D"));
+        ProcessHostClient processHost =
+            ProcessHostClient.StartInDirectory(
+                ResolveProcessHostAssemblyPath(),
+                vaultRoot,
+                "hold",
+                vaultRoot,
+                documentId.ToString("D"));
+
+        processHost.RegisterWorkspaceCleanupPrerequisite(
+            workspace);
+
+        return processHost;
     }
     /// <summary>
     /// Locates the process-host build output using the integration
@@ -895,57 +958,36 @@ public sealed class ActiveVaultProcessIntegrationTests
         return hostAssemblyPath;
     }
 
+
     /// <summary>
-    /// Requests graceful release through the process-host protocol and
-    /// forcibly terminates the child only when graceful shutdown times out.
+    /// Stops the child through the shared lifecycle owner and preserves
+    /// graceful-release failures as observable cleanup errors.
     /// </summary>
-    /// <param name="processHostClient">The managed process-host communication client.</param>
+    /// <param name="processHostClient">The client that owns the child process and redirected streams.</param>
     private static async Task StopProcessAsync(
         ProcessHostClient processHostClient)
     {
         ArgumentNullException.ThrowIfNull(processHostClient);
 
-        System.Diagnostics.Process process =
-            processHostClient.Process;
+        ProcessHostShutdownResult result =
+            await processHostClient.StopAsync(
+                ProcessCleanupTimeout,
+                ProcessCleanupTimeout).ConfigureAwait(false);
 
-        if (process.HasExited)
+        if (result.ForcedTerminationUsed)
         {
-            return;
+            throw new ProcessHostCleanupException(
+                "Graceful process-host shutdown required forced termination.",
+                result.ProcessId,
+                result.Diagnostics);
         }
 
-        try
+        if (result.GracefulReleaseFailure is not null)
         {
-            await processHostClient.RequestReleaseAsync();
-
-            await process.WaitForExitAsync().WaitAsync(
-                ProcessCleanupTimeout);
-        }
-        catch (TimeoutException)
-        {
-            // The child did not release its lease within the cleanup bound.
-        }
-        catch (IOException)
-        {
-            // Continue with forced termination if the release pipe is unavailable.
-        }
-        catch (InvalidOperationException)
-        {
-            // The child may have exited while the release request was being sent.
-        }
-
-        if (!process.HasExited)
-        {
-            try
-            {
-                process.Kill(
-                    entireProcessTree: true);
-            }
-            catch (InvalidOperationException)
-            {
-                // The child may have exited between the state check and Kill.
-            }
-
-            await process.WaitForExitAsync();
+            throw new ProcessHostCleanupException(
+                $"The process-host release request failed: {result.GracefulReleaseFailure}",
+                result.ProcessId,
+                result.Diagnostics);
         }
     }
     /// <summary>
