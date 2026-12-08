@@ -28,7 +28,7 @@ jobs:
         run: dotnet restore .\DeskVault.slnx
 
       - name: Test with coverage
-        run: dotnet test .\DeskVault.slnx --no-restore --collect:"XPlat Code Coverage"
+        run: dotnet test .\DeskVault.slnx -maxcpucount:1 --no-restore --collect:"XPlat Code Coverage"
 
       - name: Generate coverage report
         uses: danielpalme/ReportGenerator-GitHub-Action@70c37c4d588cff5bf9cf190830c6f01dfcfb884b # v5.6.1

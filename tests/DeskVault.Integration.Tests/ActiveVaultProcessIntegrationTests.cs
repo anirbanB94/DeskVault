@@ -14,6 +14,7 @@ namespace DeskVault.Integration.Tests;
 /// Verifies that production document-artifact coordination operates
 /// correctly across independent operating-system processes.
 /// </summary>
+[Collection(ProcessSensitiveTestCollectionDefinition.CollectionName)]
 public sealed class ActiveVaultProcessIntegrationTests
 {
     private static readonly TimeSpan ProcessReadinessTimeout =

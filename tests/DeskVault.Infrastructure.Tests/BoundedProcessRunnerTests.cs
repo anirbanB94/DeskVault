@@ -9,6 +9,7 @@ namespace DeskVault.Infrastructure.Tests;
 /// Verifies bounded execution, concurrent output draining, retryable process
 /// ownership, and timeout termination behavior for one-shot Windows processes.
 /// </summary>
+[Collection(ProcessSensitiveTestCollectionDefinition.CollectionName)]
 public sealed class BoundedProcessRunnerTests
 {
     private static readonly TimeSpan ExecutionTimeout =
