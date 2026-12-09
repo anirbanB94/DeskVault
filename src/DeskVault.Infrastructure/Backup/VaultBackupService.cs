@@ -157,7 +157,8 @@ public sealed partial class VaultBackupService : IVaultBackupService
             if (exception is UnauthorizedAccessException or SecurityException)
             {
                 return CreateIoOrSecurityFailureResult(
-                    exception);
+                    exception,
+                    "source-vault.resolve");
             }
 
             return CreateInvalidSourceStateResult(
@@ -173,7 +174,8 @@ public sealed partial class VaultBackupService : IVaultBackupService
             if (destinationResolutionFailure is not null)
             {
                 return CreateIoOrSecurityFailureResult(
-                    destinationResolutionFailure);
+                    destinationResolutionFailure,
+                    "destination.resolve");
             }
 
             _logger.LogWarning(
@@ -201,23 +203,27 @@ public sealed partial class VaultBackupService : IVaultBackupService
         List<string> ownedFiles = [];
         List<string> ownedDirectories = new(capacity: 4);
         bool ownsStagingDirectory = false;
+        string backupStage = "backup.operation.initialize";
 
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+            backupStage = "destination.check-generated-names";
             EnsureDestinationNamesAreAvailable(
                 stagingDirectory,
                 completedBackupDirectory);
 
             // Each directory is recorded only after CreateDirectoryW
             // exclusively creates it. Pre-existing entries are never adopted.
+            backupStage = "staging.create-root";
             CreateOwnedDirectory(
                 stagingDirectory,
                 ownedDirectories);
 
             ownsStagingDirectory = true;
 
+            backupStage = "staging.validate-root";
             EnsureRegularDirectory(
                 stagingDirectory,
                 "The backup staging directory is not a supported directory.");
@@ -229,6 +235,7 @@ public sealed partial class VaultBackupService : IVaultBackupService
 
             // The durable ownership record must precede every component
             // directory and component file in the staging set.
+            backupStage = "staging.write-ownership-record";
             await CreateStagingOwnershipRecordAsync(
                 stagingDirectory,
                 ownershipRecord,
@@ -249,14 +256,17 @@ public sealed partial class VaultBackupService : IVaultBackupService
                     stagingDirectory,
                     "Security");
 
+            backupStage = "staging.create-database-directory";
             CreateComponentDirectory(
                 databaseDirectory,
                 ownedDirectories);
 
+            backupStage = "staging.create-documents-directory";
             CreateComponentDirectory(
                 documentsDirectory,
                 ownedDirectories);
 
+            backupStage = "staging.create-security-directory";
             CreateComponentDirectory(
                 securityDirectory,
                 ownedDirectories);
@@ -268,6 +278,7 @@ public sealed partial class VaultBackupService : IVaultBackupService
 
             // The encrypted snapshot, not the live database file or a
             // directory scan, determines the required document identities.
+            backupStage = "database.create-snapshot";
             IReadOnlyList<EncryptedSqliteDocumentSnapshot> snapshotDocuments =
                 await _databaseSnapshotService.CreateSnapshotAsync(
                     snapshotDatabasePath,
@@ -293,6 +304,7 @@ public sealed partial class VaultBackupService : IVaultBackupService
 
             // Persist the complete inventory before CaptureAsync can create
             // any document artifact in the staging directory.
+            backupStage = "staging.update-ownership-inventory";
             await ReplaceStagingOwnershipRecordAsync(
                 stagingDirectory,
                 ownershipRecord,
@@ -303,6 +315,7 @@ public sealed partial class VaultBackupService : IVaultBackupService
             ownershipRecord = nextOwnershipRecord;
 
             cancellationToken.ThrowIfCancellationRequested();
+            backupStage = "documents.capture-snapshots";
             IReadOnlyList<EncryptedDocumentArtifactSnapshot>
                 documentArtifacts =
                     await _documentArtifactSnapshotService.CaptureAsync(
@@ -324,6 +337,7 @@ public sealed partial class VaultBackupService : IVaultBackupService
 
             cancellationToken.ThrowIfCancellationRequested();
 
+            backupStage = "manifest.create";
             using VaultBackupManifestSnapshot manifestSnapshot =
                 await _manifestFactory.CreateAsync(
                     backupId,
@@ -341,6 +355,7 @@ public sealed partial class VaultBackupService : IVaultBackupService
 
             // Key files retain their original protected bytes. The snapshot
             // owns and clears these buffers when the using scope ends.
+            backupStage = "component.write-document-key";
             await WriteNewFileAsync(
                 Path.Combine(
                     securityDirectory,
@@ -349,6 +364,7 @@ public sealed partial class VaultBackupService : IVaultBackupService
                 ownedFiles,
                 cancellationToken).ConfigureAwait(false);
 
+            backupStage = "component.write-database-key";
             await WriteNewFileAsync(
                 Path.Combine(
                     securityDirectory,
@@ -359,6 +375,7 @@ public sealed partial class VaultBackupService : IVaultBackupService
 
             // The manifest is written after all its declared components
             // have been captured, but it is not itself a logical component.
+            backupStage = "manifest.write";
             await WriteNewFileAsync(
                 Path.Combine(
                     stagingDirectory,
@@ -371,6 +388,7 @@ public sealed partial class VaultBackupService : IVaultBackupService
 
             // The final manifest is already durably written. Its exact
             // component inventory now supersedes the temporary ownership record.
+            backupStage = "staging.retire-ownership-record";
             await RetireStagingOwnershipRecordAsync(
                 stagingDirectory,
                 ownershipRecord,
@@ -379,7 +397,9 @@ public sealed partial class VaultBackupService : IVaultBackupService
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            VaultBackupManifest validatedManifest =                await VaultBackupStagedSetValidator.ValidateAsync(
+            backupStage = "staging.validate-complete-set";
+            VaultBackupManifest validatedManifest =
+                await VaultBackupStagedSetValidator.ValidateAsync(
                     stagingDirectory,
                     manifestSnapshot.SerializedManifest,
                     cancellationToken).ConfigureAwait(false);
@@ -394,6 +414,7 @@ public sealed partial class VaultBackupService : IVaultBackupService
 
             // Recheck the destination immediately before publication. The
             // staging and final directories remain siblings on the same volume.
+            backupStage = "destination.revalidate-before-publication";
             if (!TryResolveDestinationDirectory(
                     destinationDirectory,
                     canonicalVaultRoot,
@@ -416,6 +437,7 @@ public sealed partial class VaultBackupService : IVaultBackupService
 
             // Directory.Move does not replace an existing target directory.
             // A collision therefore fails closed and preserves that target.
+            backupStage = "backup.publish-directory";
             Directory.Move(
                 stagingDirectory,
                 completedBackupDirectory);
@@ -464,22 +486,26 @@ public sealed partial class VaultBackupService : IVaultBackupService
         catch (UnauthorizedAccessException exception)
         {
             return CreateIoOrSecurityFailureResult(
-                exception);
+                exception,
+                backupStage);
         }
         catch (SecurityException exception)
         {
             return CreateIoOrSecurityFailureResult(
-                exception);
+                exception,
+                backupStage);
         }
         catch (IOException exception)
         {
             return CreateIoOrSecurityFailureResult(
-                exception);
+                exception,
+                backupStage);
         }
         catch (NotSupportedException exception)
         {
             return CreateIoOrSecurityFailureResult(
-                exception);
+                exception,
+                backupStage);
         }
         finally
         {
@@ -516,15 +542,50 @@ public sealed partial class VaultBackupService : IVaultBackupService
     /// Application-facing failure result.
     /// </summary>
     private CreateVaultBackupResult CreateIoOrSecurityFailureResult(
-        Exception exception)
+        Exception exception,
+        string backupStage)
     {
-        _logger.LogSafeFailure(
+        ArgumentNullException.ThrowIfNull(exception);
+        ArgumentException.ThrowIfNullOrWhiteSpace(backupStage);
+
+        Win32Exception? nativeException =
+            FindNativeFailure(exception);
+
+        // Emit only controlled operation metadata and numeric OS error codes.
+        // Exception messages, paths, keys and document data remain excluded.
+        _logger.Log(
             LogLevel.Error,
-            DiagnosticOperationCodes.VaultBackupOperationFailure,
+            "{SafeMessage} OperationCode={OperationCode} FailureType={FailureType} FailureCategory={FailureCategory} BackupStage={BackupStage} FailureHResult={FailureHResult} NativeErrorCode={NativeErrorCode}.",
             LogMessages.VaultBackupOperationFailed,
-            exception);
+            DiagnosticOperationCodes.VaultBackupOperationFailure,
+            exception.GetType().Name,
+            DiagnosticFailureClassifier.Classify(exception),
+            backupStage,
+            exception.HResult,
+            nativeException?.NativeErrorCode);
 
         return CreateVaultBackupResult.IoOrSecurityFailure();
+    }
+
+    /// <summary>
+    /// Finds a nested native Windows failure without inspecting its message.
+    /// </summary>
+    /// <param name="exception">The failure returned by the backup pipeline.</param>
+    /// <returns>The first nested Win32 exception, when available.</returns>
+    private static Win32Exception? FindNativeFailure(
+        Exception exception)
+    {
+        for (Exception? current = exception;
+             current is not null;
+             current = current.InnerException)
+        {
+            if (current is Win32Exception nativeException)
+            {
+                return nativeException;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
