@@ -22,6 +22,194 @@ namespace DeskVault.Infrastructure.Tests;
 public sealed class VaultBackupServiceIntegrationTests
 {
     /// <summary>
+    /// Verifies that backup ownership-record replacement succeeds when its
+    /// source and destination paths exceed the legacy Win32 MAX_PATH boundary.
+    /// The staging and component-directory paths remain below that boundary
+    /// so the test isolates the native atomic-replacement operation.
+    /// </summary>
+    [Fact]
+    public async Task CreateWithIdAsync_WhenOwnershipRecordPathExceedsLegacyMaxPath_PublishesBackup()
+    {
+        // Arrange
+        string rootDirectory =
+            CreateTemporaryDirectory();
+
+        string destinationBaseDirectory =
+            Path.Combine(
+                Path.GetTempPath(),
+                "DeskVaultLongPath",
+                Guid.NewGuid().ToString("N"));
+
+        Guid reservedBackupId =
+            Guid.NewGuid();
+
+        const int legacyMaxPathLength = 260;
+        const int targetStagingDirectoryLength = 229;
+
+        string stagingDirectoryName =
+            $".DeskVault-Backup-{reservedBackupId:N}.staging";
+
+        int destinationDirectoryLength =
+            targetStagingDirectoryLength -
+            stagingDirectoryName.Length -
+            1;
+
+        int destinationLeafLength =
+            destinationDirectoryLength -
+            destinationBaseDirectory.Length -
+            1;
+
+        if (destinationLeafLength <= 0 ||
+            destinationLeafLength > 255)
+        {
+            throw new InvalidOperationException(
+                "The temporary root cannot provide the required isolated long-path test layout.");
+        }
+
+        string destinationDirectory =
+            Path.Combine(
+                destinationBaseDirectory,
+                new string('d', destinationLeafLength));
+
+        string stagingDirectory =
+            Path.Combine(
+                destinationDirectory,
+                stagingDirectoryName);
+
+        string ownershipRecordPath =
+            Path.Combine(
+                stagingDirectory,
+                VaultBackupStagingOwnershipRecord.OwnershipFileName);
+
+        string temporaryOwnershipRecordPath =
+            Path.Combine(
+                stagingDirectory,
+                VaultBackupStagingOwnershipRecord.TemporaryOwnershipFileName);
+
+        try
+        {
+            Directory.CreateDirectory(
+                destinationDirectory);
+
+            // The staging root and its component directories are intentionally
+            // kept below MAX_PATH. Only the ownership-record paths cross it.
+            Assert.Equal(
+                targetStagingDirectoryLength,
+                stagingDirectory.Length);
+
+            Assert.True(
+                stagingDirectory.Length < legacyMaxPathLength);
+
+            Assert.True(
+                Path.Combine(stagingDirectory, "Database").Length < legacyMaxPathLength);
+
+            Assert.True(
+                Path.Combine(stagingDirectory, "Documents").Length < legacyMaxPathLength);
+
+            Assert.True(
+                Path.Combine(stagingDirectory, "Security").Length < legacyMaxPathLength);
+
+            string snapshotDatabasePath =
+                Path.Combine(
+                    stagingDirectory,
+                    "Database",
+                    "DeskVault.db");
+
+            // SQLite may create these sidecars while producing the snapshot.
+            // Keep every database-related path below MAX_PATH so this test
+            // isolates the longer ownership-record replacement paths.
+            foreach (string sqliteSuffix in new[]
+                     {
+                         string.Empty,
+                         "-wal",
+                         "-shm",
+                         "-journal"
+                     })
+            {
+                Assert.True(
+                    (snapshotDatabasePath + sqliteSuffix).Length <
+                        legacyMaxPathLength,
+                    $"SQLite snapshot path must remain below MAX_PATH: {sqliteSuffix}");
+            }
+
+            Assert.True(
+                ownershipRecordPath.Length > legacyMaxPathLength);
+
+            Assert.True(
+                temporaryOwnershipRecordPath.Length > legacyMaxPathLength);
+
+            await using ServiceProvider serviceProvider =
+                CreateProductionServiceProvider(
+                    rootDirectory);
+
+            await serviceProvider
+                .GetRequiredService<DatabaseInitializer>()
+                .InitializeAsync(
+                    TestContext.Current.CancellationToken);
+
+            IVaultBackupService backupService =
+                serviceProvider.GetRequiredService<IVaultBackupService>();
+
+            // Act
+            CreateVaultBackupResult result =
+                await backupService.CreateWithIdAsync(
+                    destinationDirectory,
+                    reservedBackupId,
+                    TestContext.Current.CancellationToken);
+
+            // Assert
+            Assert.Equal(
+                CreateVaultBackupResultStatus.Completed,
+                result.Status);
+
+            Assert.Equal(
+                reservedBackupId,
+                result.BackupId);
+
+            string expectedBackupDirectory =
+                Path.Combine(
+                    destinationDirectory,
+                    $"DeskVault-Backup-{reservedBackupId:N}");
+
+            Assert.Equal(
+                expectedBackupDirectory,
+                result.BackupDirectoryPath);
+
+            Assert.True(
+                Directory.Exists(expectedBackupDirectory));
+
+            Assert.True(
+                File.Exists(
+                    Path.Combine(
+                        expectedBackupDirectory,
+                        VaultBackupStagedSetValidator.ManifestFileName)));
+
+            Assert.False(
+                File.Exists(
+                    Path.Combine(
+                        expectedBackupDirectory,
+                        VaultBackupStagingOwnershipRecord.OwnershipFileName)));
+
+            Assert.False(
+                File.Exists(
+                    Path.Combine(
+                        expectedBackupDirectory,
+                        VaultBackupStagingOwnershipRecord.TemporaryOwnershipFileName)));
+
+            Assert.False(
+                Directory.Exists(stagingDirectory));
+        }
+        finally
+        {
+            DeleteTemporaryDirectory(
+                destinationBaseDirectory);
+
+            DeleteTemporaryDirectory(
+                rootDirectory);
+        }
+    }
+
+    /// <summary>
     /// Verifies that a caller-reserved backup identity is used consistently
     /// by the published directory and the validated backup manifest.
     /// </summary>
@@ -1629,6 +1817,12 @@ public sealed class VaultBackupServiceIntegrationTests
             new ServiceCollection();
 
         services.AddLogging();
+
+        // Capture only the source-controlled safe backup diagnostics in
+        // this integration-test fixture when a backup operation fails.
+        services.AddSingleton<
+            Microsoft.Extensions.Logging.ILoggerProvider,
+            VaultBackupDiagnosticLoggerProvider>();
 
         IConfiguration configuration =
             new ConfigurationBuilder()

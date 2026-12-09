@@ -119,11 +119,20 @@ public sealed partial class VaultBackupService
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Both files reside in the same staging directory. The native
-        // replacement is atomic and requests write-through publication.
+        // MoveFileExW applies the legacy MAX_PATH boundary unless both
+        // absolute paths use the extended-length Windows path namespace.
+        // The .NET file APIs above have already created and verified these
+        // files; use equivalent long-path addressing for native replacement.
+        string extendedTemporaryPath =
+            ToExtendedLengthPath(temporaryPath);
+
+        string extendedOwnershipPath =
+            ToExtendedLengthPath(ownershipPath);
+
+        // Keep replacement and write-through semantics unchanged.
         if (!MoveFileExW(
-                temporaryPath,
-                ownershipPath,
+                extendedTemporaryPath,
+                extendedOwnershipPath,
                 MoveFileReplaceExisting | MoveFileWriteThrough))
         {
             int errorCode =
@@ -362,6 +371,46 @@ public sealed partial class VaultBackupService
                 expected.DocumentInventoryCaptured &&
             actual.DocumentIds.SequenceEqual(
                 expected.DocumentIds);
+    }
+
+    /// <summary>
+    /// Converts an absolute drive-letter or UNC path into the extended-length
+    /// Windows path namespace used by native filesystem APIs.
+    /// </summary>
+    /// <param name="path">
+    /// The absolute filesystem path to convert.
+    /// </param>
+    /// <returns>
+    /// The equivalent extended-length path, preserving drive or UNC identity.
+    /// </returns>
+    private static string ToExtendedLengthPath(
+        string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        string absolutePath =
+            Path.GetFullPath(path);
+
+        const string ExtendedPathPrefix = @"\\?\";
+        const string ExtendedUncPathPrefix = @"\\?\UNC\";
+
+        if (absolutePath.StartsWith(
+                ExtendedPathPrefix,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return absolutePath;
+        }
+
+        if (absolutePath.StartsWith(
+                @"\\",
+                StringComparison.Ordinal))
+        {
+            return ExtendedUncPathPrefix +
+                   absolutePath[2..];
+        }
+
+        return ExtendedPathPrefix +
+               absolutePath;
     }
 
     [LibraryImport(
