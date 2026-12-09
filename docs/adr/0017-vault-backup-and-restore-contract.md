@@ -482,6 +482,105 @@ operation must complete a coherent transition or perform rollback. Process
 termination must leave enough durable evidence for deterministic restart
 recovery.
 
+### Operation-Owned Cleanup and Resumable Retirement
+
+Restore preparation and terminal cleanup are separate from the authority
+transition itself. Cleanup must not determine which vault is authoritative;
+that decision remains governed by the durable restore journal and the
+promotion/rollback contract above. Cleanup is permitted only for artifacts
+whose ownership and operation identity have been established by the restore
+workflow.
+
+#### Preparation Cleanup Before Restore Journal Publication
+
+A restore can fail or be cancelled while candidate and rollback artifacts are
+being prepared, before the normal restore journal has been published. In that
+case, a durable preparation intent identifies the operation and the
+operation-owned locations that may require cleanup. Before deleting any such
+entry, the implementation must construct, validate, and persist a preparation
+cleanup plan derived from the established operation ownership evidence.
+
+The persisted plan is the deletion authorization boundary. Cleanup must use an
+existing validated plan when resuming an interrupted cleanup; it must not
+silently rediscover a broader set of files or expand ownership after a process
+restart. Only regular files and directories explicitly represented by the
+plan may be removed. A directory is removed non-recursively and only when it
+is empty. Recursive directory deletion, deletion based solely on age or
+filename, and deletion of unknown or unplanned entries are prohibited.
+Filesystem type changes, reparse points, unexpected entries, or any mismatch
+between the physical filesystem and the persisted plan fail closed. The
+operation intent and plan remain available when cleanup cannot be completed.
+
+The preparation plan and intent are retired only after all authorized entries
+have been removed or verified absent and cleanup completion has been
+established. A failed cleanup must not be represented as successful cleanup or
+allow a new restore operation to treat the unresolved operation-owned state as
+unowned.
+
+#### Terminal Cleanup After a Durable Restore Decision
+
+Cleanup of restore candidates, operation workspaces, temporary promotion
+artifacts, and the independently captured rollback backup is authorized only
+after the restore journal has durably reached `Committed` or `RolledBack`.
+Before deleting any terminal artifact, the implementation must construct,
+validate, and persist a terminal cleanup plan bound to the journal's operation,
+backup, candidate, previous-state, and vault identities. The plan enumerates
+the operation-owned roots and relative entries that may be retired. It records
+whether each entry is a directory or a regular file; regular-file entries
+also carry the expected byte size and SHA-256 fingerprint.
+
+The plan must be validated against its allowed roots and the associated
+terminal journal. Before removal, the physical filesystem must be checked
+against the plan. A planned file must still be a regular file and match its
+recorded size and digest. A planned directory must remain a directory and
+must not be a reparse point. Entries that have changed type, acquired
+unexpected contents, no longer match their fingerprint, or otherwise fail
+validation are not deleted. Such a mismatch preserves the affected entry and
+the durable cleanup metadata for later recovery or explicit intervention.
+
+Terminal cleanup removes only regular files explicitly authorized by the
+validated plan and removes directories non-recursively after their planned
+children have been removed and the directories are empty. It must not use
+recursive deletion, broaden its inventory from arbitrary directory contents,
+or delete the user-selected source backup. The independently captured
+rollback backup is an operation-owned recovery artifact and may be retired
+only when the durable terminal decision makes that cleanup safe.
+
+#### Restart, Idempotency, and Startup Admission
+
+Both preparation and terminal cleanup must be resumable. Re-execution uses the
+persisted plan as the authority; entries already absent are treated as
+completed cleanup work, while entries that remain are revalidated before
+another deletion attempt. The implementation verifies that all planned
+filesystem entries have been retired before deleting the persisted cleanup
+plan. The corresponding preparation intent or terminal restore journal is
+retired last, so interruption during metadata retirement leaves enough durable
+state for another recovery attempt.
+
+Startup recovery must inspect restore preparation intent, restore journal,
+and terminal cleanup metadata before granting shared active-vault admission.
+It performs any required preparation cleanup, interrupted-operation rollback,
+or terminal cleanup under exclusive whole-vault maintenance ownership. Normal
+active-vault use remains blocked when the durable state cannot be read, the
+cleanup plan cannot be validated, or cleanup cannot be completed safely. A
+visible authenticated or unlocked application session does not override this
+resource-admission requirement.
+
+A terminal cleanup failure does not reverse or rewrite an already durable
+`Committed` or `RolledBack` decision. The restore operation may report the
+corresponding terminal result while cleanup is deferred, because the
+committed authority or verified rollback has already been established. The
+persisted cleanup plan and terminal journal remain in place, and startup must
+resume cleanup successfully before it grants normal shared active-vault
+admission. Cleanup failure must never cause the implementation to discard the
+last recoverable copy or to infer a different authoritative vault.
+
+Cleanup plans, preparation intents, and restore journals contain only the
+non-secret operation identity, authorized path/inventory metadata, applicable
+file fingerprints, and lifecycle state needed for safe recovery. They must not
+persist plaintext document content, plaintext key bytes, credentials, or
+sensitive diagnostic data.
+
 ## Failure and Security Invariants
 
 The backup and restore workflows fail closed for at least the following
@@ -500,7 +599,13 @@ conditions:
 - cancelled or interrupted backup or restore operations;
 - cancellation or session-revision change after protected key material has
   been acquired but before the complete recovery pair is authorized for return;
-- failed promotion, failed rollback, or an unresolved restore journal; and
+- failed promotion, failed rollback, or an unresolved restore journal;
+- an unreadable, invalid, stale, or filesystem-mismatched preparation or
+  terminal cleanup plan;
+- an unexpected filesystem entry, a changed entry type, a reparse point, or
+  a regular file whose recorded size or SHA-256 fingerprint no longer matches;
+- cleanup failure that leaves operation-owned artifacts or durable cleanup
+  metadata unresolved; and
 - inability to acquire whole-vault maintenance exclusion.
 
 Failure must never authorize silent key provisioning, use of an unrelated
@@ -644,6 +749,10 @@ unverified API or archive choice into an architectural guarantee.
 - A previous valid vault remains recoverable until the restored state has
   been fully promoted and verified.
 - Interrupted promotion has a durable, deterministic recovery contract.
+- Operation-owned preparation and terminal cleanup are authorized by
+  persisted plans and can resume without broadening the deletion inventory.
+- Cleanup failure preserves its plan and lifecycle record and keeps startup
+  admission fail-closed until safe cleanup can resume.
 - Existing encryption, initialization, reconciliation, authentication, and
   key-lifecycle ownership boundaries remain intact.
 
@@ -660,6 +769,8 @@ unverified API or archive choice into an architectural guarantee.
 - A failed rollback may leave the vault unavailable until a safe recovery
   decision can be made; availability is sacrificed rather than exposing a
   mixed or unverified vault.
+- Deferred cleanup may retain operation-owned staging or rollback artifacts
+  and prevent normal startup admission until the persisted plan can be resumed.
 - Integrated tests must cover database/document/key relationships, source
   interleavings, maintenance exclusion, promotion, rollback, and interruption.
 
@@ -737,6 +848,26 @@ The implementation and feature-level validation must demonstrate at least:
     artifacts without re-protection, canonical-file mutation, or provisioning.
 34. An unauthenticated session, cancellation, lock, or session-revision
     transition prevents return and clears both acquired key buffers.
+35. Preparation cleanup publishes a validated, operation-owned cleanup plan
+    before deleting candidate or rollback preparation artifacts.
+36. Preparation cleanup resumes from its persisted plan and never recursively
+    deletes directories or deletes entries outside that plan.
+37. Terminal cleanup is authorized only after a durable `Committed` or
+    `RolledBack` journal decision and persists its plan before deletion.
+38. Terminal cleanup validates the allowed roots, entry types, and regular-file
+    size/SHA-256 fingerprints before deleting planned artifacts.
+39. Unexpected, changed, redirected, or mismatched filesystem entries are
+    preserved with their cleanup plan and journal rather than being deleted.
+40. Cleanup is idempotent across restart: already-absent entries are accepted,
+    remaining entries are revalidated, and no unplanned entry is added.
+41. Cleanup metadata is retired only after all planned entries are verified
+    absent, with the preparation intent or terminal journal retired last.
+42. Failed cleanup prevents shared active-vault admission until startup can
+    safely resume and complete the persisted cleanup operation.
+43. A terminal cleanup failure does not reverse an already durable `Committed`
+    or `RolledBack` result, but it retains cleanup metadata for startup recovery.
+44. Cleanup plans, intents, and journals contain no plaintext document content,
+    plaintext key bytes, credentials, or sensitive diagnostic data.
 
 ## Related Decisions
 
