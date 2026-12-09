@@ -60,8 +60,22 @@ internal sealed class VaultBackupDiagnosticLoggerProvider : ILoggerProvider
 
             // Only the source-controlled safe diagnostic message is emitted.
             // Raw exception messages and filesystem paths are not forwarded.
-            Console.Error.WriteLine(
-                $"[VaultBackupDiagnostic] {formatter(state, exception)}");
+            string diagnostic =
+                $"[VaultBackupDiagnostic] {formatter(state, exception)}";
+
+            // xUnit v3 console capture is disabled by default.
+            // Route diagnostics through the current test output helper.
+            ITestOutputHelper? outputHelper =
+                TestContext.Current.TestOutputHelper;
+
+            if (outputHelper is not null)
+            {
+                outputHelper.WriteLine(diagnostic);
+            }
+            else
+            {
+                Console.Error.WriteLine(diagnostic);
+            }
         }
     }
 

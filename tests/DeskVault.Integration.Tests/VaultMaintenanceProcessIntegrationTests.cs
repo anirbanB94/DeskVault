@@ -82,23 +82,47 @@ public sealed class VaultMaintenanceProcessIntegrationTests
             Assert.Null(blockedExclusiveLease);
 
             // Act 2: process termination must release its OS-owned handle.
+            // Terminate the process tree and wait for process exit plus
+            // completion of both redirected output drains.
             ownerProcess.Process.Kill(
                 entireProcessTree: true);
 
-            await ownerProcess.Process.WaitForExitAsync(
-                cancellationToken).WaitAsync(
+            int ownerProcessExitCode =
+                await ownerProcess.WaitForExitAndDrainAsync(
                     ProcessCleanupTimeout,
                     cancellationToken);
 
-            exclusiveLease =
-                await coordinator.TryAcquireExclusiveAsync(
+            // Retry for a bounded interval after process termination.
+            // This distinguishes a transient sharing violation from
+            // a lease that remains unavailable after the owner exits.
+            var acquisitionStopwatch =
+                System.Diagnostics.Stopwatch.StartNew();
+
+            int acquisitionAttempts = 0;
+
+            while (true)
+            {
+                acquisitionAttempts++;
+
+                exclusiveLease =
+                    await coordinator.TryAcquireExclusiveAsync(
+                        cancellationToken);
+
+                if (exclusiveLease is not null ||
+                    acquisitionStopwatch.Elapsed >= AcquisitionTimeout)
+                {
+                    break;
+                }
+
+                await Task.Delay(
+                    TimeSpan.FromMilliseconds(100),
                     cancellationToken);
+            }
 
             // Assert 2
             if (exclusiveLease is null)
             {
                 int ownerProcessId = ownerProcess.Process.Id;
-                int ownerProcessExitCode = ownerProcess.Process.ExitCode;
 
                 string ownerProcessDiagnostics =
                     await ownerProcess.GetCapturedDiagnosticsAsync();
@@ -106,7 +130,9 @@ public sealed class VaultMaintenanceProcessIntegrationTests
                 Assert.True(
                     exclusiveLease is not null,
                     $"Exclusive lease acquisition failed after process termination. " +
-                    $"Owner PID: {ownerProcessId}; Exit code: {ownerProcessExitCode}. " +
+                    $"Owner PID: {ownerProcessId}; Exit code: {ownerProcessExitCode}; " +
+                    $"Attempts: {acquisitionAttempts}; " +
+                    $"Elapsed: {acquisitionStopwatch.Elapsed.TotalMilliseconds:0} ms. " +
                     $"Process diagnostics: {ownerProcessDiagnostics}");
             }
 
