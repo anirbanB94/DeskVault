@@ -1,5 +1,5 @@
 using DeskVault.Application.Interfaces;
-using DeskVault.Application.VaultBackup.Commands.CreateVaultBackup;
+using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 

@@ -1,3 +1,4 @@
+using DeskVault.Application.Interfaces;
 using DeskVault.Application.Security.Sessions;
 using DeskVault.UI.Hosting;
 
@@ -11,23 +12,22 @@ public sealed class DeskVaultStartupCoordinatorTests
         // Arrange
         var session = new ApplicationSecuritySession();
 
-        Func<CancellationToken, Task> authenticate =
-            cancellationToken =>
-            {
-                cancellationToken.ThrowIfCancellationRequested();
+        Task authenticate(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
 
-                ApplicationSecuritySessionAttempt attempt =
-                    session.BeginAuthentication();
+            ApplicationSecuritySessionAttempt attempt =
+                session.BeginAuthentication();
 
-                bool accepted =
-                    session.TryCompleteAuthentication(
-                        attempt,
-                        ApplicationAuthenticationOutcome.Succeeded);
+            bool accepted =
+                session.TryCompleteAuthentication(
+                    attempt,
+                    ApplicationAuthenticationOutcome.Succeeded);
 
-                Assert.True(accepted);
+            Assert.True(accepted);
 
-                return Task.CompletedTask;
-            };
+            return Task.CompletedTask;
+        }
 
         var coordinator = new DeskVaultStartupCoordinator(
             session,
@@ -79,23 +79,22 @@ public sealed class DeskVaultStartupCoordinatorTests
             CancellationTokenSource.CreateLinkedTokenSource(
                 TestContext.Current.CancellationToken);
 
-        Func<CancellationToken, Task> authenticate =
-            _ =>
-            {
-                ApplicationSecuritySessionAttempt attempt =
-                    session.BeginAuthentication();
+        Task authenticate(CancellationToken _)
+        {
+            ApplicationSecuritySessionAttempt attempt =
+                session.BeginAuthentication();
 
-                bool accepted =
-                    session.TryCompleteAuthentication(
-                        attempt,
-                        ApplicationAuthenticationOutcome.Succeeded);
+            bool accepted =
+                session.TryCompleteAuthentication(
+                    attempt,
+                    ApplicationAuthenticationOutcome.Succeeded);
 
-                Assert.True(accepted);
+            Assert.True(accepted);
 
-                cancellationSource.Cancel();
+            cancellationSource.Cancel();
 
-                return Task.CompletedTask;
-            };
+            return Task.CompletedTask;
+        }
 
         var coordinator = new DeskVaultStartupCoordinator(
             session,
@@ -210,6 +209,226 @@ public sealed class DeskVaultStartupCoordinatorTests
         Assert.Same(expectedException, actualException);
     }
 
+    [Fact]
+    public async Task InitializeDatabaseAsync_WhenSessionLocksWhileAdmissionIsPending_DoesNotInitializeDatabaseAndReleasesAdmission()
+    {
+        // Arrange
+        var session =
+            CreateSession(ApplicationSecuritySessionState.Authenticated);
+
+        var admissionStarted =
+            new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var admissionCompletion =
+            new TaskCompletionSource<IAsyncDisposable>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var lease =
+            new TrackingAdmissionLease();
+
+        int initializerInvocationCount = 0;
+
+        var admissionService =
+            new DelegateVaultActiveUseAdmissionService(
+                _ =>
+                {
+                    admissionStarted.TrySetResult(true);
+                    return admissionCompletion.Task;
+                });
+
+        var coordinator =
+            new DeskVaultStartupCoordinator(
+                session,
+                _ => Task.CompletedTask,
+                _ =>
+                {
+                    initializerInvocationCount++;
+                    return Task.CompletedTask;
+                },
+                admissionService);
+
+        // Act
+        Task initializationTask =
+            coordinator.InitializeDatabaseAsync(
+                TestContext.Current.CancellationToken);
+
+        await admissionStarted.Task.WaitAsync(
+            TestContext.Current.CancellationToken);
+
+        // Simulate session revocation while admission is pending.
+        session.Lock();
+
+        admissionCompletion.SetResult(lease);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => initializationTask);
+
+        // Assert
+        Assert.Equal(0, initializerInvocationCount);
+
+        Assert.Equal(
+            ApplicationSecuritySessionState.Locked,
+            session.CurrentSnapshot.State);
+
+        Assert.False(
+            session.CurrentSnapshot.IsProtectedAccessAvailable);
+
+        Assert.True(lease.IsDisposed);
+    }
+
+    [Fact]
+    public async Task ResumeVaultAccessAsync_WhenSessionLocksWhileAdmissionIsPending_DoesNotRetainAdmission()
+    {
+        // Arrange
+        var session =
+            CreateSession(ApplicationSecuritySessionState.Authenticated);
+
+        var admissionStarted =
+            new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var admissionCompletion =
+            new TaskCompletionSource<IAsyncDisposable>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var lease =
+            new TrackingAdmissionLease();
+
+        int admissionInvocationCount = 0;
+
+        var admissionService =
+            new DelegateVaultActiveUseAdmissionService(
+                _ =>
+                {
+                    admissionInvocationCount++;
+                    admissionStarted.TrySetResult(true);
+                    return admissionCompletion.Task;
+                });
+
+        var coordinator =
+            new DeskVaultStartupCoordinator(
+                session,
+                _ => Task.CompletedTask,
+                _ => Task.CompletedTask,
+                admissionService);
+
+        // Act
+        Task resumeTask =
+            coordinator.ResumeVaultAccessAsync(
+                TestContext.Current.CancellationToken);
+
+        await admissionStarted.Task.WaitAsync(
+            TestContext.Current.CancellationToken);
+
+        // Revoke authentication while admission is pending.
+        session.Lock();
+
+        admissionCompletion.SetResult(lease);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => resumeTask);
+
+        // Assert
+        Assert.Equal(1, admissionInvocationCount);
+        Assert.Equal(
+            ApplicationSecuritySessionState.Locked,
+            session.CurrentSnapshot.State);
+        Assert.False(
+            session.CurrentSnapshot.IsProtectedAccessAvailable);
+        Assert.True(lease.IsDisposed);
+    }
+
+    [Fact]
+    public async Task ResumeVaultAccessAsync_WhenCancellationOccursWhileAdmissionIsPending_DisposesAcquiredLease()
+    {
+        // Arrange
+        var session =
+            CreateSession(ApplicationSecuritySessionState.Authenticated);
+
+        using var cancellationSource =
+            CancellationTokenSource.CreateLinkedTokenSource(
+                TestContext.Current.CancellationToken);
+
+        var admissionStarted =
+            new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var admissionCompletion =
+            new TaskCompletionSource<IAsyncDisposable>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var lease =
+            new TrackingAdmissionLease();
+
+        var admissionService =
+            new DelegateVaultActiveUseAdmissionService(
+                _ =>
+                {
+                    admissionStarted.TrySetResult(true);
+                    // Deliberately do not observe cancellation here.
+                    // This simulates acquisition completing concurrently
+                    // with cancellation.
+                    return admissionCompletion.Task;
+                });
+
+        var coordinator =
+            new DeskVaultStartupCoordinator(
+                session,
+                _ => Task.CompletedTask,
+                _ => Task.CompletedTask,
+                admissionService);
+
+        // Act
+        Task resumeTask =
+            coordinator.ResumeVaultAccessAsync(
+                cancellationSource.Token);
+
+        await admissionStarted.Task.WaitAsync(
+            TestContext.Current.CancellationToken);
+
+        cancellationSource.Cancel();
+        admissionCompletion.SetResult(lease);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => resumeTask);
+
+        // Assert
+        Assert.True(session.CurrentSnapshot.IsProtectedAccessAvailable);
+        Assert.True(lease.IsDisposed);
+    }
+
+    private sealed class DelegateVaultActiveUseAdmissionService
+        : IVaultActiveUseAdmissionService
+    {
+        private readonly Func<CancellationToken, Task<IAsyncDisposable>>
+            _acquireAsync;
+
+        public DelegateVaultActiveUseAdmissionService(
+            Func<CancellationToken, Task<IAsyncDisposable>> acquireAsync)
+        {
+            ArgumentNullException.ThrowIfNull(acquireAsync);
+
+            _acquireAsync = acquireAsync;
+        }
+
+        public Task<IAsyncDisposable> AcquireAsync(
+            CancellationToken cancellationToken = default)
+        {
+            return _acquireAsync(cancellationToken);
+        }
+    }
+
+    private sealed class TrackingAdmissionLease : IAsyncDisposable
+    {
+        public bool IsDisposed { get; private set; }
+
+        public ValueTask DisposeAsync()
+        {
+            IsDisposed = true;
+            return ValueTask.CompletedTask;
+        }
+    }
     private static ApplicationSecuritySession CreateSession(
         ApplicationSecuritySessionState state)
     {

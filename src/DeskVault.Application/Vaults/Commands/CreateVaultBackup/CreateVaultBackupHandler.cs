@@ -1,6 +1,6 @@
 using DeskVault.Application.Interfaces;
 
-namespace DeskVault.Application.VaultBackup.Commands.CreateVaultBackup;
+namespace DeskVault.Application.Vaults.Commands.CreateVaultBackup;
 
 /// <summary>
 /// Coordinates the Application use case for creating a validated

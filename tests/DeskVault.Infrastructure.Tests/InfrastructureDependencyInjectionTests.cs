@@ -3,9 +3,12 @@ using DeskVault.Application.Interfaces;
 using DeskVault.Application.Security.Sessions;
 using DeskVault.Infrastructure.Backup;
 using DeskVault.Infrastructure.Persistence;
+using DeskVault.Infrastructure.Persistence.Context;
 using DeskVault.Infrastructure.Repositories;
+using DeskVault.Infrastructure.Restore;
 using DeskVault.Infrastructure.Security.Authentication;
 using DeskVault.Infrastructure.Services;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
@@ -404,6 +407,61 @@ public sealed class InfrastructureDependencyInjectionTests
     }
 
     /// <summary>
+    /// Verifies that candidate database initialization and restore candidate
+    /// staging are registered as singletons, and that the concrete encrypted
+    /// context factory is shared with the standard factory contract.
+    /// </summary>
+    [Fact]
+    public void AddInfrastructure_RegistersCandidateRestoreStagingServicesAsSingletons()
+    {
+        // Arrange
+        using ServiceProvider serviceProvider =
+            CreateServiceProvider();
+
+        // Act
+        CandidateVaultDatabaseInitializer firstInitializer =
+            serviceProvider.GetRequiredService<CandidateVaultDatabaseInitializer>();
+
+        CandidateVaultDatabaseInitializer secondInitializer =
+            serviceProvider.GetRequiredService<CandidateVaultDatabaseInitializer>();
+
+        EncryptedDeskVaultDbContextFactory concreteFactory =
+            serviceProvider.GetRequiredService<EncryptedDeskVaultDbContextFactory>();
+
+        IDbContextFactory<DeskVaultDbContext> contextFactory =
+            serviceProvider.GetRequiredService<IDbContextFactory<DeskVaultDbContext>>();
+
+        VaultRestoreCandidateStager firstStager =
+            serviceProvider.GetRequiredService<VaultRestoreCandidateStager>();
+
+        VaultRestoreCandidateStager secondStager =
+            serviceProvider.GetRequiredService<VaultRestoreCandidateStager>();
+
+        VaultRestoreJournalStore firstJournalStore =
+        serviceProvider.GetRequiredService<VaultRestoreJournalStore>();
+
+        VaultRestoreJournalStore secondJournalStore =
+            serviceProvider.GetRequiredService<VaultRestoreJournalStore>();
+
+        // Assert
+        Assert.Same(
+            firstInitializer,
+            secondInitializer);
+
+        Assert.Same(
+            concreteFactory,
+            contextFactory);
+
+        Assert.Same(
+            firstStager,
+            secondStager);
+
+        Assert.Same(
+            firstJournalStore,
+            secondJournalStore);
+    }
+
+    /// <summary>
     /// Verifies that document-key and database-key retrieval are denied
     /// for every application security-session state that does not grant
     /// protected vault access.
@@ -706,6 +764,33 @@ public sealed class InfrastructureDependencyInjectionTests
     /// <returns>
     /// A service provider containing the configured registrations.
     /// </returns>
+    /// <summary>
+    /// Verifies that production composition registers one inert restore
+    /// checkpoint instance without requiring test-specific configuration.
+    /// </summary>
+    [Fact]
+    public void AddInfrastructure_RegistersDefaultVaultRestoreCheckpointAsSingleton()
+    {
+        // Arrange
+        using ServiceProvider serviceProvider =
+            CreateServiceProvider();
+
+        // Act
+        DeskVault.Infrastructure.Restore.IVaultRestoreCheckpoint firstCheckpoint =
+            serviceProvider.GetRequiredService<
+                DeskVault.Infrastructure.Restore.IVaultRestoreCheckpoint>();
+
+        DeskVault.Infrastructure.Restore.IVaultRestoreCheckpoint secondCheckpoint =
+            serviceProvider.GetRequiredService<
+                DeskVault.Infrastructure.Restore.IVaultRestoreCheckpoint>();
+
+        // Assert
+        Assert.IsType<
+            DeskVault.Infrastructure.Restore.NoOpVaultRestoreCheckpoint>(
+                firstCheckpoint);
+
+        Assert.Same(firstCheckpoint, secondCheckpoint);
+    }
     private static ServiceProvider CreateServiceProvider()
     {
         var services =

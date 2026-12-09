@@ -1,0 +1,1033 @@
+using DeskVault.Application;
+using DeskVault.Application.Configurations;
+using DeskVault.Application.Documents.Commands.ImportDocument;
+using DeskVault.Application.Interfaces;
+using DeskVault.Application.Security.Sessions;
+using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
+using DeskVault.Infrastructure.Backup;
+using DeskVault.Infrastructure.Persistence;
+using DeskVault.Infrastructure.Restore;
+using DeskVault.Infrastructure.Services;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Moq;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace DeskVault.Infrastructure.Tests;
+
+/// <summary>
+/// Verifies that restore candidate staging validates, copies, initializes
+/// and authenticates a backup without modifying the canonical vault.
+/// </summary>
+public sealed class VaultRestoreCandidateStagerTests
+{
+    private const string DocumentContent =
+        "DeskVault restore candidate staging verification payload. " +
+        "This plaintext must remain absent from the staged candidate files.";
+
+    private static readonly string[] ExpectedCandidateDirectories =
+    [
+        "Database",
+    "Documents",
+    "Security"
+    ];
+
+    /// <summary>
+    /// Verifies that a valid encrypted backup produces a fully staged candidate,
+    /// that its encrypted artifacts are preserved, and that candidate staging
+    /// neither modifies the canonical database nor persists document plaintext.
+    /// </summary>
+    [Fact]
+    public async Task StageAsync_WhenBackupIsValid_CreatesVerifiedCandidateWithoutChangingCanonicalVault()
+    {
+        // Arrange
+        await using var fixture =
+            new RestoreCandidateStagerTestFixture();
+
+        string backupDirectory =
+            await fixture.CreateValidBackupAsync(
+                TestContext.Current.CancellationToken);
+
+        byte[] canonicalDatabaseBefore =
+            await File.ReadAllBytesAsync(
+                fixture.DataPaths.DatabasePath,
+                TestContext.Current.CancellationToken);
+
+        byte[] serializedManifest =
+            await File.ReadAllBytesAsync(
+                Path.Combine(
+                    backupDirectory,
+                    VaultBackupStagedSetValidator.ManifestFileName),
+                TestContext.Current.CancellationToken);
+
+        VaultBackupManifest sourceManifest =
+            await VaultBackupStagedSetValidator.ValidateAsync(
+                backupDirectory,
+                serializedManifest,
+                TestContext.Current.CancellationToken);
+
+        // Act
+        VaultRestoreCandidate candidate =
+            await fixture.Services
+                .GetRequiredService<VaultRestoreCandidateStager>()
+                .StageAsync(
+                    backupDirectory,
+                    TestContext.Current.CancellationToken);
+
+        // Assert: candidate database fingerprint
+        // Verify that the stager retained the fingerprint of the
+        // migrated database it returned.
+        Assert.Equal(
+            await VaultRestoreDatabaseFingerprint.ComputeSha256Async(
+                candidate.DatabasePath,
+                TestContext.Current.CancellationToken),
+            candidate.DatabaseSha256);
+
+        // Assert: the candidate is isolated beneath the restore staging root.
+        string expectedRestoreRoot =
+            Path.Combine(
+                fixture.DataPaths.RootDirectory,
+                ".DeskVault-Restore");
+
+        Assert.StartsWith(
+            expectedRestoreRoot + Path.DirectorySeparatorChar,
+            candidate.CandidateDirectory,
+            StringComparison.OrdinalIgnoreCase);
+
+        Assert.True(
+            File.Exists(candidate.DatabasePath));
+
+        Assert.True(
+            Directory.Exists(candidate.DocumentsDirectory));
+
+        Assert.True(
+            Directory.Exists(candidate.SecurityDirectory));
+
+        Assert.Equal(
+            sourceManifest.BackupId,
+            candidate.Manifest.BackupId);
+
+        Assert.Equal(
+            sourceManifest.VaultIdentity,
+            candidate.Manifest.VaultIdentity);
+
+        Assert.NotEqual(
+            Path.GetFullPath(fixture.DataPaths.DatabasePath),
+            Path.GetFullPath(candidate.DatabasePath));
+
+        string candidateOwnershipRecordPath =
+            Path.Combine(
+                candidate.CandidateDirectory,
+                VaultRestoreCandidateStagingOwnershipRecord.OwnershipFileName);
+
+        Assert.False(
+            File.Exists(candidateOwnershipRecordPath));
+
+        // The candidate inventory must contain only the manifest and the
+        // components declared by that manifest, with no extra entries.
+        string[] expectedFiles =
+            [
+                VaultBackupStagedSetValidator.ManifestFileName,
+                .. sourceManifest.Components.Select(
+                    component => component.RelativePath)
+            ];
+
+        string[] actualFiles =
+            [.. Directory.EnumerateFiles(
+                    candidate.CandidateDirectory,
+                    "*",
+                    SearchOption.AllDirectories)
+                .Select(
+                    filePath => NormalizeRelativePath(
+                        candidate.CandidateDirectory,
+                        filePath))
+                .OrderBy(
+                    relativePath => relativePath,
+                    StringComparer.Ordinal)];
+
+        Assert.Equal(
+            expectedFiles.OrderBy(
+                relativePath => relativePath,
+                StringComparer.Ordinal),
+            actualFiles);
+
+        string[] actualDirectories =
+            [.. Directory.EnumerateDirectories(
+                    candidate.CandidateDirectory,
+                    "*",
+                    SearchOption.AllDirectories)
+                .Select(
+                    directoryPath => NormalizeRelativePath(
+                        candidate.CandidateDirectory,
+                        directoryPath))
+                .OrderBy(
+                    relativePath => relativePath,
+                    StringComparer.Ordinal)];
+
+        Assert.Equal(
+            ExpectedCandidateDirectories,
+            actualDirectories);
+
+        // Encrypted document and protected-key artifacts must be copied
+        // byte-for-byte. Database bytes are expected to be initialized/migrated.
+        foreach (VaultBackupComponentDescriptor component
+                 in sourceManifest.Components.Where(
+                     component =>
+                         component.Kind != VaultBackupComponentKind.DatabaseSnapshot))
+        {
+            string sourcePath =
+                Path.Combine(
+                    backupDirectory,
+                    component.RelativePath.Replace(
+                        '/',
+                        Path.DirectorySeparatorChar));
+
+            string candidatePath =
+                Path.Combine(
+                    candidate.CandidateDirectory,
+                    component.RelativePath.Replace(
+                        '/',
+                        Path.DirectorySeparatorChar));
+
+            byte[] sourceBytes =
+                await File.ReadAllBytesAsync(
+                    sourcePath,
+                    TestContext.Current.CancellationToken);
+
+            byte[] candidateBytes =
+                await File.ReadAllBytesAsync(
+                    candidatePath,
+                    TestContext.Current.CancellationToken);
+
+            Assert.Equal(
+                sourceBytes,
+                candidateBytes);
+        }
+
+        // The SQLCipher database must not have the plaintext SQLite file header.
+        byte[] candidateDatabaseBytes =
+            await File.ReadAllBytesAsync(
+                candidate.DatabasePath,
+                TestContext.Current.CancellationToken);
+
+        Assert.False(
+            candidateDatabaseBytes.AsSpan().StartsWith("SQLite format 3"u8));
+
+        // Document decryption and plaintext-hash comparison happen inside the
+        // stager. No complete plaintext document may be present in candidate files.
+        byte[] plaintextMarker =
+            Encoding.UTF8.GetBytes(DocumentContent);
+
+        foreach (string candidateFile in Directory.EnumerateFiles(
+                     candidate.CandidateDirectory,
+                     "*",
+                     SearchOption.AllDirectories))
+        {
+            byte[] fileBytes =
+                await File.ReadAllBytesAsync(
+                    candidateFile,
+                    TestContext.Current.CancellationToken);
+
+            Assert.False(
+                ContainsSequence(fileBytes, plaintextMarker),
+                $"Plaintext document content was found in candidate file '{candidateFile}'.");
+        }
+
+        // Candidate initialization must not change the authoritative database.
+        byte[] canonicalDatabaseAfter =
+            await File.ReadAllBytesAsync(
+                fixture.DataPaths.DatabasePath,
+                TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            canonicalDatabaseBefore,
+            canonicalDatabaseAfter);
+    }
+
+    /// <summary>
+    /// Verifies that a component whose contents no longer match its manifest
+    /// digest is rejected before a restore candidate directory is created.
+    /// </summary>
+    [Fact]
+    public async Task StageAsync_WhenBackupComponentIsTampered_RejectsBeforeCreatingCandidate()
+    {
+        // Arrange
+        await using var fixture =
+            new RestoreCandidateStagerTestFixture();
+
+        string backupDirectory =
+            await fixture.CreateValidBackupAsync(
+                TestContext.Current.CancellationToken);
+
+        string documentArtifactPath =
+            Assert.Single(
+                Directory.EnumerateFiles(
+                    Path.Combine(backupDirectory, "Documents"),
+                    "*",
+                    SearchOption.TopDirectoryOnly));
+
+        byte[] tamperedArtifact =
+            await File.ReadAllBytesAsync(
+                documentArtifactPath,
+                TestContext.Current.CancellationToken);
+
+        Assert.NotEmpty(tamperedArtifact);
+
+        tamperedArtifact[0] ^= 0x01;
+
+        await File.WriteAllBytesAsync(
+            documentArtifactPath,
+            tamperedArtifact,
+            TestContext.Current.CancellationToken);
+
+        // Act
+        await Assert.ThrowsAsync<InvalidDataException>(
+            () => fixture.Services
+                .GetRequiredService<VaultRestoreCandidateStager>()
+                .StageAsync(
+                    backupDirectory,
+                    TestContext.Current.CancellationToken));
+
+        // Assert: source validation precedes creation of the shared restore root.
+        Assert.False(
+            Directory.Exists(
+                Path.Combine(
+                    fixture.DataPaths.RootDirectory,
+                    ".DeskVault-Restore")));
+    }
+
+    /// <summary>
+    /// Verifies that unexpected files in a backup set are rejected by the
+    /// exact-inventory validator before candidate staging begins.
+    /// </summary>
+    [Fact]
+    public async Task StageAsync_WhenBackupContainsUnexpectedFile_RejectsBeforeCreatingCandidate()
+    {
+        // Arrange
+        await using var fixture =
+            new RestoreCandidateStagerTestFixture();
+
+        string backupDirectory =
+            await fixture.CreateValidBackupAsync(
+                TestContext.Current.CancellationToken);
+
+        string unexpectedFilePath =
+            Path.Combine(
+                backupDirectory,
+                "unexpected.txt");
+
+        await File.WriteAllTextAsync(
+            unexpectedFilePath,
+            "This file is not declared by the backup manifest.",
+            TestContext.Current.CancellationToken);
+
+        // Act
+        await Assert.ThrowsAsync<InvalidDataException>(
+            () => fixture.Services
+                .GetRequiredService<VaultRestoreCandidateStager>()
+                .StageAsync(
+                    backupDirectory,
+                    TestContext.Current.CancellationToken));
+
+        // Assert
+        Assert.False(
+            Directory.Exists(
+                Path.Combine(
+                    fixture.DataPaths.RootDirectory,
+                    ".DeskVault-Restore")));
+    }
+
+    /// <summary>
+    /// Verifies that a failure during recovered-key processing clears both
+    /// protected-artifact buffers and removes only the candidate directory
+    /// created by the failed staging operation.
+    /// </summary>
+    [Fact]
+    public async Task StageAsync_WhenKeyRecoveryFails_ClearsProtectedBuffersAndRemovesOwnedCandidate()
+    {
+        // Arrange
+        await using var fixture =
+            new RestoreCandidateStagerTestFixture();
+
+        string backupDirectory =
+            await fixture.CreateValidBackupAsync(
+                TestContext.Current.CancellationToken);
+
+        ReadOnlyMemory<byte> observedDocumentKeyArtifact =
+            ReadOnlyMemory<byte>.Empty;
+
+        ReadOnlyMemory<byte> observedDatabaseKeyArtifact =
+            ReadOnlyMemory<byte>.Empty;
+
+        Mock<IVaultKeyRecoveryService> keyRecoveryService =
+            new(MockBehavior.Strict);
+
+        keyRecoveryService
+            .Setup(service => service.Recover(
+                It.IsAny<VaultBackupManifest>(),
+                It.IsAny<ReadOnlyMemory<byte>>(),
+                It.IsAny<ReadOnlyMemory<byte>>(),
+                It.IsAny<CancellationToken>()))
+            .Callback<
+                VaultBackupManifest,
+                ReadOnlyMemory<byte>,
+                ReadOnlyMemory<byte>,
+                CancellationToken>(
+                (_, documentKeyArtifact, databaseKeyArtifact, _) =>
+                {
+                    observedDocumentKeyArtifact = documentKeyArtifact;
+                    observedDatabaseKeyArtifact = databaseKeyArtifact;
+                })
+            .Throws(
+                new CryptographicException(
+                    "The test recovery service deliberately rejects the protected key artifacts."));
+
+        VaultRestoreCandidateStager stager =
+            CreateStager(
+                fixture,
+                keyRecoveryService.Object);
+
+        string restoreStagingRoot =
+            Path.Combine(
+                fixture.DataPaths.RootDirectory,
+                ".DeskVault-Restore");
+
+        byte[] canonicalDatabaseBefore =
+            await File.ReadAllBytesAsync(
+                fixture.DataPaths.DatabasePath,
+                TestContext.Current.CancellationToken);
+
+        // Act
+        await Assert.ThrowsAsync<CryptographicException>(
+            () => stager.StageAsync(
+                backupDirectory,
+                TestContext.Current.CancellationToken));
+
+        // Assert: the recovery service received both buffers, and the stager
+        // cleared the original arrays after the recovery call failed.
+        Assert.NotEmpty(
+            observedDocumentKeyArtifact.ToArray());
+
+        Assert.NotEmpty(
+            observedDatabaseKeyArtifact.ToArray());
+
+        Assert.All(
+            observedDocumentKeyArtifact.ToArray(),
+            value => Assert.Equal((byte)0, value));
+
+        Assert.All(
+            observedDatabaseKeyArtifact.ToArray(),
+            value => Assert.Equal((byte)0, value));
+
+        keyRecoveryService.Verify(
+            service => service.Recover(
+                It.IsAny<VaultBackupManifest>(),
+                It.IsAny<ReadOnlyMemory<byte>>(),
+                It.IsAny<ReadOnlyMemory<byte>>(),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        // The shared restore parent may remain, but the failed operation's
+        // candidate directory and files must have been removed.
+        Assert.False(
+            Directory.Exists(restoreStagingRoot));
+
+        byte[] canonicalDatabaseAfter =
+            await File.ReadAllBytesAsync(
+                fixture.DataPaths.DatabasePath,
+                TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            canonicalDatabaseBefore,
+            canonicalDatabaseAfter);
+    }
+
+    /// <summary>
+    /// Verifies that cancellation immediately after successful key recovery
+    /// disposes both recovered keys, clears the protected input buffers and
+    /// removes the candidate directory created by the interrupted operation.
+    /// </summary>
+    [Fact]
+    public async Task StageAsync_WhenCancelledAfterKeyRecovery_ClearsKeyMaterialAndRemovesOwnedCandidate()
+    {
+        // Arrange
+        await using var fixture =
+            new RestoreCandidateStagerTestFixture();
+
+        string backupDirectory =
+            await fixture.CreateValidBackupAsync(
+                TestContext.Current.CancellationToken);
+
+        using var cancellationTokenSource =
+            new CancellationTokenSource();
+
+        IVaultKeyRecoveryService actualRecoveryService =
+            fixture.Services.GetRequiredService<IVaultKeyRecoveryService>();
+
+        ReadOnlyMemory<byte> observedDocumentKeyArtifact =
+            ReadOnlyMemory<byte>.Empty;
+
+        ReadOnlyMemory<byte> observedDatabaseKeyArtifact =
+            ReadOnlyMemory<byte>.Empty;
+
+        EncryptionKeyMaterial? observedDocumentKey = null;
+        EncryptionKeyMaterial? observedDatabaseKey = null;
+
+        Mock<IVaultKeyRecoveryService> keyRecoveryService =
+            new(MockBehavior.Strict);
+
+        keyRecoveryService
+            .Setup(service => service.Recover(
+                It.IsAny<VaultBackupManifest>(),
+                It.IsAny<ReadOnlyMemory<byte>>(),
+                It.IsAny<ReadOnlyMemory<byte>>(),
+                It.IsAny<CancellationToken>()))
+            .Returns((
+                VaultBackupManifest manifest,
+                ReadOnlyMemory<byte> documentKeyArtifact,
+                ReadOnlyMemory<byte> databaseKeyArtifact,
+                CancellationToken cancellationToken) =>
+            {
+                observedDocumentKeyArtifact = documentKeyArtifact;
+                observedDatabaseKeyArtifact = databaseKeyArtifact;
+
+                VaultKeyRecoveryMaterial recoveredKeys =
+                    actualRecoveryService.Recover(
+                        manifest,
+                        documentKeyArtifact,
+                        databaseKeyArtifact,
+                        cancellationToken);
+
+                observedDocumentKey =
+                    recoveredKeys.DocumentKey;
+
+                observedDatabaseKey =
+                    recoveredKeys.DatabaseKey;
+
+                // Cause the stager's next cancellation boundary to run after
+                // it owns the recovery result and before candidate DB migration.
+                cancellationTokenSource.Cancel();
+
+                return recoveredKeys;
+            });
+
+        VaultRestoreCandidateStager stager =
+            CreateStager(
+                fixture,
+                keyRecoveryService.Object);
+
+        string restoreStagingRoot =
+            Path.Combine(
+                fixture.DataPaths.RootDirectory,
+                ".DeskVault-Restore");
+
+        // Act
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => stager.StageAsync(
+                backupDirectory,
+                cancellationTokenSource.Token));
+
+        // Assert: successful recovery material must have been disposed by the
+        // stager, and the protected source buffers must have been cleared.
+        Assert.NotNull(observedDocumentKey);
+        Assert.NotNull(observedDatabaseKey);
+
+        Assert.All(
+            observedDocumentKey!.KeyBytes,
+            value => Assert.Equal((byte)0, value));
+
+        Assert.All(
+            observedDatabaseKey!.KeyBytes,
+            value => Assert.Equal((byte)0, value));
+
+        Assert.NotEmpty(
+            observedDocumentKeyArtifact.ToArray());
+
+        Assert.NotEmpty(
+            observedDatabaseKeyArtifact.ToArray());
+
+        Assert.All(
+            observedDocumentKeyArtifact.ToArray(),
+            value => Assert.Equal((byte)0, value));
+
+        Assert.All(
+            observedDatabaseKeyArtifact.ToArray(),
+            value => Assert.Equal((byte)0, value));
+
+        Assert.False(
+            Directory.Exists(restoreStagingRoot));
+
+        keyRecoveryService.Verify(
+            service => service.Recover(
+                It.IsAny<VaultBackupManifest>(),
+                It.IsAny<ReadOnlyMemory<byte>>(),
+                It.IsAny<ReadOnlyMemory<byte>>(),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    /// <summary>
+    /// Verifies that a backup source nested within the canonical vault is
+    /// rejected instead of being treated as an independent restore source.
+    /// </summary>
+    [Fact]
+    public async Task StageAsync_WhenBackupSourceIsInsideCanonicalVault_RejectsSource()
+    {
+        // Arrange
+        await using var fixture =
+            new RestoreCandidateStagerTestFixture();
+
+        string nestedBackupDirectory =
+            Path.Combine(
+                fixture.DataPaths.RootDirectory,
+                "Backups",
+                "NestedBackup");
+
+        Directory.CreateDirectory(
+            nestedBackupDirectory);
+
+        // Act
+        await Assert.ThrowsAsync<InvalidDataException>(
+            () => fixture.Services
+                .GetRequiredService<VaultRestoreCandidateStager>()
+                .StageAsync(
+                    nestedBackupDirectory,
+                    TestContext.Current.CancellationToken));
+
+        // Assert
+        Assert.False(
+            Directory.Exists(
+                Path.Combine(
+                    fixture.DataPaths.RootDirectory,
+                    ".DeskVault-Restore")));
+    }
+
+    /// <summary>
+    /// Verifies that cancellation requested before staging prevents all
+    /// source inspection and candidate filesystem changes.
+    /// </summary>
+    [Fact]
+    public async Task StageAsync_WhenAlreadyCancelled_DoesNotCreateRestoreStagingEntries()
+    {
+        // Arrange
+        await using var fixture =
+            new RestoreCandidateStagerTestFixture();
+
+        using var cancellationTokenSource =
+            new CancellationTokenSource();
+
+        cancellationTokenSource.Cancel();
+
+        // Act
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => fixture.Services
+                .GetRequiredService<VaultRestoreCandidateStager>()
+                .StageAsync(
+                    fixture.BackupDestinationDirectory,
+                    cancellationTokenSource.Token));
+
+        // Assert
+        Assert.False(
+            Directory.Exists(
+                Path.Combine(
+                    fixture.DataPaths.RootDirectory,
+                    ".DeskVault-Restore")));
+    }
+
+    /// <summary>
+    /// Verifies that a successfully transferred candidate can be discarded
+    /// using its exact staging ownership and that its exclusively created
+    /// empty shared parent is removed.
+    /// </summary>
+    [Fact]
+    public async Task TryDiscard_WhenCandidateWasStaged_RemovesOwnedCandidateAndCreatedEmptyRoot()
+    {
+        // Arrange
+        await using var fixture =
+            new RestoreCandidateStagerTestFixture();
+
+        string backupDirectory =
+            await fixture.CreateValidBackupAsync(
+                TestContext.Current.CancellationToken);
+
+        VaultRestoreCandidateStager stager =
+            fixture.Services.GetRequiredService<VaultRestoreCandidateStager>();
+
+        VaultRestoreCandidate candidate =
+            await stager.StageAsync(
+                backupDirectory,
+                TestContext.Current.CancellationToken);
+
+        string restoreStagingRoot =
+            Path.Combine(
+                fixture.DataPaths.RootDirectory,
+                ".DeskVault-Restore");
+
+        Assert.True(Directory.Exists(candidate.CandidateDirectory));
+        Assert.True(Directory.Exists(restoreStagingRoot));
+
+        // Act
+        bool discarded =
+            stager.TryDiscard(candidate);
+
+        // Assert
+        Assert.True(discarded);
+        Assert.False(Directory.Exists(candidate.CandidateDirectory));
+        Assert.False(Directory.Exists(restoreStagingRoot));
+
+        // Discarding a candidate must not alter its published source backup.
+        Assert.True(Directory.Exists(backupDirectory));
+        Assert.True(File.Exists(
+            Path.Combine(
+                backupDirectory,
+                VaultBackupStagedSetValidator.ManifestFileName)));
+    }
+
+    /// <summary>
+    /// Verifies that a pre-existing shared staging parent is not removed
+    /// when candidate cleanup succeeds.
+    /// </summary>
+    [Fact]
+    public async Task TryDiscard_WhenSharedRootPredatesCandidate_LeavesSharedRootInPlace()
+    {
+        // Arrange
+        await using var fixture =
+            new RestoreCandidateStagerTestFixture();
+
+        string restoreStagingRoot =
+            Path.Combine(
+                fixture.DataPaths.RootDirectory,
+                ".DeskVault-Restore");
+
+        Directory.CreateDirectory(restoreStagingRoot);
+
+        string backupDirectory =
+            await fixture.CreateValidBackupAsync(
+                TestContext.Current.CancellationToken);
+
+        VaultRestoreCandidateStager stager =
+            fixture.Services.GetRequiredService<VaultRestoreCandidateStager>();
+
+        VaultRestoreCandidate candidate =
+            await stager.StageAsync(
+                backupDirectory,
+                TestContext.Current.CancellationToken);
+
+        // Act
+        bool discarded =
+            stager.TryDiscard(candidate);
+
+        // Assert
+        Assert.True(discarded);
+        Assert.False(Directory.Exists(candidate.CandidateDirectory));
+        Assert.True(Directory.Exists(restoreStagingRoot));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(restoreStagingRoot));
+    }
+
+    /// <summary>
+    /// Verifies that an unexpected entry prevents complete candidate removal
+    /// and is never recursively deleted by candidate cleanup.
+    /// </summary>
+    [Fact]
+    public async Task TryDiscard_WhenCandidateContainsUnexpectedEntry_LeavesUnexpectedEntryUntouched()
+    {
+        // Arrange
+        await using var fixture =
+            new RestoreCandidateStagerTestFixture();
+
+        string backupDirectory =
+            await fixture.CreateValidBackupAsync(
+                TestContext.Current.CancellationToken);
+
+        VaultRestoreCandidateStager stager =
+            fixture.Services.GetRequiredService<VaultRestoreCandidateStager>();
+
+        VaultRestoreCandidate candidate =
+            await stager.StageAsync(
+                backupDirectory,
+                TestContext.Current.CancellationToken);
+
+        string unexpectedFilePath =
+            Path.Combine(
+                candidate.CandidateDirectory,
+                "unexpected-cleanup-entry.txt");
+
+        await File.WriteAllTextAsync(
+            unexpectedFilePath,
+            "This entry was not created by candidate staging.",
+            TestContext.Current.CancellationToken);
+
+        // Act
+        bool discarded =
+            stager.TryDiscard(candidate);
+
+        // Assert
+        Assert.False(discarded);
+        Assert.True(Directory.Exists(candidate.CandidateDirectory));
+        Assert.True(File.Exists(unexpectedFilePath));
+        Assert.Equal(
+            "This entry was not created by candidate staging.",
+            await File.ReadAllTextAsync(
+                unexpectedFilePath,
+                TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>
+    /// Creates a stager using the fixture's real filesystem, database and
+    /// logging dependencies with the supplied recovery capability.
+    /// </summary>
+    private static VaultRestoreCandidateStager CreateStager(
+        RestoreCandidateStagerTestFixture fixture,
+        IVaultKeyRecoveryService keyRecoveryService)
+    {
+        ArgumentNullException.ThrowIfNull(fixture);
+        ArgumentNullException.ThrowIfNull(keyRecoveryService);
+
+        return new VaultRestoreCandidateStager(
+            fixture.Services.GetRequiredService<CanonicalVaultDirectoryResolver>(),
+            keyRecoveryService,
+            fixture.Services.GetRequiredService<CandidateVaultDatabaseInitializer>(),
+            fixture.Services.GetRequiredService<EncryptedDeskVaultDbContextFactory>(),
+            fixture.Services.GetRequiredService<ILogger<DocumentEncryptionService>>(),
+            fixture.Services.GetRequiredService<ILogger<VaultRestoreCandidateStager>>());
+    }
+
+    /// <summary>
+    /// Normalizes a filesystem path relative to a candidate root to the
+    /// forward-slash representation used by backup manifest component paths.
+    /// </summary>
+    private static string NormalizeRelativePath(
+        string rootDirectory,
+        string path)
+    {
+        return Path.GetRelativePath(
+                rootDirectory,
+                path)
+            .Replace(
+                Path.DirectorySeparatorChar,
+                '/');
+    }
+
+    /// <summary>
+    /// Determines whether a byte sequence occurs within another byte sequence.
+    /// </summary>
+    private static bool ContainsSequence(
+        byte[] source,
+        byte[] value)
+    {
+        if (value.Length == 0)
+        {
+            return true;
+        }
+
+        if (value.Length > source.Length)
+        {
+            return false;
+        }
+
+        for (int offset = 0;
+             offset <= source.Length - value.Length;
+             offset++)
+        {
+            if (source.AsSpan(
+                    offset,
+                    value.Length)
+                .SequenceEqual(value))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Owns the isolated canonical vault, import source, backup destination
+    /// and production dependency-injection provider used by one test.
+    /// </summary>
+    private sealed class RestoreCandidateStagerTestFixture : IAsyncDisposable
+    {
+        private readonly string _temporaryRoot;
+        private readonly ServiceProvider _serviceProvider;
+
+        /// <summary>
+        /// Initializes an isolated test vault and authenticates its
+        /// application security session for production key recovery.
+        /// </summary>
+        public RestoreCandidateStagerTestFixture()
+        {
+            _temporaryRoot =
+                Path.Combine(
+                    Path.GetTempPath(),
+                    nameof(VaultRestoreCandidateStagerTests),
+                    Guid.NewGuid().ToString("N"));
+
+            RootDirectory =
+                Path.Combine(
+                    _temporaryRoot,
+                    "Vault");
+
+            BackupDestinationDirectory =
+                Path.Combine(
+                    _temporaryRoot,
+                    "Backups");
+
+            SourceDirectory =
+                Path.Combine(
+                    _temporaryRoot,
+                    "Source");
+
+            Directory.CreateDirectory(RootDirectory);
+            Directory.CreateDirectory(BackupDestinationDirectory);
+            Directory.CreateDirectory(SourceDirectory);
+
+            DataPaths =
+                new DeskVaultDataPaths(
+                    RootDirectory);
+
+            var services =
+                new ServiceCollection();
+
+            services.AddLogging();
+
+            IConfiguration configuration =
+                new ConfigurationBuilder()
+                    .Build();
+
+            services.AddSingleton(DataPaths);
+
+            services.AddSingleton(
+                new DocumentProcessingOptions());
+
+            services.AddApplication();
+
+            services.AddInfrastructure(
+                configuration);
+
+            _serviceProvider =
+                services.BuildServiceProvider();
+
+            AuthenticateSession(
+                _serviceProvider.GetRequiredService<IApplicationSecuritySession>());
+        }
+
+        /// <summary>
+        /// Gets the isolated canonical vault root directory.
+        /// </summary>
+        public string RootDirectory { get; }
+
+        /// <summary>
+        /// Gets the directory into which the fixture publishes a completed backup.
+        /// </summary>
+        public string BackupDestinationDirectory { get; }
+
+        /// <summary>
+        /// Gets the directory containing the temporary source document.
+        /// </summary>
+        public string SourceDirectory { get; }
+
+        /// <summary>
+        /// Gets the configured canonical vault paths.
+        /// </summary>
+        public DeskVaultDataPaths DataPaths { get; }
+
+        /// <summary>
+        /// Gets the production service provider used by the test.
+        /// </summary>
+        public ServiceProvider Services =>
+            _serviceProvider;
+
+        /// <summary>
+        /// Initializes the canonical vault, imports one document, and creates
+        /// a complete backup set using the production backup service.
+        /// </summary>
+        public async Task<string> CreateValidBackupAsync(
+            CancellationToken cancellationToken)
+        {
+            await _serviceProvider
+                .GetRequiredService<DatabaseInitializer>()
+                .InitializeAsync(
+                    cancellationToken);
+
+            string sourceFilePath =
+                Path.Combine(
+                    SourceDirectory,
+                    "restore-candidate-stager-test.txt");
+
+            await File.WriteAllTextAsync(
+                sourceFilePath,
+                DocumentContent,
+                cancellationToken);
+
+            ImportDocumentResult importResult =
+                await _serviceProvider
+                    .GetRequiredService<ImportDocumentHandler>()
+                    .HandleAsync(
+                        new ImportDocumentCommand(
+                            sourceFilePath,
+                            "Restore Candidate Stager Test"),
+                        cancellationToken);
+
+            Assert.Equal(
+                ImportDocumentResultStatus.Success,
+                importResult.Status);
+
+            Assert.NotNull(
+                importResult.DocumentId);
+
+            CreateVaultBackupResult backupResult =
+                await _serviceProvider
+                    .GetRequiredService<IVaultBackupService>()
+                    .CreateAsync(
+                        BackupDestinationDirectory,
+                        cancellationToken);
+
+            Assert.Equal(
+                CreateVaultBackupResultStatus.Completed,
+                backupResult.Status);
+
+            Assert.NotNull(
+                backupResult.BackupId);
+
+            string backupDirectory =
+                Assert.IsType<string>(
+                    backupResult.BackupDirectoryPath);
+
+            Assert.True(
+                Directory.Exists(backupDirectory));
+
+            return backupDirectory;
+        }
+
+        /// <inheritdoc />
+        public async ValueTask DisposeAsync()
+        {
+            await _serviceProvider.DisposeAsync();
+
+            if (Directory.Exists(_temporaryRoot))
+            {
+                Directory.Delete(
+                    _temporaryRoot,
+                    recursive: true);
+            }
+        }
+
+        /// <summary>
+        /// Completes a successful authentication transition for the isolated
+        /// application security session used by the fixture.
+        /// </summary>
+        private static void AuthenticateSession(
+            IApplicationSecuritySession securitySession)
+        {
+            ApplicationSecuritySessionAttempt attempt =
+                securitySession.BeginAuthentication();
+
+            Assert.True(
+                securitySession.TryCompleteAuthentication(
+                    attempt,
+                    ApplicationAuthenticationOutcome.Succeeded));
+        }
+    }
+}

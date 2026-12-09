@@ -3,6 +3,7 @@ using DeskVault.Infrastructure.Backup;
 using DeskVault.Infrastructure.Persistence;
 using DeskVault.Infrastructure.Persistence.Context;
 using DeskVault.Infrastructure.Repositories;
+using DeskVault.Infrastructure.Restore;
 using DeskVault.Infrastructure.Security.Authentication;
 using DeskVault.Infrastructure.Security.Workstation;
 using DeskVault.Infrastructure.Services;
@@ -18,6 +19,14 @@ namespace DeskVault.Infrastructure;
 /// Registers Infrastructure implementations and their application-facing
 /// capabilities with the dependency injection container.
 /// </summary>
+/// <remarks>
+/// Infrastructure registrations preserve the separation between application
+/// contracts, persistence, security, backup and restore orchestration.
+///
+/// Restore components are registered individually so preparation, promotion,
+/// post-promotion verification and rollback retain their distinct
+/// responsibilities while sharing the configured vault dependencies.
+/// </remarks>
 public static class DependencyInjection
 {
     /// <summary>
@@ -38,6 +47,7 @@ public static class DependencyInjection
     {
         SqliteProviderBootstrap.EnsureInitialized();
 
+        // Application information and workstation authentication.
         services.AddSingleton<IApplicationInfoService, ApplicationInfoService>();
 
         services.AddSingleton<IWindowsHelloPlatformApi, WindowsHelloPlatformApi>();
@@ -56,6 +66,14 @@ public static class DependencyInjection
 
         services.AddSingleton<IDocumentArtifactCoordinator, DocumentArtifactCoordinator>();
 
+        // Whole-vault shared/exclusive maintenance coordination.
+        // Normal active-vault use acquires shared participation. Restore
+        // and interrupted-restore recovery require exclusive ownership.
+        services.AddSingleton<VaultMaintenanceLeasePathResolver>();
+
+        services.AddSingleton<IVaultMaintenanceCoordinator, VaultMaintenanceCoordinator>();
+
+        // Vault backup capture and validation.
         services.AddSingleton<DocumentArtifactPathResolver>();
 
         services.AddSingleton<EncryptedSqliteDatabaseSnapshotService>();
@@ -66,8 +84,17 @@ public static class DependencyInjection
 
         services.AddSingleton<IVaultBackupService, VaultBackupService>();
 
-        services.AddSingleton<IDbContextFactory<DeskVaultDbContext>, EncryptedDeskVaultDbContextFactory>();
+        // The concrete encrypted context factory and its application-facing
+        // factory contract share one singleton instance. Restore candidate
+        // operations use its explicit-path overload with recovered key material.
+        services.AddSingleton<EncryptedDeskVaultDbContextFactory>();
 
+        services.AddSingleton<IDbContextFactory<DeskVaultDbContext>>(
+            serviceProvider =>
+                serviceProvider.GetRequiredService<
+                    EncryptedDeskVaultDbContextFactory>());
+
+        // Canonical vault initialization.
         services.AddSingleton<VaultInitializationCoordinator>();
 
         services.AddSingleton<DatabaseInitializer>();
@@ -78,6 +105,9 @@ public static class DependencyInjection
 
         services.AddSingleton<IHashService, Sha256HashService>();
 
+        // Strict document-key retrieval and separate provisioning capability.
+        // Normal retrieval is authorized by the current application security
+        // session and does not implicitly provision a replacement key.
         services.AddSingleton<IEncryptionKeyService>(
             serviceProvider =>
             {
@@ -93,6 +123,9 @@ public static class DependencyInjection
 
         services.AddSingleton<IEncryptionKeyProvisioningService, WindowsEncryptionKeyProvisioningService>();
 
+        // Strict database-key retrieval and separate provisioning capability.
+        // Candidate restore initialization and verification must use recovered
+        // database keys instead of invoking normal canonical-key provisioning.
         services.AddSingleton<IDatabaseEncryptionKeyService>(
             serviceProvider =>
             {
@@ -108,6 +141,9 @@ public static class DependencyInjection
 
         services.AddSingleton<IDatabaseEncryptionKeyProvisioningService, WindowsDatabaseEncryptionKeyProvisioningService>();
 
+        // Publish only the session-authorized vault key recovery capability.
+        // The raw Windows implementation remains local to this factory and
+        // is never registered as a separately resolvable service.
         services.AddSingleton<IVaultKeyRecoveryService>(
             serviceProvider =>
             {
@@ -116,18 +152,87 @@ public static class DependencyInjection
                         serviceProvider.GetRequiredService<
                             ILogger<WindowsVaultKeyRecoveryService>>());
 
-                // Publish only the session-authorized recovery capability.
-                // The raw Windows implementation remains local to this factory
-                // and is never registered as a separately resolvable service.
                 return new SessionAuthorizedVaultKeyRecoveryService(
                     innerService,
                     serviceProvider.GetRequiredService<IApplicationSecuritySession>());
             });
 
+        // Candidate database initialization and restore staging.
+        // Candidate initialization reuses the existing migration and backfill
+        // implementations without invoking canonical key provisioning.
         services.AddSingleton<IDatabaseFormatDetector, SqliteDatabaseFormatDetector>();
+
+        services.AddSingleton<CandidateVaultDatabaseInitializer>();
 
         services.AddSingleton<IDatabaseEncryptionMigrator, SqliteDatabaseEncryptionMigrator>();
 
+        services.AddSingleton<VaultRestoreCandidateStager>(
+            serviceProvider =>
+                new VaultRestoreCandidateStager(
+                    serviceProvider.GetRequiredService<CanonicalVaultDirectoryResolver>(),
+                    serviceProvider.GetRequiredService<IVaultKeyRecoveryService>(),
+                    serviceProvider.GetRequiredService<CandidateVaultDatabaseInitializer>(),
+                    serviceProvider.GetRequiredService<EncryptedDeskVaultDbContextFactory>(),
+                    serviceProvider.GetRequiredService<Microsoft.Extensions.Logging.ILogger<DocumentEncryptionService>>(),
+                    serviceProvider.GetRequiredService<Microsoft.Extensions.Logging.ILogger<VaultRestoreCandidateStager>>(),
+                    serviceProvider.GetRequiredService<IVaultRestoreCheckpoint>()));
+
+        // Both registrations resolve to the same candidate-stager instance.
+        // The operation preparer uses the application-facing staging contract.
+        services.AddSingleton<IVaultRestoreCandidateStager>(
+            serviceProvider =>
+                serviceProvider.GetRequiredService<VaultRestoreCandidateStager>());
+
+        // Production restore uses a no-op checkpoint. Process-host tests can
+        // replace this default before Infrastructure composition to pause at
+        // exact durable and physical-operation boundaries.
+        services.TryAddSingleton<
+            IVaultRestoreCheckpoint,
+            NoOpVaultRestoreCheckpoint>();
+        // Durable restore journal and deterministic operation paths.
+        // The journal store is shared by preparation, promotion and rollback.
+        services.AddSingleton<VaultRestoreJournalStore>(
+            serviceProvider =>
+                new VaultRestoreJournalStore(
+                    serviceProvider.GetRequiredService<CanonicalVaultDirectoryResolver>(),
+                    serviceProvider.GetRequiredService<IVaultRestoreCheckpoint>()));
+
+        services.AddSingleton<VaultRestoreOperationPathResolver>();
+
+        // Preparation cleanup is shared by in-process failure handling and startup recovery.
+        services.AddSingleton<VaultRestorePreparationCleanupExecutor>();
+        services.AddSingleton<IVaultRestorePreparationCleanupExecutor>(
+            serviceProvider =>
+                serviceProvider.GetRequiredService<VaultRestorePreparationCleanupExecutor>());
+
+        // Terminal cleanup resumes only after a durable Committed or RolledBack decision.
+        services.AddSingleton<VaultRestoreTerminalCleanupExecutor>();
+
+        // Restore preparation captures and stages both the requested candidate
+        // and the previous authoritative state before canonical promotion.
+        services.AddSingleton<VaultRestoreOperationPreparer>();
+
+        // Journaled authority transition components.
+        // The caller retains exclusive maintenance ownership throughout
+        // promotion, post-promotion verification and any required rollback.
+        services.AddSingleton<VaultRestoreComponentPromotionCoordinator>();
+
+        services.AddSingleton<VaultRestorePostPromotionVerifier>();
+
+        services.AddSingleton<VaultRestoreRollbackCoordinator>();
+
+        // Application-facing restore capability.
+        // The orchestrator composes preparation, promotion, verification
+        // and rollback, and reports success only after durable commit.
+        services.AddSingleton<IVaultRestoreService, VaultRestoreService>();
+
+        // Normal active-vault admission.
+        // A process receives its shared lease only after startup has
+        // inspected the restore journal and recovered any interrupted
+        // nonterminal restore operation.
+        services.AddSingleton<IVaultActiveUseAdmissionService, VaultRestoreStartupRecoveryCoordinator>();
+
+        // Existing storage, encryption and repository services.
         services.AddSingleton<IStorageService, FileSystemStorageService>();
 
         services.AddSingleton<DocumentEncryptionService>();

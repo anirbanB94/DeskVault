@@ -228,7 +228,9 @@ internal static class HostConfigurator
                     cancellationToken =>
                         provider
                             .GetRequiredService<DatabaseInitializer>()
-                            .InitializeAsync(cancellationToken)));
+                            .InitializeAsync(cancellationToken),
+                    provider.GetRequiredService<
+                        IVaultActiveUseAdmissionService>()));
 
         services.AddTransient<StartupAuthenticationForm>();
         services.AddTransient<MainForm>();
