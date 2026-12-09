@@ -24,6 +24,8 @@ internal sealed class ProcessHostClient : IDisposable, IAsyncDisposable
     private readonly Process _process;
     private readonly TaskCompletionSource<string?> _firstStandardOutputLine =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<string?> _secondStandardOutputLine =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task _standardOutputDrainTask;
     private readonly Task _standardErrorDrainTask;
     private readonly BoundedDiagnosticBuffer _additionalStandardOutput =
@@ -232,6 +234,79 @@ internal sealed class ProcessHostClient : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
+    /// Waits for the second stdout line and requires it to be the exact
+    /// readiness signal. This supports process-host operations that first
+    /// pause at a checkpoint and subsequently report completed admission.
+    /// </summary>
+    /// <param name="timeout">Maximum time allowed for the additional readiness signal.</param>
+    /// <param name="cancellationToken">Cancels the readiness wait.</param>
+    public async Task WaitForAdditionalReadyAsync(
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
+
+        Task exitTask = _process.WaitForExitAsync(cancellationToken);
+        Task timeoutTask = Task.Delay(timeout, cancellationToken);
+
+        Task completedTask =
+            await Task.WhenAny(
+                _secondStandardOutputLine.Task,
+                exitTask,
+                timeoutTask).WaitAsync(
+                    cancellationToken).ConfigureAwait(false);
+
+        if (completedTask == _secondStandardOutputLine.Task)
+        {
+            string? line =
+                await _secondStandardOutputLine.Task.ConfigureAwait(false);
+
+            if (string.Equals(
+                    line,
+                    ReadySignal,
+                    StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            if (line is null && _process.HasExited)
+            {
+                await Task.WhenAll(
+                    _standardOutputDrainTask,
+                    _standardErrorDrainTask).ConfigureAwait(false);
+            }
+
+            string processState =
+                _process.HasExited
+                    ? $"Exit code: {_process.ExitCode}."
+                    : "The process remained alive after closing stdout.";
+
+            throw new InvalidOperationException(
+                $"The process host did not emit the additional readiness response " +
+                $"(received: '{line ?? "<end-of-stream>"}'). {processState} {GetDiagnostics()}");
+        }
+
+        if (completedTask == exitTask)
+        {
+            await Task.WhenAll(
+                _standardOutputDrainTask,
+                _standardErrorDrainTask).ConfigureAwait(false);
+
+            throw new InvalidOperationException(
+                "The process host exited before emitting its additional readiness response. " +
+                $"Exit code: {_process.ExitCode}. {GetDiagnostics()}");
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        throw new TimeoutException(
+            $"The process host (PID {_process.Id}) did not emit the additional " +
+            $"readiness signal within {timeout.TotalSeconds:0.###} seconds. {GetDiagnostics()}");
+    }
+
+    /// <summary>
     /// Sends the exact graceful-release command over redirected stdin.
     /// This method does not wait for process termination or impose cleanup policy.
     /// </summary>
@@ -255,6 +330,7 @@ internal sealed class ProcessHostClient : IDisposable, IAsyncDisposable
     private async Task DrainStandardOutputAsync()
     {
         bool isFirstLine = true;
+        bool isSecondLine = true;
 
         try
         {
@@ -268,6 +344,12 @@ internal sealed class ProcessHostClient : IDisposable, IAsyncDisposable
                 }
                 else
                 {
+                    if (isSecondLine)
+                    {
+                        isSecondLine = false;
+                        _secondStandardOutputLine.TrySetResult(line);
+                    }
+
                     _additionalStandardOutput.Append(line);
                     _additionalStandardOutput.Append(Environment.NewLine);
                 }
@@ -277,10 +359,16 @@ internal sealed class ProcessHostClient : IDisposable, IAsyncDisposable
             {
                 _firstStandardOutputLine.TrySetResult(null);
             }
+
+            if (isSecondLine)
+            {
+                _secondStandardOutputLine.TrySetResult(null);
+            }
         }
         catch (Exception exception)
         {
             _firstStandardOutputLine.TrySetException(exception);
+            _secondStandardOutputLine.TrySetException(exception);
         }
     }
 

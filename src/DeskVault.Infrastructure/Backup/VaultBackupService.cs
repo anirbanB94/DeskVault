@@ -1,5 +1,5 @@
 using DeskVault.Application.Interfaces;
-using DeskVault.Application.VaultBackup.Commands.CreateVaultBackup;
+using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
 using DeskVault.Infrastructure.Persistence;
 using DeskVault.Infrastructure.Services;
 using DeskVault.Shared.Extensions;
@@ -86,10 +86,43 @@ public sealed partial class VaultBackupService : IVaultBackupService
     }
 
     /// <inheritdoc />
-    public async Task<CreateVaultBackupResult> CreateAsync(
+    public Task<CreateVaultBackupResult> CreateAsync(
         string destinationDirectory,
         CancellationToken cancellationToken = default)
     {
+        return CreateWithIdAsync(
+            destinationDirectory,
+            Guid.NewGuid(),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Creates and publishes a complete backup using the supplied stable identity.
+    /// </summary>
+    /// <param name="destinationDirectory">
+    /// The existing parent directory under which the backup is published.
+    /// </param>
+    /// <param name="backupId">
+    /// The identity used to derive both staging and completed backup directory names.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// The token used to cancel backup creation at supported safe boundaries.
+    /// </param>
+    /// <returns>
+    /// The validated outcome of the backup operation.
+    /// </returns>
+    public async Task<CreateVaultBackupResult> CreateWithIdAsync(
+        string destinationDirectory,
+        Guid backupId,
+        CancellationToken cancellationToken = default)
+    {
+        if (backupId == Guid.Empty)
+        {
+            throw new ArgumentException(
+                "A backup requires a non-empty caller-supplied identity.",
+                nameof(backupId));
+        }
+
         if (string.IsNullOrWhiteSpace(destinationDirectory))
         {
             _logger.LogWarning(
@@ -149,8 +182,8 @@ public sealed partial class VaultBackupService : IVaultBackupService
             return CreateVaultBackupResult.UnsupportedDestination();
         }
 
-        Guid backupId =
-            Guid.NewGuid();
+        // The caller reserves and persists this identity before any
+        // backup staging or publication filesystem entries are created.
 
         DateTimeOffset createdAtUtc =
             DateTimeOffset.UtcNow;
@@ -189,6 +222,18 @@ public sealed partial class VaultBackupService : IVaultBackupService
                 stagingDirectory,
                 "The backup staging directory is not a supported directory.");
 
+            VaultBackupStagingOwnershipRecord ownershipRecord =
+                VaultBackupStagingOwnershipRecord.Create(
+                    backupId,
+                    createdAtUtc);
+
+            // The durable ownership record must precede every component
+            // directory and component file in the staging set.
+            await CreateStagingOwnershipRecordAsync(
+                stagingDirectory,
+                ownershipRecord,
+                ownedFiles,
+                cancellationToken).ConfigureAwait(false);
             string databaseDirectory =
                 Path.Combine(
                     stagingDirectory,
@@ -242,8 +287,22 @@ public sealed partial class VaultBackupService : IVaultBackupService
             ownedFiles.Add($"{snapshotDatabasePath}-shm");
             ownedFiles.Add($"{snapshotDatabasePath}-journal");
 
-            cancellationToken.ThrowIfCancellationRequested();
+            VaultBackupStagingOwnershipRecord nextOwnershipRecord =
+                ownershipRecord.WithDocumentInventory(
+                    snapshotDocumentIds);
 
+            // Persist the complete inventory before CaptureAsync can create
+            // any document artifact in the staging directory.
+            await ReplaceStagingOwnershipRecordAsync(
+                stagingDirectory,
+                ownershipRecord,
+                nextOwnershipRecord,
+                ownedFiles,
+                cancellationToken).ConfigureAwait(false);
+
+            ownershipRecord = nextOwnershipRecord;
+
+            cancellationToken.ThrowIfCancellationRequested();
             IReadOnlyList<EncryptedDocumentArtifactSnapshot>
                 documentArtifacts =
                     await _documentArtifactSnapshotService.CaptureAsync(
@@ -310,8 +369,17 @@ public sealed partial class VaultBackupService : IVaultBackupService
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            VaultBackupManifest validatedManifest =
-                await VaultBackupStagedSetValidator.ValidateAsync(
+            // The final manifest is already durably written. Its exact
+            // component inventory now supersedes the temporary ownership record.
+            await RetireStagingOwnershipRecordAsync(
+                stagingDirectory,
+                ownershipRecord,
+                ownedFiles,
+                cancellationToken).ConfigureAwait(false);
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            VaultBackupManifest validatedManifest =                await VaultBackupStagedSetValidator.ValidateAsync(
                     stagingDirectory,
                     manifestSnapshot.SerializedManifest,
                     cancellationToken).ConfigureAwait(false);

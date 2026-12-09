@@ -3,7 +3,7 @@ using DeskVault.Application.Documents.Commands.RecoverDocumentArtifacts;
 using DeskVault.Application.Documents.Commands.RemoveDocument;
 using DeskVault.Application.Documents.Queries.ReconcileDocumentArtifacts;
 using DeskVault.Application.Interfaces;
-using DeskVault.Application.VaultBackup.Commands.CreateVaultBackup;
+using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
 using DeskVault.Domain.Documents;
 using DeskVault.Infrastructure.Backup;
 using DeskVault.Infrastructure.Services;

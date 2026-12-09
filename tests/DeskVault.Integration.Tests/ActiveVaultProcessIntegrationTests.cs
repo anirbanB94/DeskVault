@@ -1,6 +1,6 @@
 using DeskVault.Application.Documents.Commands.ImportDocument;
 using DeskVault.Application.Interfaces;
-using DeskVault.Application.VaultBackup.Commands.CreateVaultBackup;
+using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
 using DeskVault.Infrastructure;
 using DeskVault.Infrastructure.Backup;
 using DeskVault.Infrastructure.Services;

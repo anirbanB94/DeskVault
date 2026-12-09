@@ -1,4 +1,4 @@
-namespace DeskVault.Application.VaultBackup.Commands.CreateVaultBackup;
+namespace DeskVault.Application.Vaults.Commands.CreateVaultBackup;
 
 /// <summary>
 /// Defines the possible outcomes of a vault backup operation.

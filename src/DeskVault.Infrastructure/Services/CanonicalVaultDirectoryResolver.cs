@@ -82,6 +82,46 @@ public sealed partial class CanonicalVaultDirectoryResolver
     }
 
     /// <summary>
+    /// Creates the configured vault root when it does not yet exist,
+    /// then resolves its physical Windows directory identity.
+    /// </summary>
+    /// <returns>
+    /// The normalized physical path of the configured vault root.
+    /// </returns>
+    /// <remarks>
+    /// This method establishes only the vault directory container.
+    /// It does not initialize the database, provision encryption keys,
+    /// or create application data components.
+    ///
+    /// It is intended for startup coordination that must establish
+    /// a maintenance admission boundary before database initialization.
+    /// </remarks>
+    /// <exception cref="ArgumentException">
+    /// The configured vault root is empty or whitespace.
+    /// </exception>
+    /// <exception cref="DirectoryNotFoundException">
+    /// The configured root or one of its parent directories cannot be
+    /// established.
+    /// </exception>
+    /// <exception cref="UnauthorizedAccessException">
+    /// Access to the configured vault root is denied.
+    /// </exception>
+    public string ResolveOrCreateRoot()
+    {
+        string rootDirectory =
+            _dataPaths.RootDirectory;
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(
+            rootDirectory);
+
+        Directory.CreateDirectory(
+            rootDirectory);
+
+        return ResolveDirectory(
+            rootDirectory);
+    }
+
+    /// <summary>
     /// Resolves a directory path to its physical Windows directory identity.
     /// </summary>
     /// <param name="directoryPath">
@@ -198,8 +238,77 @@ public sealed partial class CanonicalVaultDirectoryResolver
                absolutePath;
     }
 
+    /// <summary>
+    /// Resolves an already-opened regular file handle to its physical path
+    /// without following a final-component reparse point.
+    /// </summary>
+    /// <param name="fileHandle">
+    /// The operating-system handle opened with
+    /// <c>FILE_FLAG_OPEN_REPARSE_POINT</c>.
+    /// </param>
+    /// <returns>
+    /// The normalized physical path represented by the validated handle.
+    /// </returns>
+    /// <exception cref="ArgumentNullException">
+    /// The supplied handle is null.
+    /// </exception>
+    /// <exception cref="UnauthorizedAccessException">
+    /// The handle identifies a directory or a reparse point.
+    /// </exception>
+    /// <exception cref="IOException">
+    /// The file attributes or physical path cannot be established.
+    /// </exception>
+    internal static string ResolveRegularFilePath(
+        SafeFileHandle fileHandle)
+    {
+        ArgumentNullException.ThrowIfNull(fileHandle);
+
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException(
+                "Canonical vault file resolution requires Windows.");
+        }
+
+        if (fileHandle.IsInvalid || fileHandle.IsClosed)
+        {
+            throw new ArgumentException(
+                "The supplied filesystem handle is not open.",
+                nameof(fileHandle));
+        }
+
+        if (!GetFileInformationByHandleEx(
+                fileHandle,
+                FileAttributeTagInfo,
+                out FileAttributeTagInformation fileInformation,
+                FileAttributeTagInformationSize))
+        {
+            int errorCode =
+                Marshal.GetLastPInvokeError();
+
+            throw CreateNativeFailureException(
+                "read attributes from the opened filesystem object",
+                errorCode);
+        }
+
+        FileAttributes attributes =
+            (FileAttributes)fileInformation.FileAttributes;
+
+        if ((attributes & FileAttributes.Directory) != 0 ||
+            (attributes & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new UnauthorizedAccessException(
+                "The vault maintenance coordination path must identify a regular file, not a directory or reparse point.");
+        }
+
+        return NormalizeFinalPath(
+            GetFinalPathName(
+                fileHandle,
+                "resolve the physical path of the opened filesystem object"));
+    }
+
     private static string GetFinalPathName(
-        SafeFileHandle directoryHandle)
+        SafeFileHandle directoryHandle,
+        string operation = "resolve the physical vault directory path")
     {
         int bufferLength =
             InitialFinalPathBufferLength;
@@ -231,7 +340,7 @@ public sealed partial class CanonicalVaultDirectoryResolver
                     Marshal.GetLastPInvokeError();
 
                 throw CreateNativeFailureException(
-                    "resolve the physical vault directory path",
+                    operation,
                     errorCode);
             }
 
@@ -295,7 +404,7 @@ public sealed partial class CanonicalVaultDirectoryResolver
                 errorCode);
 
         string message =
-            $"Unable to {operation} for the configured vault root directory.";
+            $"Unable to {operation}.";
 
         return errorCode switch
         {

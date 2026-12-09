@@ -1,4 +1,4 @@
-using DeskVault.Application.VaultBackup.Commands.CreateVaultBackup;
+using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
 
 namespace DeskVault.Application.Interfaces;
 
@@ -40,5 +40,27 @@ public interface IVaultBackupService
     /// </exception>
     Task<CreateVaultBackupResult> CreateAsync(
         string destinationDirectory,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Creates a complete encrypted vault backup using a caller-reserved
+    /// backup identity. This is used when a durable operation must know the
+    /// identity before backup filesystem artifacts are created.
+    /// </summary>
+    /// <param name="destinationDirectory">
+    /// The existing parent directory under which the completed backup is published.
+    /// </param>
+    /// <param name="backupId">
+    /// The non-empty identity used for both staging and published backup names.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// The token used to cancel backup creation at supported safe boundaries.
+    /// </param>
+    /// <returns>
+    /// The validated outcome of the backup operation.
+    /// </returns>
+    Task<CreateVaultBackupResult> CreateWithIdAsync(
+        string destinationDirectory,
+        Guid backupId,
         CancellationToken cancellationToken = default);
 }

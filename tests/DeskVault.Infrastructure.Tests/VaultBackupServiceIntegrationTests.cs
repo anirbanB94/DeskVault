@@ -3,7 +3,7 @@ using DeskVault.Application.Configurations;
 using DeskVault.Application.Documents.Commands.ImportDocument;
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Security.Sessions;
-using DeskVault.Application.VaultBackup.Commands.CreateVaultBackup;
+using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
 using DeskVault.Infrastructure.Backup;
 using DeskVault.Infrastructure.Persistence;
 using DeskVault.Infrastructure.Services;
@@ -21,6 +21,280 @@ namespace DeskVault.Infrastructure.Tests;
 /// </summary>
 public sealed class VaultBackupServiceIntegrationTests
 {
+    /// <summary>
+    /// Verifies that a caller-reserved backup identity is used consistently
+    /// by the published directory and the validated backup manifest.
+    /// </summary>
+    [Fact]
+    public async Task CreateWithIdAsync_WhenReservedIdentityIsPublished_UsesIdentityForDirectoryAndManifest()
+    {
+        // Arrange
+        string rootDirectory =
+            CreateTemporaryDirectory();
+
+        string destinationDirectory =
+            CreateTemporaryDirectory();
+
+        Guid reservedBackupId =
+            Guid.NewGuid();
+
+        try
+        {
+            await using ServiceProvider serviceProvider =
+                CreateProductionServiceProvider(
+                    rootDirectory);
+
+            await serviceProvider
+                .GetRequiredService<DatabaseInitializer>()
+                .InitializeAsync(
+                    TestContext.Current.CancellationToken);
+
+            IVaultBackupService backupService =
+                serviceProvider.GetRequiredService<IVaultBackupService>();
+
+            // Act
+            CreateVaultBackupResult result =
+                await backupService.CreateWithIdAsync(
+                    destinationDirectory,
+                    reservedBackupId,
+                    TestContext.Current.CancellationToken);
+
+            // Assert
+            Assert.Equal(
+                CreateVaultBackupResultStatus.Completed,
+                result.Status);
+
+            Assert.Equal(
+                reservedBackupId,
+                result.BackupId);
+
+            string expectedBackupDirectory =
+                Path.Combine(
+                    destinationDirectory,
+                    $"DeskVault-Backup-{reservedBackupId:N}");
+
+            Assert.Equal(
+                expectedBackupDirectory,
+                result.BackupDirectoryPath);
+
+            Assert.True(
+                Directory.Exists(expectedBackupDirectory));
+
+            Assert.False(
+                File.Exists(
+                    Path.Combine(
+                        expectedBackupDirectory,
+                        VaultBackupStagingOwnershipRecord.OwnershipFileName)));
+
+            Assert.False(
+                File.Exists(
+                    Path.Combine(
+                        expectedBackupDirectory,
+                        VaultBackupStagingOwnershipRecord.TemporaryOwnershipFileName)));
+            string manifestPath =
+                Path.Combine(
+                    expectedBackupDirectory,
+                    VaultBackupStagedSetValidator.ManifestFileName);
+
+            byte[] manifestBytes =
+                await File.ReadAllBytesAsync(
+                    manifestPath,
+                    TestContext.Current.CancellationToken);
+
+            VaultBackupManifest manifest =
+                await VaultBackupStagedSetValidator.ValidateAsync(
+                    expectedBackupDirectory,
+                    manifestBytes,
+                    TestContext.Current.CancellationToken);
+
+            Assert.Equal(
+                reservedBackupId,
+                manifest.BackupId);
+        }
+        finally
+        {
+            if (Directory.Exists(destinationDirectory))
+            {
+                Directory.Delete(
+                    destinationDirectory,
+                    recursive: true);
+            }
+
+            if (Directory.Exists(rootDirectory))
+            {
+                Directory.Delete(
+                    rootDirectory,
+                    recursive: true);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Verifies that an empty caller-reserved identity is rejected before
+    /// backup creation can begin.
+    /// </summary>
+    [Fact]
+    public async Task CreateWithIdAsync_WhenBackupIdIsEmpty_ThrowsArgumentException()
+    {
+        // Arrange
+        string rootDirectory =
+            CreateTemporaryDirectory();
+
+        string destinationDirectory =
+            CreateTemporaryDirectory();
+
+        try
+        {
+            await using ServiceProvider serviceProvider =
+                CreateProductionServiceProvider(
+                    rootDirectory);
+
+            IVaultBackupService backupService =
+                serviceProvider.GetRequiredService<IVaultBackupService>();
+
+            // Act and Assert
+            await Assert.ThrowsAsync<ArgumentException>(
+                () => backupService.CreateWithIdAsync(
+                    destinationDirectory,
+                    Guid.Empty,
+                    TestContext.Current.CancellationToken));
+
+            Assert.Empty(
+                Directory.EnumerateFileSystemEntries(
+                    destinationDirectory));
+        }
+        finally
+        {
+            if (Directory.Exists(destinationDirectory))
+            {
+                Directory.Delete(
+                    destinationDirectory,
+                    recursive: true);
+            }
+
+            if (Directory.Exists(rootDirectory))
+            {
+                Directory.Delete(
+                    rootDirectory,
+                    recursive: true);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Verifies that a caller-reserved staging or completed-backup name
+    /// collision fails without adopting, replacing or deleting existing content.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CreateWithIdAsync_WhenReservedNameAlreadyExists_FailsWithoutAdoptingOrReplacingExistingEntry(
+        bool stagingNameAlreadyExists)
+    {
+        // Arrange
+        string rootDirectory =
+            CreateTemporaryDirectory();
+
+        string destinationDirectory =
+            CreateTemporaryDirectory();
+
+        Guid reservedBackupId =
+            Guid.NewGuid();
+
+        const string markerFileName = "pre-existing-content.txt";
+        const string markerContent = "Preserve this pre-existing entry.";
+
+        string stagingDirectory =
+            Path.Combine(
+                destinationDirectory,
+                $".DeskVault-Backup-{reservedBackupId:N}.staging");
+
+        string completedBackupDirectory =
+            Path.Combine(
+                destinationDirectory,
+                $"DeskVault-Backup-{reservedBackupId:N}");
+
+        string conflictingDirectory =
+            stagingNameAlreadyExists
+                ? stagingDirectory
+                : completedBackupDirectory;
+
+        string otherDirectory =
+            stagingNameAlreadyExists
+                ? completedBackupDirectory
+                : stagingDirectory;
+
+        try
+        {
+            await using ServiceProvider serviceProvider =
+                CreateProductionServiceProvider(
+                    rootDirectory);
+
+            await serviceProvider
+                .GetRequiredService<DatabaseInitializer>()
+                .InitializeAsync(
+                    TestContext.Current.CancellationToken);
+
+            IVaultBackupService backupService =
+                serviceProvider.GetRequiredService<IVaultBackupService>();
+
+            Directory.CreateDirectory(
+                conflictingDirectory);
+
+            string markerFilePath =
+                Path.Combine(
+                    conflictingDirectory,
+                    markerFileName);
+
+            await File.WriteAllTextAsync(
+                markerFilePath,
+                markerContent,
+                TestContext.Current.CancellationToken);
+
+            // Act
+            CreateVaultBackupResult result =
+                await backupService.CreateWithIdAsync(
+                    destinationDirectory,
+                    reservedBackupId,
+                    TestContext.Current.CancellationToken);
+
+            // Assert: the collision must not result in a completed backup.
+            Assert.NotEqual(
+                CreateVaultBackupResultStatus.Completed,
+                result.Status);
+
+            // The existing directory and its content must remain untouched.
+            Assert.True(
+                Directory.Exists(conflictingDirectory));
+
+            Assert.Equal(
+                markerContent,
+                await File.ReadAllTextAsync(
+                    markerFilePath,
+                    TestContext.Current.CancellationToken));
+
+            // The operation must not create the other reserved directory.
+            Assert.False(
+                Directory.Exists(otherDirectory));
+        }
+        finally
+        {
+            if (Directory.Exists(destinationDirectory))
+            {
+                Directory.Delete(
+                    destinationDirectory,
+                    recursive: true);
+            }
+
+            if (Directory.Exists(rootDirectory))
+            {
+                Directory.Delete(
+                    rootDirectory,
+                    recursive: true);
+            }
+        }
+    }
+
     /// <summary>
     /// Verifies that an initialized vault containing a document can be
     /// captured, validated and published, and that a subsequent backup
