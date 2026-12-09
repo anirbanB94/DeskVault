@@ -95,6 +95,21 @@ public sealed class VaultMaintenanceProcessIntegrationTests
                     cancellationToken);
 
             // Assert 2
+            if (exclusiveLease is null)
+            {
+                int ownerProcessId = ownerProcess.Process.Id;
+                int ownerProcessExitCode = ownerProcess.Process.ExitCode;
+
+                string ownerProcessDiagnostics =
+                    await ownerProcess.GetCapturedDiagnosticsAsync();
+
+                Assert.True(
+                    exclusiveLease is not null,
+                    $"Exclusive lease acquisition failed after process termination. " +
+                    $"Owner PID: {ownerProcessId}; Exit code: {ownerProcessExitCode}. " +
+                    $"Process diagnostics: {ownerProcessDiagnostics}");
+            }
+
             Assert.NotNull(exclusiveLease);
         }
         finally

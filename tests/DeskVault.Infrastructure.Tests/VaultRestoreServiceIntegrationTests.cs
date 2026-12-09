@@ -1621,7 +1621,10 @@ public sealed class VaultRestoreServiceIntegrationTests
             var services =
                 new ServiceCollection();
 
-            services.AddLogging();
+            services.AddLogging(
+                loggingBuilder =>
+                    loggingBuilder.AddProvider(
+                        new VaultBackupDiagnosticLoggerProvider()));
 
             IConfiguration configuration =
                 new ConfigurationBuilder()
