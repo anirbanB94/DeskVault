@@ -143,15 +143,27 @@ public sealed class EncryptedSqliteDatabaseSnapshotService
 
             // CreateNew reserves the destination without overwriting
             // an existing file or completed backup.
-            using (var reservation = new FileStream(
-                       destinationDatabasePath,
-                       FileMode.CreateNew,
-                       FileAccess.ReadWrite,
-                       FileShare.None))
+            try
             {
-                // Set ownership before disposal so cleanup also covers
-                // a failure while closing the reservation handle.
-                snapshotCreated = true;
+                using (var reservation = new FileStream(
+                           destinationDatabasePath,
+                           FileMode.CreateNew,
+                           FileAccess.ReadWrite,
+                           FileShare.None))
+                {
+                    // Set ownership before disposal so cleanup also covers
+                    // a failure while closing the reservation handle.
+                    snapshotCreated = true;
+                }
+            }
+            catch (Exception exception) when (
+                exception is IOException or UnauthorizedAccessException)
+            {
+                AttachSnapshotDiagnostics(
+                    exception,
+                    "destination.reserve");
+
+                throw;
             }
 
             IReadOnlyList<EncryptedSqliteDocumentSnapshot> documentSnapshots =
@@ -333,8 +345,10 @@ public sealed class EncryptedSqliteDatabaseSnapshotService
         if ((directoryAttributes & FileAttributes.Directory) == 0 ||
             (directoryAttributes & FileAttributes.ReparsePoint) != 0)
         {
-            throw new IOException(
-                "The snapshot destination directory is not supported.");
+            throw AttachSnapshotDiagnostics(
+                new IOException(
+                    "The snapshot destination directory is not supported."),
+                "destination.validate-directory");
         }
 
         EnsurePathDoesNotExist(
@@ -358,8 +372,10 @@ public sealed class EncryptedSqliteDatabaseSnapshotService
     {
         if (TryGetAttributes(path) is not null)
         {
-            throw new IOException(
-                "The snapshot destination already exists.");
+            throw AttachSnapshotDiagnostics(
+                new IOException(
+                    "The snapshot destination already exists."),
+                "destination.already-exists");
         }
     }
 
@@ -429,7 +445,8 @@ public sealed class EncryptedSqliteDatabaseSnapshotService
                 sourceDatabase,
                 "PRAGMA schema_version;",
                 isSource: true,
-                "The active encrypted database could not be read.");
+                "The active encrypted database could not be read.",
+                snapshotOperation: "database.schema-query");
 
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -457,7 +474,8 @@ public sealed class EncryptedSqliteDatabaseSnapshotService
                     destinationDatabase,
                     resultCode,
                     isSource: false,
-                    "The encrypted database snapshot could not be initialized.");
+                    "The encrypted database snapshot could not be initialized.",
+                    snapshotOperation: "backup.initialize");
             }
 
             await ExecuteIncrementalBackupAsync(
@@ -480,7 +498,8 @@ public sealed class EncryptedSqliteDatabaseSnapshotService
                     destinationDatabase,
                     finishResult,
                     isSource: false,
-                    "The encrypted database snapshot could not be finalized.");
+                    "The encrypted database snapshot could not be finalized.",
+                    snapshotOperation: "backup.finalize");
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -576,7 +595,8 @@ public sealed class EncryptedSqliteDatabaseSnapshotService
                 destinationDatabase,
                 resultCode,
                 isSource: false,
-                "The encrypted database snapshot failed.");
+                "The encrypted database snapshot failed.",
+                snapshotOperation: "backup.step");
         }
     }
 
@@ -611,7 +631,10 @@ public sealed class EncryptedSqliteDatabaseSnapshotService
             isSource,
             isSource
                 ? "The active encrypted database could not be opened."
-                : "The snapshot database could not be opened.");
+                : "The snapshot database could not be opened.",
+                snapshotOperation: isSource
+                    ? "database.open.source"
+                    : "database.open.snapshot");
     }
 
     /// <summary>
@@ -636,7 +659,10 @@ public sealed class EncryptedSqliteDatabaseSnapshotService
                 isSource,
                 isSource
                     ? "The active database key could not be applied."
-                    : "The snapshot database key could not be applied.");
+                    : "The snapshot database key could not be applied.",
+                    snapshotOperation: isSource
+                        ? "database.apply-key.source"
+                        : "database.apply-key.snapshot");
         }
     }
 
@@ -648,7 +674,8 @@ public sealed class EncryptedSqliteDatabaseSnapshotService
         sqlite3 database,
         string sql,
         bool isSource,
-        string failureMessage)
+        string failureMessage,
+        string snapshotOperation)
     {
         sqlite3_stmt? statement = null;
 
@@ -667,7 +694,8 @@ public sealed class EncryptedSqliteDatabaseSnapshotService
                     database,
                     prepareResult,
                     isSource,
-                    failureMessage);
+                    failureMessage,
+                    snapshotOperation);
             }
 
             int stepResult =
@@ -679,7 +707,8 @@ public sealed class EncryptedSqliteDatabaseSnapshotService
                     database,
                     stepResult,
                     isSource,
-                    failureMessage);
+                    failureMessage,
+                    snapshotOperation);
             }
 
             int value =
@@ -696,7 +725,8 @@ public sealed class EncryptedSqliteDatabaseSnapshotService
                     database,
                     completionResult,
                     isSource,
-                    failureMessage);
+                    failureMessage,
+                    snapshotOperation);
             }
 
             return value;
@@ -734,7 +764,8 @@ public sealed class EncryptedSqliteDatabaseSnapshotService
                     database,
                     prepareResult,
                     isSource: false,
-                    "The database snapshot integrity check could not be started.");
+                    "The database snapshot integrity check could not be started.",
+                    snapshotOperation: "database.integrity-check");
             }
 
             int stepResult =
@@ -746,7 +777,8 @@ public sealed class EncryptedSqliteDatabaseSnapshotService
                     database,
                     stepResult,
                     isSource: false,
-                    "The database snapshot integrity check failed.");
+                    "The database snapshot integrity check failed.",
+                    snapshotOperation: "database.integrity-check");
             }
 
             string integrityResult =
@@ -811,7 +843,8 @@ public sealed class EncryptedSqliteDatabaseSnapshotService
                     database,
                     prepareResult,
                     isSource: false,
-                    "The document inventory could not be read from the database snapshot.");
+                    "The document inventory could not be read from the database snapshot.",
+                    snapshotOperation: "database.document-inventory");
             }
 
             while (true)
@@ -832,7 +865,8 @@ public sealed class EncryptedSqliteDatabaseSnapshotService
                         database,
                         stepResult,
                         isSource: false,
-                        "The document inventory could not be read from the database snapshot.");
+                        "The document inventory could not be read from the database snapshot.",
+                        snapshotOperation: "database.document-inventory");
                 }
 
                 if (raw.sqlite3_column_type(
@@ -914,8 +948,11 @@ public sealed class EncryptedSqliteDatabaseSnapshotService
 
         if (resultCode != raw.SQLITE_OK)
         {
-            throw new IOException(
-                $"A SQLite database connection could not be closed. Result code: {resultCode}.");
+            throw AttachSnapshotDiagnostics(
+                new IOException(
+                    $"A SQLite database connection could not be closed. Result code: {resultCode}."),
+                "database.close",
+                resultCode);
         }
     }
 
@@ -945,13 +982,41 @@ public sealed class EncryptedSqliteDatabaseSnapshotService
     }
 
     /// <summary>
+    /// Attaches controlled, non-sensitive snapshot diagnostics to an exception.
+    /// </summary>
+    /// <typeparam name="TException">The original exception type.</typeparam>
+    /// <param name="exception">The original exception.</param>
+    /// <param name="snapshotOperation">The controlled operation identifier.</param>
+    /// <param name="sqliteResultCode">The complete SQLite result code, when available.</param>
+    /// <returns>The original exception with diagnostic metadata attached.</returns>
+    private static TException AttachSnapshotDiagnostics<TException>(
+        TException exception,
+        string snapshotOperation,
+        int? sqliteResultCode = null)
+        where TException : Exception
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        ArgumentException.ThrowIfNullOrWhiteSpace(snapshotOperation);
+
+        exception.Data["SnapshotOperation"] = snapshotOperation;
+
+        if (sqliteResultCode.HasValue)
+        {
+            exception.Data["SqliteResultCode"] = sqliteResultCode.Value;
+        }
+
+        return exception;
+    }
+
+    /// <summary>
     /// Creates a safe exception for a failed SQLite operation.
     /// </summary>
     private static Exception CreateSqliteException(
         sqlite3? database,
         int resultCode,
         bool isSource,
-        string failureMessage)
+        string failureMessage,
+        string snapshotOperation)
     {
         _ = database;
 
@@ -962,12 +1027,17 @@ public sealed class EncryptedSqliteDatabaseSnapshotService
             (primaryResultCode == raw.SQLITE_CORRUPT ||
              primaryResultCode == raw.SQLITE_NOTADB))
         {
-            return new InvalidDataException(
-                failureMessage);
+            return AttachSnapshotDiagnostics(
+                new InvalidDataException(failureMessage),
+                snapshotOperation,
+                resultCode);
         }
 
-        return new IOException(
-            $"{failureMessage} SQLite result code: {resultCode}.");
+        return AttachSnapshotDiagnostics(
+            new IOException(
+                $"{failureMessage} SQLite result code: {resultCode}."),
+            snapshotOperation,
+            resultCode);
     }
 
     /// <summary>

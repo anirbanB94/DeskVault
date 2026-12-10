@@ -1130,7 +1130,8 @@ public sealed class VaultBackupRestoreFeatureIntegrationTests
         /// Extracts only explicitly allowlisted, non-sensitive failure metadata.
         /// </summary>
         /// <returns>
-        /// Safe operation-stage and numeric failure metadata, when available.
+        /// Safe operation-stage, snapshot-operation and numeric SQLite failure metadata,
+        /// when available.
         /// </returns>
         public string GetSafeFailureMetadata()
         {
@@ -1140,7 +1141,9 @@ public sealed class VaultBackupRestoreFeatureIntegrationTests
                 "FailureType",
                 "FailureCategory",
                 "FailureHResult",
-                "NativeErrorCode"
+                "NativeErrorCode",
+                "SnapshotOperation",
+                "SqliteResultCode"
             ];
 
             var safeMetadata =
