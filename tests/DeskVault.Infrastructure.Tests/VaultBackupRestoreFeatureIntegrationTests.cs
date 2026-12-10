@@ -1503,10 +1503,13 @@ internal sealed class VaultBackupRestoreFeatureTestFixture : IAsyncDisposable
         IVaultRestoreCheckpoint? restoreCheckpoint = null,
         ILoggerProvider? loggerProvider = null)
     {
+        // Restore preparation creates a sibling rollback backup beneath
+        // this root. Keep the fixture path short enough for SQLite's
+        // database journal sidecar on Windows hosted runners.
         _temporaryRoot =
             Path.Combine(
                 Path.GetTempPath(),
-                nameof(VaultBackupRestoreFeatureIntegrationTests),
+                "DV",
                 Guid.NewGuid().ToString("N"));
 
         VaultDirectory =
