@@ -50,8 +50,12 @@ public sealed class VaultBackupRestoreFeatureIntegrationTests
         CancellationToken cancellationToken =
             cancellationTokenSource.Token;
 
+        var diagnosticCapture =
+            new CapturingLoggerProvider();
+
         await using var fixture =
-            new VaultBackupRestoreFeatureTestFixture();
+            new VaultBackupRestoreFeatureTestFixture(
+                loggerProvider: diagnosticCapture);
 
         await fixture.InitializeAsync(
             cancellationToken);
@@ -146,9 +150,10 @@ public sealed class VaultBackupRestoreFeatureIntegrationTests
                     cancellationToken);
 
         // Assert: the restore operation must report a fully committed result.
-        Assert.Equal(
-            RestoreVaultResultStatus.Completed,
-            restoreResult.Status);
+        Assert.True(
+            restoreResult.Status ==
+                RestoreVaultResultStatus.Completed,
+            $"Restore did not complete. Status={restoreResult.Status}; SafeMessage={restoreResult.Message}; SafeBackupFailureMetadata={diagnosticCapture.GetSafeFailureMetadata()}");
 
         // The original document must be present and the post-backup document
         // must be absent from the restored canonical encrypted database.
@@ -561,9 +566,13 @@ public sealed class VaultBackupRestoreFeatureIntegrationTests
         var checkpoint =
             new BlockingVaultRestoreCheckpoint();
 
+        var diagnosticCapture =
+            new CapturingLoggerProvider();
+
         await using var fixture =
             new VaultBackupRestoreFeatureTestFixture(
-                checkpoint);
+                checkpoint,
+                diagnosticCapture);
 
         await fixture.InitializeAsync(
             cancellationToken);
@@ -657,8 +666,27 @@ public sealed class VaultBackupRestoreFeatureIntegrationTests
             {
                 // The checkpoint is reached only after the Prepared journal
                 // has been durably published by the production journal store.
-                await checkpoint.WaitForPreparedAsync(
-                    cancellationToken);
+                Task checkpointTask =
+                    checkpoint.WaitForPreparedAsync(
+                        cancellationToken);
+
+                Task completedTask =
+                    await Task.WhenAny(
+                        checkpointTask,
+                        restoreTask);
+
+                // Surface an early restore result instead of masking it
+                // behind the checkpoint wait timeout.
+                if (completedTask == restoreTask)
+                {
+                    RestoreVaultResult earlyResult =
+                        await restoreTask;
+
+                    Assert.Fail(
+                        $"Restore completed before the Prepared checkpoint. Status={earlyResult.Status}; SafeMessage={earlyResult.Message}; SafeBackupFailureMetadata={diagnosticCapture.GetSafeFailureMetadata()}");
+                }
+
+                await checkpointTask;
 
                 Assert.False(
                     restoreTask.IsCompleted,
@@ -906,9 +934,10 @@ public sealed class VaultBackupRestoreFeatureIntegrationTests
                         cancellationToken);
 
             // Assert
-            Assert.Equal(
-                RestoreVaultResultStatus.Completed,
-                restoreResult.Status);
+            Assert.True(
+                restoreResult.Status ==
+                    RestoreVaultResultStatus.Completed,
+                $"Restore did not complete. Status={restoreResult.Status}; SafeMessage={restoreResult.Message}; SafeBackupFailureMetadata={diagnosticCapture.GetSafeFailureMetadata()}");
 
             string capturedDiagnostics =
                 diagnosticCapture.GetCapturedText();
@@ -1095,6 +1124,74 @@ public sealed class VaultBackupRestoreFeatureIntegrationTests
             return string.Join(
                 Environment.NewLine,
                 _entries);
+        }
+
+        /// <summary>
+        /// Extracts only explicitly allowlisted, non-sensitive failure metadata.
+        /// </summary>
+        /// <returns>
+        /// Safe operation-stage and numeric failure metadata, when available.
+        /// </returns>
+        public string GetSafeFailureMetadata()
+        {
+            string[] allowedFields =
+            [
+                "BackupStage",
+                "FailureType",
+                "FailureCategory",
+                "FailureHResult",
+                "NativeErrorCode"
+            ];
+
+            var safeMetadata =
+                new SortedSet<string>(
+                    StringComparer.Ordinal);
+
+            foreach (string entry in _entries)
+            {
+                foreach (string segment in entry.Split('|'))
+                {
+                    foreach (string field in allowedFields)
+                    {
+                        string prefix = $"{field}=";
+
+                        if (!segment.StartsWith(
+                                prefix,
+                                StringComparison.Ordinal))
+                        {
+                            continue;
+                        }
+
+                        string value =
+                            segment[prefix.Length..].Trim();
+
+                        int separatorIndex =
+                            value.IndexOfAny(
+                                [' ', '\t', '\r', '\n']);
+
+                        if (separatorIndex >= 0)
+                        {
+                            value = value[..separatorIndex];
+                        }
+
+                        value = value.TrimEnd('.');
+
+                        if (!string.IsNullOrWhiteSpace(value) &&
+                            !string.Equals(
+                                value,
+                                "null",
+                                StringComparison.OrdinalIgnoreCase))
+                        {
+                            safeMetadata.Add(
+                                $"{field}={value}");
+                        }
+                    }
+                }
+            }
+
+            return string.Join(
+                ", ",
+                safeMetadata);
         }
 
         /// <summary>
