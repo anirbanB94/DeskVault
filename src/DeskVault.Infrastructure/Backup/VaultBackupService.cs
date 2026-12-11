@@ -548,6 +548,9 @@ public sealed partial class VaultBackupService : IVaultBackupService
         ArgumentNullException.ThrowIfNull(exception);
         ArgumentException.ThrowIfNullOrWhiteSpace(backupStage);
 
+        (string? SnapshotOperation, int? SqliteResultCode) snapshotFailureMetadata =
+            FindSnapshotFailureMetadata(exception);
+
         Win32Exception? nativeException =
             FindNativeFailure(exception);
 
@@ -555,16 +558,74 @@ public sealed partial class VaultBackupService : IVaultBackupService
         // Exception messages, paths, keys and document data remain excluded.
         _logger.Log(
             LogLevel.Error,
-            "{SafeMessage} OperationCode={OperationCode} FailureType={FailureType} FailureCategory={FailureCategory} BackupStage={BackupStage} FailureHResult={FailureHResult} NativeErrorCode={NativeErrorCode}.",
+            "{SafeMessage} OperationCode={OperationCode} FailureType={FailureType} FailureCategory={FailureCategory} BackupStage={BackupStage} FailureHResult={FailureHResult} NativeErrorCode={NativeErrorCode} SnapshotOperation={SnapshotOperation} SqliteResultCode={SqliteResultCode}.",
             LogMessages.VaultBackupOperationFailed,
             DiagnosticOperationCodes.VaultBackupOperationFailure,
             exception.GetType().Name,
             DiagnosticFailureClassifier.Classify(exception),
             backupStage,
             exception.HResult,
-            nativeException?.NativeErrorCode);
+            nativeException?.NativeErrorCode,
+            snapshotFailureMetadata.SnapshotOperation,
+            snapshotFailureMetadata.SqliteResultCode);
 
         return CreateVaultBackupResult.IoOrSecurityFailure();
+    }
+
+    /// <summary>
+    /// Finds the allowlisted snapshot diagnostics attached to the original failure.
+    /// </summary>
+    /// <param name="exception">The failure returned by the backup pipeline.</param>
+    /// <returns>The controlled snapshot operation and numeric SQLite result code, when available.</returns>
+    private static (string? SnapshotOperation, int? SqliteResultCode) FindSnapshotFailureMetadata(
+        Exception exception)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+
+        for (Exception? current = exception;
+             current is not null;
+             current = current.InnerException)
+        {
+            if (current.Data["SnapshotOperation"] is not string snapshotOperation ||
+                !IsKnownSnapshotOperation(snapshotOperation))
+            {
+                continue;
+            }
+
+            int? sqliteResultCode =
+                current.Data["SqliteResultCode"] is int resultCode
+                    ? resultCode
+                    : null;
+
+            return (snapshotOperation, sqliteResultCode);
+        }
+
+        return (null, null);
+    }
+
+    /// <summary>
+    /// Determines whether a snapshot operation identifier belongs to the controlled diagnostic vocabulary.
+    /// </summary>
+    /// <param name="snapshotOperation">The operation identifier to validate.</param>
+    /// <returns><see langword="true"/> when the identifier is explicitly allowlisted.</returns>
+    private static bool IsKnownSnapshotOperation(
+        string snapshotOperation)
+    {
+        return snapshotOperation is
+            "backup.initialize" or
+            "backup.finalize" or
+            "backup.step" or
+            "database.open.source" or
+            "database.open.snapshot" or
+            "database.apply-key.source" or
+            "database.apply-key.snapshot" or
+            "database.schema-query" or
+            "database.integrity-check" or
+            "database.document-inventory" or
+            "database.close" or
+            "destination.reserve" or
+            "destination.validate-directory" or
+            "destination.already-exists";
     }
 
     /// <summary>
