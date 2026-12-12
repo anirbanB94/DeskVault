@@ -9,6 +9,13 @@ updates:
       time: "00:00"
       timezone: "Asia/Kolkata"
     open-pull-requests-limit: 10
+    groups:
+      nuget-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -17,3 +24,11 @@ updates:
       day: "saturday"
       time: "00:00"
       timezone: "Asia/Kolkata"
+    open-pull-requests-limit: 10
+    groups:
+      github-actions-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
