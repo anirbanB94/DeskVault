@@ -30,7 +30,7 @@
 
     <PackageVersion Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
 
-    <PackageVersion Include="SQLite3MC.PCLRaw.bundle" Version="2.7.1" />
+    <PackageVersion Include="SQLite3MC.PCLRaw.bundle" Version="2.8.0" />
     <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="11.0.0" />
 
     <PackageVersion Include="Serilog" Version="4.4.2" />

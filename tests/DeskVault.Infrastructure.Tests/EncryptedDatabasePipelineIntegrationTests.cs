@@ -1021,9 +1021,9 @@ public sealed class EncryptedDatabasePipelineIntegrationTests
 
                         Assert.True(
                             sqlite3McVersion.Contains(
-                                "2.7.1",
+                                "2.8.0",
                                 StringComparison.OrdinalIgnoreCase),
-                            $"Expected SQLite3MC 2.7.1; actual runtime version was '{sqlite3McVersion}'.");
+                            $"Expected SQLite3MC 2.8.0; actual runtime version was '{sqlite3McVersion}'.");
 
                         Assert.Equal(
                             "wal",
