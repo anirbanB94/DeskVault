@@ -66,7 +66,8 @@ public sealed class EncryptedDocumentArtifactSnapshotServiceTests
             await service.CaptureAsync(
                 requestedDocumentSnapshots,
                 fixture.DestinationDirectory,
-                cancellationToken);
+                progress: null,
+                cancellationToken: cancellationToken);
 
         // Assert
         Assert.Equal(
@@ -185,7 +186,8 @@ public sealed class EncryptedDocumentArtifactSnapshotServiceTests
             () => service.CaptureAsync(
                 requestedDocumentSnapshots,
                 fixture.DestinationDirectory,
-                TestContext.Current.CancellationToken));
+                progress: null,
+                cancellationToken: TestContext.Current.CancellationToken));
 
         // Assert
         Assert.Empty(
@@ -221,7 +223,8 @@ public sealed class EncryptedDocumentArtifactSnapshotServiceTests
                     fixture.GetSnapshotDocument(documentId)
                 ],
                 fixture.DestinationDirectory,
-                TestContext.Current.CancellationToken));
+                progress: null,
+                cancellationToken: TestContext.Current.CancellationToken));
 
         // Assert
         Assert.Empty(
@@ -252,7 +255,8 @@ public sealed class EncryptedDocumentArtifactSnapshotServiceTests
                         new string('A', 64))
                 ],
                 fixture.DestinationDirectory,
-                TestContext.Current.CancellationToken));
+                progress: null,
+                cancellationToken: TestContext.Current.CancellationToken));
 
         // Assert
         Assert.Empty(
@@ -308,7 +312,8 @@ public sealed class EncryptedDocumentArtifactSnapshotServiceTests
             () => service.CaptureAsync(
                 [fixture.GetSnapshotDocument(documentId)],
                 fixture.DestinationDirectory,
-                TestContext.Current.CancellationToken));
+                progress: null,
+                cancellationToken: TestContext.Current.CancellationToken));
 
         // Assert
         Assert.Equal(
@@ -348,7 +353,8 @@ public sealed class EncryptedDocumentArtifactSnapshotServiceTests
             () => service.CaptureAsync(
                 [fixture.GetSnapshotDocument(documentId)],
                 fixture.DestinationDirectory,
-                cancellationTokenSource.Token));
+                progress: null,
+                cancellationToken: cancellationTokenSource.Token));
 
         // Assert
         Assert.Empty(
@@ -388,7 +394,8 @@ public sealed class EncryptedDocumentArtifactSnapshotServiceTests
             () => service.CaptureAsync(
                 [fixture.GetSnapshotDocument(documentId)],
                 fixture.DestinationDirectory,
-                TestContext.Current.CancellationToken));
+                progress: null,
+                cancellationToken: TestContext.Current.CancellationToken));
 
         // Assert
         Assert.Empty(
@@ -439,7 +446,8 @@ public sealed class EncryptedDocumentArtifactSnapshotServiceTests
             () => service.CaptureAsync(
                 [incorrectSnapshot],
                 fixture.DestinationDirectory,
-                TestContext.Current.CancellationToken));
+                progress: null,
+                cancellationToken: TestContext.Current.CancellationToken));
 
         // Assert
         Assert.Empty(
@@ -498,7 +506,8 @@ public sealed class EncryptedDocumentArtifactSnapshotServiceTests
             () => service.CaptureAsync(
                 [fixture.GetSnapshotDocument(documentId)],
                 fixture.DestinationDirectory,
-                TestContext.Current.CancellationToken));
+                progress: null,
+                cancellationToken: TestContext.Current.CancellationToken));
 
         // Assert
         Assert.Empty(
@@ -564,7 +573,8 @@ public sealed class EncryptedDocumentArtifactSnapshotServiceTests
             () => service.CaptureAsync(
                 [fixture.GetSnapshotDocument(documentId)],
                 fixture.DestinationDirectory,
-                TestContext.Current.CancellationToken));
+                progress: null,
+                cancellationToken: TestContext.Current.CancellationToken));
 
         // Assert
         Assert.Empty(
@@ -610,7 +620,11 @@ public sealed class EncryptedDocumentArtifactSnapshotServiceTests
         /// </summary>
         public string DestinationDirectory { get; }
 
-        public SnapshotTestFixture()
+        /// <summary>
+    /// Initializes an isolated vault, document-artifact directory, and production snapshot-service
+    /// dependencies for one test.
+    /// </summary>
+    public SnapshotTestFixture()
         {
             _temporaryDirectory =
                 Path.Combine(
@@ -696,7 +710,8 @@ public sealed class EncryptedDocumentArtifactSnapshotServiceTests
                 ArtifactPathResolver,
                 _vaultDirectoryResolver,
                 _artifactCoordinator,
-                _documentEncryptionService);
+                _documentEncryptionService,
+                NullLogger<EncryptedDocumentArtifactSnapshotService>.Instance);
         }
 
         /// <summary>

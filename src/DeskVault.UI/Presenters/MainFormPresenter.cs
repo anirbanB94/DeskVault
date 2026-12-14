@@ -5,6 +5,8 @@ using DeskVault.Application.Documents.Queries.ListDocuments;
 using DeskVault.Application.Documents.Queries.SearchDocuments;
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Security.Sessions;
+using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
+using DeskVault.Application.Vaults.Commands.RestoreVault;
 using DeskVault.Application.Workspaces.Commands.CloseWorkspace;
 using DeskVault.Application.Workspaces.Commands.CreateWorkspace;
 using DeskVault.Application.Workspaces.Commands.DeleteWorkspace;
@@ -13,6 +15,7 @@ using DeskVault.Application.Workspaces.Exceptions;
 using DeskVault.Application.Workspaces.Queries.GetWorkspaces;
 using DeskVault.Domain.Workspaces;
 using DeskVault.Shared.Extensions;
+using DeskVault.UI.Hosting;
 using DeskVault.UI.Resources;
 using DeskVault.UI.Services.Interfaces;
 using DeskVault.UI.Services.Workspace;
@@ -138,9 +141,61 @@ public sealed class MainFormPresenter : IDisposable
     private bool _disposed;
 
     /// <summary>
+    /// Serializes admission and completion of main-window vault operations.
+    /// </summary>
+    private readonly Lock _operationSyncRoot = new();
+    /// <summary>
+    /// Tracks every admitted asynchronous main-window operation until its completion is observed.
+    /// </summary>
+    private readonly HashSet<Task> _activeOperations = [];
+    /// <summary>
+    /// Represents the current barrier that drains operations and quiesces workspace presentations.
+    /// </summary>
+    private Task? _quiescenceTask;
+    /// <summary>
+    /// Prevents new vault-facing event operations from entering during restore maintenance.
+    /// </summary>
+    private bool _isQuiescing;
+    /// <summary>
+    /// Handles the Application use case for creating a validated encrypted vault backup.
+    /// </summary>
+    private readonly CreateVaultBackupHandler _createVaultBackupHandler;
+    /// <summary>
+    /// Handles Application-level vault restoration requests.
+    /// </summary>
+    private readonly RestoreVaultHandler _restoreVaultHandler;
+    /// <summary>
+    /// Controls process-local shared active-use admission around vault maintenance.
+    /// </summary>
+    private readonly DeskVaultStartupCoordinator _startupCoordinator;
+    /// <summary>
+    /// Prevents concurrent backup and restore submissions from the main window.
+    /// </summary>
+    private int _isVaultOperationInProgress;
+    /// <summary>
+    /// Fences queued progress callbacks from an earlier vault operation.
+    /// </summary>
+    private long _vaultOperationVersion;
+    /// <summary>
+    /// Prevents overlapping UI request flows, including while a native folder picker is open.
+    /// </summary>
+    private int _vaultOperationRequestInProgress;
+    /// <summary>
+    /// Carries user cancellation to the currently admitted backup or restore operation.
+    /// </summary>
+    private CancellationTokenSource? _vaultOperationCancellationTokenSource;
+    /// <summary>
+    /// Mirrors the current Application progress contract cancellation boundary.
+    /// </summary>
+    private int _vaultOperationCanCancel;
+
+    /// <summary>
     /// Initializes the presenter with its application handlers, services and view.
     /// </summary>
     /// <param name="view">The main-window view controlled by this presenter.</param>
+    /// <param name="restoreVaultHandler">Handles Application-level vault restoration requests.</param>
+    /// <param name="startupCoordinator">Coordinates process-local vault admission around exclusive maintenance.</param>
+    /// <param name="createVaultBackupHandler">Creates and validates encrypted vault backups through the Application boundary.</param>
     /// <param name="importDocumentHandler">Handles document imports.</param>
     /// <param name="removeDocumentHandler">Handles document removals.</param>
     /// <param name="listDocumentsHandler">Retrieves document metadata.</param>
@@ -162,6 +217,9 @@ public sealed class MainFormPresenter : IDisposable
     /// </remarks>
     public MainFormPresenter(
         IMainFormView view,
+        CreateVaultBackupHandler createVaultBackupHandler,
+        RestoreVaultHandler restoreVaultHandler,
+        DeskVaultStartupCoordinator startupCoordinator,
         ImportDocumentHandler importDocumentHandler,
         RemoveDocumentHandler removeDocumentHandler,
         ListDocumentsHandler listDocumentsHandler,
@@ -179,6 +237,9 @@ public sealed class MainFormPresenter : IDisposable
         IApplicationSecuritySession applicationSecuritySession)
     {
         ArgumentNullException.ThrowIfNull(view);
+        ArgumentNullException.ThrowIfNull(createVaultBackupHandler);
+        ArgumentNullException.ThrowIfNull(restoreVaultHandler);
+        ArgumentNullException.ThrowIfNull(startupCoordinator);
         ArgumentNullException.ThrowIfNull(importDocumentHandler);
         ArgumentNullException.ThrowIfNull(removeDocumentHandler);
         ArgumentNullException.ThrowIfNull(listDocumentsHandler);
@@ -196,6 +257,9 @@ public sealed class MainFormPresenter : IDisposable
         ArgumentNullException.ThrowIfNull(applicationSecuritySession);
 
         _view = view;
+        _createVaultBackupHandler = createVaultBackupHandler;
+        _restoreVaultHandler = restoreVaultHandler;
+        _startupCoordinator = startupCoordinator;
         _importDocumentHandler = importDocumentHandler;
         _removeDocumentHandler = removeDocumentHandler;
         _listDocumentsHandler = listDocumentsHandler;
@@ -244,6 +308,9 @@ public sealed class MainFormPresenter : IDisposable
         _view.WorkspaceCreateRequested += OnWorkspaceCreateRequested;
         _view.WorkspaceOpenRequested += OnWorkspaceOpenRequested;
         _view.DeleteWorkspaceRequested += OnMainFormDeleteWorkspaceRequested;
+        _view.VaultBackupRequested += OnVaultBackupRequested;
+        _view.VaultRestoreRequested += OnVaultRestoreRequested;
+        _view.CancelVaultOperationRequested += OnCancelVaultOperationRequested;
     }
 
     /// <summary>
@@ -370,15 +437,42 @@ public sealed class MainFormPresenter : IDisposable
     }
 
     /// <summary>
-    /// Applies the current authorization state before beginning main-window initialization.
+    /// Reads the presenter admission state under the same lock used to close and reopen it.
     /// </summary>
     /// <returns>
-    /// <see langword="true"/> when initialization may proceed; otherwise, <see langword="false"/>.
+    /// <see langword="true"/> while normal vault-facing presentation work is quiesced.
+    /// </returns>
+    private bool IsQuiescing()
+    {
+        lock (_operationSyncRoot)
+        {
+            return _isQuiescing;
+        }
+    }
+
+    /// <summary>
+    /// Checks disposal, restore quiescence, and the current security-session revision before admitting
+    /// main-window initialization.
+    /// </summary>
+    /// <remarks>
+    /// An unapplied revocation notification forces protected presentation cleanup even if the current
+    /// snapshot has already advanced to an authenticated state.
+    /// </remarks>
+    /// <returns>
+    /// true when protected initialization may proceed; otherwise false.
     /// </returns>
     private bool TryBeginAuthorizedInitialization()
     {
         if (_disposed)
         {
+            return false;
+        }
+
+        if (IsQuiescing())
+        {
+            _view.ShowVaultAccessUnavailableState(
+                UiMessages.VaultAccessUnavailableStatus);
+
             return false;
         }
 
@@ -414,6 +508,8 @@ public sealed class MainFormPresenter : IDisposable
         }
 
         _view.ShowAuthenticatedState();
+        _view.SetVaultOperationControlsEnabled(
+            Volatile.Read(ref _isVaultOperationInProgress) == 0);
 
         return true;
     }
@@ -432,6 +528,14 @@ public sealed class MainFormPresenter : IDisposable
     {
         if (_disposed)
         {
+            return false;
+        }
+
+        if (IsQuiescing())
+        {
+            _view.ShowVaultAccessUnavailableState(
+                UiMessages.VaultAccessUnavailableStatus);
+
             return false;
         }
 
@@ -469,6 +573,8 @@ public sealed class MainFormPresenter : IDisposable
             }
 
             _view.ShowAuthenticatedState();
+        _view.SetVaultOperationControlsEnabled(
+            Volatile.Read(ref _isVaultOperationInProgress) == 0);
 
             // The session is authenticated again, but the earlier presentation
             // was invalidated. Start a fresh load; never restore old content.
@@ -488,6 +594,8 @@ public sealed class MainFormPresenter : IDisposable
             if (!wasProtectedAccessAvailable)
             {
                 _view.ShowAuthenticatedState();
+        _view.SetVaultOperationControlsEnabled(
+            Volatile.Read(ref _isVaultOperationInProgress) == 0);
                 _ = InitializeAsync();
             }
         }
@@ -600,8 +708,18 @@ public sealed class MainFormPresenter : IDisposable
     {
         InvalidateSearchState();
 
-        // Lock the main application surface before disposing child workspace views.
-        _view.ShowLockedState();
+        // A session transition during restore must not expose normal access
+        // while the whole-vault maintenance barrier is still closed.
+        if (IsQuiescing())
+        {
+            _view.ShowVaultAccessUnavailableState(
+                UiMessages.VaultAccessUnavailableStatus);
+        }
+        else
+        {
+            // Lock the main application surface before disposing child workspace views.
+            _view.ShowLockedState();
+        }
 
         // Detach presenter callbacks before workspace presentations are released.
         UnsubscribeAllWorkspacePresentations();
@@ -629,7 +747,16 @@ public sealed class MainFormPresenter : IDisposable
     /// <remarks>
     /// Checks the captured session revision before publishing retrieved data or failure messages.
     /// </remarks>
-    public async Task InitializeAsync()
+    public Task InitializeAsync()
+    {
+        return TrackOperationAsync(InitializeCoreAsync);
+    }
+
+    /// <summary>
+    /// Performs the authorized initial document and workspace refresh.
+    /// </summary>
+    /// <returns>A task representing the initialization workflow.</returns>
+    private async Task InitializeCoreAsync()
     {
         if (!TryBeginAuthorizedInitialization())
         {
@@ -729,12 +856,17 @@ public sealed class MainFormPresenter : IDisposable
     /// </remarks>
     public void Dispose()
     {
-        if (_disposed)
+        lock (_operationSyncRoot)
         {
-            return;
-        }
+            if (_disposed)
+            {
+                return;
+            }
 
-        _disposed = true;
+            // Synchronous disposal remains available for security revocation and application teardown.
+            _disposed = true;
+            _isQuiescing = true;
+        }
 
         _applicationSecuritySession.StateChanged -=
             OnApplicationSecuritySessionStateChanged;
@@ -750,6 +882,9 @@ public sealed class MainFormPresenter : IDisposable
         _view.WorkspaceCreateRequested -= OnWorkspaceCreateRequested;
         _view.WorkspaceOpenRequested -= OnWorkspaceOpenRequested;
         _view.DeleteWorkspaceRequested -= OnMainFormDeleteWorkspaceRequested;
+        _view.VaultBackupRequested -= OnVaultBackupRequested;
+        _view.VaultRestoreRequested -= OnVaultRestoreRequested;
+        _view.CancelVaultOperationRequested -= OnCancelVaultOperationRequested;
 
         InvalidateSearchState();
 
@@ -760,15 +895,1175 @@ public sealed class MainFormPresenter : IDisposable
 
 
     /// <summary>
+    /// Stops admission of new main-window operations, drains admitted work, and quiesces all workspace presentations.
+    /// </summary>
+    /// <returns>A task that completes after main-window and workspace operations have reached quiescence.</returns>
+    /// <remarks>
+    /// Call this method on the WinForms UI thread before releasing the process-local active-use lease.
+    /// The operation gate closes before the active-operation snapshot is taken, so no later event can
+    /// begin database or document work while the barrier is draining.
+    /// </remarks>
+    public Task QuiesceAsync()
+    {
+        Task[] activeOperations;
+        TaskCompletionSource completion;
+
+        lock (_operationSyncRoot)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _isQuiescing = true;
+
+            if (_quiescenceTask is not null)
+            {
+                return _quiescenceTask;
+            }
+
+            completion = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            _quiescenceTask = completion.Task;
+            activeOperations = [.. _activeOperations];
+        }
+
+        // Cancel a potentially long search immediately, then await its tracked cleanup before maintenance.
+        InvalidateSearchOperationImmediately();
+
+        _ = CompleteQuiescenceAsync(
+            activeOperations,
+            completion);
+
+        return completion.Task;
+    }
+
+    /// <summary>
+    /// Reopens main-window and workspace operation admission after the maintenance boundary has been released.
+    /// </summary>
+    /// <remarks>
+    /// The workspace manager is resumed first. Main-window events remain fenced if child resumption fails.
+    /// </remarks>
+    public void ResumeAfterQuiescence()
+    {
+        lock (_operationSyncRoot)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            if (!_isQuiescing)
+            {
+                return;
+            }
+
+            if (_quiescenceTask is null ||
+                !_quiescenceTask.IsCompletedSuccessfully)
+            {
+                throw new InvalidOperationException(
+                    "Main-window operation admission cannot resume before quiescence completes successfully.");
+            }
+        }
+
+        _workspacePresentationManager.ResumeAfterQuiescence();
+
+        lock (_operationSyncRoot)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _isQuiescing = false;
+            _quiescenceTask = null;
+        }
+    }
+
+    /// <summary>
+    /// Registers and executes an operation only while the presenter admits protected work.
+    /// </summary>
+    /// <param name="operation">The asynchronous operation to execute.</param>
+    /// <returns>The tracked operation task, or a completed task when admission is closed.</returns>
+    private Task TrackOperationAsync(
+        Func<Task> operation)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+
+        TaskCompletionSource completion;
+
+        lock (_operationSyncRoot)
+        {
+            if (_disposed || _isQuiescing)
+            {
+                return Task.CompletedTask;
+            }
+
+            completion = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            _activeOperations.Add(completion.Task);
+        }
+
+        _ = CompleteTrackedOperationAsync(
+            operation,
+            completion);
+
+        return completion.Task;
+    }
+
+    /// <summary>
+    /// Executes a tracked operation and completes its registration after all asynchronous work has ended.
+    /// </summary>
+    /// <param name="operation">The admitted asynchronous operation.</param>
+    /// <param name="completion">The completion source registered in the active-operation set.</param>
+    /// <returns>A task representing execution and completion of the registered operation.</returns>
+    private async Task CompleteTrackedOperationAsync(
+        Func<Task> operation,
+        TaskCompletionSource completion)
+    {
+        Exception? failure = null;
+
+        try
+        {
+            await operation();
+        }
+        catch (Exception exception)
+        {
+            failure = exception;
+        }
+        finally
+        {
+            lock (_operationSyncRoot)
+            {
+                _activeOperations.Remove(completion.Task);
+            }
+        }
+
+        if (failure is null)
+        {
+            completion.TrySetResult();
+        }
+        else
+        {
+            completion.TrySetException(failure);
+        }
+    }
+
+    /// <summary>
+    /// Starts an asynchronous event workflow when operation admission is open.
+    /// </summary>
+    /// <param name="operationName">The stable event-handler name used for safe diagnostics.</param>
+    /// <param name="operation">The asynchronous event workflow.</param>
+    private void StartTrackedOperation(
+        string operationName,
+        Func<Task> operation)
+    {
+        Task trackedOperation = TrackOperationAsync(operation);
+
+        _ = ObserveTrackedEventOperationAsync(
+            operationName,
+            trackedOperation);
+    }
+
+    /// <summary>
+    /// Observes an event operation so unexpected failures never escape an async-void UI callback.
+    /// </summary>
+    /// <param name="operationName">The stable event-handler name used for safe diagnostics.</param>
+    /// <param name="trackedOperation">The task registered with the presenter quiescence barrier.</param>
+    /// <returns>A task representing observation and safe logging of the event operation.</returns>
+    private async Task ObserveTrackedEventOperationAsync(
+        string operationName,
+        Task trackedOperation)
+    {
+        try
+        {
+            await trackedOperation;
+        }
+        catch (OperationCanceledException)
+        {
+            _logger.LogDebug(
+                "Main-window event operation {OperationName} was cancelled.",
+                operationName);
+        }
+        catch (Exception exception)
+        {
+            _logger.LogError(
+                "Main-window event operation {OperationName} failed. FailureType={FailureType}.",
+                operationName,
+                exception.GetType().Name);
+        }
+    }
+
+    /// <summary>
+    /// Awaits all operations admitted before the gate closed, then establishes workspace-level quiescence.
+    /// </summary>
+    /// <param name="activeOperations">The immutable snapshot of operations admitted before quiescence.</param>
+    /// <param name="completion">The barrier completion source returned to the caller.</param>
+    /// <returns>A task representing drainage and workspace quiescence.</returns>
+    private async Task CompleteQuiescenceAsync(
+        Task[] activeOperations,
+        TaskCompletionSource completion)
+    {
+        try
+        {
+            try
+            {
+                await Task.WhenAll(activeOperations);
+            }
+            catch (OperationCanceledException)
+            {
+                // A cancelled search is fully drained once its tracked task completes.
+            }
+            catch (Exception exception)
+            {
+                // Failed operations are complete and cannot retain vault resources; preserve safe diagnostics.
+                _logger.LogError(
+                    "A main-window operation failed while quiescence was draining. FailureType={FailureType}.",
+                    exception.GetType().Name);
+            }
+
+            await _workspacePresentationManager.QuiesceAsync();
+            completion.TrySetResult();
+        }
+        catch (Exception exception)
+        {
+            completion.TrySetException(exception);
+        }
+    }
+
+    /// <summary>
+    /// Creates a validated encrypted backup through the Application use case.
+    /// </summary>
+    /// <param name="destinationDirectory">The existing parent directory selected for backup publication.</param>
+    /// <param name="progress">An optional observer for safe backup-stage progress notifications.</param>
+    /// <param name="cancellationToken">The token used to request cancellation at a supported safe boundary.</param>
+    /// <returns>
+    /// The Application outcome, or <see langword="null"/> when the request is not admitted
+    /// because another vault operation is active, the presenter is quiescing, or protected access is unavailable.
+    /// </returns>
+    /// <remarks>
+    /// The operation participates in the MainFormPresenter quiescence barrier. It is therefore
+    /// drained before restore can release normal active-use admission. The UI observer receives
+    /// only the safe stage metadata defined by <see cref="VaultBackupProgress"/>.
+    /// </remarks>
+    public async Task<CreateVaultBackupResult?> CreateVaultBackupAsync(
+        string destinationDirectory,
+        IProgress<VaultBackupProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        CreateVaultBackupResult? result = null;
+
+        await TrackOperationAsync(async () =>
+        {
+            // One shared guard prevents backup and restore from being submitted concurrently.
+            if (Interlocked.CompareExchange(
+                    ref _isVaultOperationInProgress,
+                    1,
+                    0) != 0)
+            {
+                return;
+            }
+
+            long operationVersion =
+                Interlocked.Increment(ref _vaultOperationVersion);
+
+            long expectedSessionRevision =
+                _applicationSecuritySession.CurrentSnapshot.Revision;
+
+            try
+            {
+                if (!EnsureProtectedAccessAvailable() ||
+                    !IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+                {
+                    return;
+                }
+
+                IProgress<VaultBackupProgress>? operationProgress =
+                    progress is null
+                        ? null
+                        : new DelegateProgress<VaultBackupProgress>(notification =>
+                        {
+                            // Progress is presentation metadata; marshal it through the existing view boundary.
+                            try
+                            {
+                                _view.PostToUi(() =>
+                                {
+                                    // A queued notification must not overwrite the terminal status of this or a later operation.
+                                    if (Volatile.Read(ref _isVaultOperationInProgress) == 0 ||
+                                        Volatile.Read(ref _vaultOperationVersion) != operationVersion ||
+                                        !IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+                                    {
+                                        return;
+                                    }
+
+                                    _view.UpdateVaultOperationProgress(
+                                        GetVaultBackupProgressMessage(notification.Stage),
+                                        notification.CompletedDocuments,
+                                        notification.TotalDocuments);
+
+                                    try
+                                    {
+                                        progress?.Report(notification);
+                                    }
+                                    catch (Exception observerException)
+                                    {
+                                        // A view observer must not abort or corrupt the Application backup operation.
+                                        _logger.LogWarning(
+                                            "Vault-backup progress observer failed. FailureType={FailureType}.",
+                                            observerException.GetType().Name);
+                                    }
+                                });
+                            }
+                            catch (Exception dispatchException)
+                            {
+                                // Failure to dispatch optional progress must not change backup authority or completion.
+                                _logger.LogWarning(
+                                    "Vault-backup progress dispatch failed. FailureType={FailureType}.",
+                                    dispatchException.GetType().Name);
+                            }
+                        });
+
+                result = await _createVaultBackupHandler.HandleAsync(
+                    new CreateVaultBackupCommand(destinationDirectory),
+                    cancellationToken,
+                    operationProgress);
+
+                // A result from an earlier session must never update the newly locked or reauthenticated view.
+                if (!IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+                {
+                    return;
+                }
+
+                _view.SetStatus(result.Message);
+
+                switch (result.Status)
+                {
+                    case CreateVaultBackupResultStatus.Completed:
+                        _view.ShowInformation(
+                            result.Message,
+                            UiMessages.VaultBackupTitle,
+                            expectedSessionRevision);
+                        break;
+
+                    case CreateVaultBackupResultStatus.Cancelled:
+                        // Cancellation is an expected terminal result, not an error dialog.
+                        break;
+
+                    case CreateVaultBackupResultStatus.InvalidSourceState:
+                    case CreateVaultBackupResultStatus.UnsupportedDestination:
+                        _view.ShowWarning(
+                            result.Message,
+                            UiMessages.VaultBackupTitle,
+                            expectedSessionRevision);
+                        break;
+
+                    case CreateVaultBackupResultStatus.IoOrSecurityFailure:
+                        _view.ShowError(
+                            UiMessages.UnableToCreateVaultBackup,
+                            UiMessages.VaultBackupTitle,
+                            expectedSessionRevision);
+                        break;
+
+                    default:
+                        throw new InvalidOperationException(
+                            "The backup handler returned an unsupported result status.");
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // Keep direct cancellation separate from unexpected failures. The Application handler
+                // normally converts supported cancellation to an explicit Cancelled result.
+                if (IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+                {
+                    _view.SetStatus(CreateVaultBackupResult.Cancelled().Message);
+                }
+            }
+            catch (Exception exception)
+            {
+                _logger.LogError(
+                    "Vault-backup presentation failed. FailureType={FailureType}.",
+                    exception.GetType().Name);
+
+                result = CreateVaultBackupResult.IoOrSecurityFailure();
+
+                if (IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+                {
+                    _view.SetStatus(result.Message);
+                    _view.ShowError(
+                        UiMessages.UnableToCreateVaultBackup,
+                        UiMessages.VaultBackupTitle,
+                        expectedSessionRevision);
+                }
+            }
+            finally
+            {
+                // Invalidate callbacks already queued by this operation before reopening submission.
+                Interlocked.Increment(ref _vaultOperationVersion);
+                Volatile.Write(
+                    ref _isVaultOperationInProgress,
+                    0);
+            }
+        });
+
+        return result;
+    }
+
+    /// <summary>
+    /// Restores a published vault backup after closing and draining normal process-local vault access.
+    /// </summary>
+    /// <param name="backupDirectory">The selected complete published backup directory.</param>
+    /// <param name="progress">The optional observer receiving safe restore-stage metadata, including cancellation availability.</param>
+    /// <param name="cancellationToken">The token used by the Application restore workflow at supported safe boundaries.</param>
+    /// <returns>The restore outcome, or <see langword="null"/> when the request was not admitted.</returns>
+    /// <remarks>
+    /// This orchestration is deliberately not registered through <see cref="TrackOperationAsync"/>:
+    /// it closes and drains that operation set before requesting exclusive vault maintenance.
+    /// Recovery-required outcomes and failures after lease suspension retain both admission barriers.
+    /// </remarks>
+    public async Task<RestoreVaultResult?> RestoreVaultAsync(
+        string backupDirectory,
+        IProgress<RestoreVaultProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(backupDirectory))
+        {
+            return RestoreVaultResult.Rejected();
+        }
+
+        // Share one interlocked admission slot with backup so the two maintenance
+        // operations can never overlap within this MainForm presenter.
+        if (Interlocked.CompareExchange(
+                ref _isVaultOperationInProgress,
+                1,
+                0) != 0)
+        {
+            return null;
+        }
+
+        long operationVersion =
+            Interlocked.Increment(ref _vaultOperationVersion);
+
+        long expectedSessionRevision =
+            _applicationSecuritySession.CurrentSnapshot.Revision;
+
+        bool quiescenceSucceeded = false;
+        bool suspensionAttempted = false;
+        bool keepAdmissionClosed = false;
+        RestoreVaultResult? result = null;
+
+        try
+        {
+            if (!EnsureProtectedAccessAvailable() ||
+                !IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+            {
+                return null;
+            }
+
+            // Close presenter and workspace admission and drain all ordinary work.
+            // The restore workflow itself is intentionally outside that tracked set.
+            keepAdmissionClosed = true;
+
+            // Close visible MainForm interaction before draining admitted
+            // operations so users cannot continue submitting work during the
+            // restore-maintenance transition.
+            _view.SetVaultMaintenanceInProgress(true);
+
+            await QuiesceAsync();
+            quiescenceSucceeded = true;
+
+            // Authentication can be revoked while existing work is draining.
+            // The shared lease is still held at this point, so reopening the
+            // successfully established presenter barrier is safe.
+            if (!IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+            {
+                ResumeAfterQuiescence();
+                keepAdmissionClosed = false;
+
+                // The shared lease was never suspended. Restore the view gate,
+                // then reconcile against the current session instead of the stale revision.
+                _view.SetVaultMaintenanceInProgress(false);
+                EnsureProtectedAccessAvailable();
+
+                return null;
+            }
+
+            // Releasing the process-local shared lease is the final step before
+            // Application restore requests exclusive whole-vault maintenance.
+            // Do not let user cancellation interrupt this admission transition.
+            suspensionAttempted = true;
+            await _startupCoordinator.SuspendVaultAccessAsync(
+                CancellationToken.None);
+
+            if (!IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+            {
+                // The active-use lease is now suspended. Without the original
+                // authorized session, do not begin restore or reopen admission.
+                _view.ShowVaultAccessUnavailableState(
+                    UiMessages.VaultAccessUnavailableStatus);
+
+                return null;
+            }
+
+            IProgress<RestoreVaultProgress>? operationProgress =
+                progress is null
+                    ? null
+                    : new DelegateProgress<RestoreVaultProgress>(notification =>
+                    {
+                        // Progress carries only the safe stage and cancellation boundary.
+                        try
+                        {
+                            _view.PostToUi(() =>
+                            {
+                                if (Volatile.Read(ref _isVaultOperationInProgress) == 0 ||
+                                    Volatile.Read(ref _vaultOperationVersion) != operationVersion ||
+                                    !IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+                                {
+                                    return;
+                                }
+
+                                _view.UpdateVaultOperationProgress(
+                                    GetVaultRestoreProgressMessage(notification.Stage),
+                                    notification.CompletedDocuments,
+                                    notification.TotalDocuments);
+
+                                try
+                                {
+                                    progress.Report(notification);
+                                }
+                                catch (Exception observerException)
+                                {
+                                    _logger.LogWarning(
+                                        "Vault-restore progress observer failed. FailureType={FailureType}.",
+                                        observerException.GetType().Name);
+                                }
+                            });
+                        }
+                        catch (Exception dispatchException)
+                        {
+                            // Optional progress dispatch must not change restore authority.
+                            _logger.LogWarning(
+                                "Vault-restore progress dispatch failed. FailureType={FailureType}.",
+                                dispatchException.GetType().Name);
+                        }
+                    });
+
+            result = await _restoreVaultHandler.HandleAsync(
+                new RestoreVaultCommand(backupDirectory),
+                cancellationToken,
+                operationProgress);
+
+            if (!IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+            {
+                // Never present a terminal result into a different or revoked session.
+                // Admission remains closed because the restore may have changed vault state.
+                _view.ShowVaultAccessUnavailableState(
+                    UiMessages.VaultAccessUnavailableStatus);
+
+                return result;
+            }
+
+            string outcomeMessage =
+                result.Status == RestoreVaultResultStatus.Rejected
+                    ? GetRestoreRejectedMessage(result.FailureReason)
+                    : result.Message;
+
+            switch (result.Status)
+            {
+                case RestoreVaultResultStatus.RecoveryRequired:
+                    // Startup recovery is the next recovery boundary.
+                    // Keep this process unavailable and explain that a fresh
+                    // application start must verify the durable restore state.
+                    _view.ShowVaultAccessUnavailableState(
+                        UiMessages.VaultRestoreRecoveryRequiredMessage);
+                    _view.SetStatus(
+                        UiMessages.VaultRestoreRecoveryRequiredMessage);
+                    _view.ShowError(
+                        UiMessages.VaultRestoreRecoveryRequiredMessage,
+                        UiMessages.VaultRestoreTitle,
+                        expectedSessionRevision);
+                    return result;
+
+                case RestoreVaultResultStatus.Completed:
+                    // All old workspace and document presentations refer to the
+                    // pre-restore vault. Dispose them while the UI remains quiescent.
+                    UnsubscribeAllWorkspacePresentations();
+                    _workspacePresentationManager.CloseAll();
+                    break;
+
+                case RestoreVaultResultStatus.Rejected:
+                case RestoreVaultResultStatus.ActiveSessionsRemain:
+                case RestoreVaultResultStatus.Cancelled:
+                case RestoreVaultResultStatus.Failed:
+                case RestoreVaultResultStatus.RolledBack:
+                    // The Application result contract guarantees the previous
+                    // authoritative vault remains intact for these terminal outcomes.
+                    break;
+
+                default:
+                    throw new InvalidOperationException(
+                        "The restore handler returned an unsupported result status.");
+            }
+
+            // Resume is not governed by the user's restore-cancellation token.
+            // The coordinator rechecks the durable recovery journal before admitting use.
+            await _startupCoordinator.ResumeVaultAccessAsync(
+                CancellationToken.None);
+
+            // Reopen presenter admission only after shared active-use admission succeeds.
+            ResumeAfterQuiescence();
+            keepAdmissionClosed = false;
+
+            if (result.Status == RestoreVaultResultStatus.Completed &&
+                IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+            {
+                // Keep the prior view disabled until the new authoritative vault
+                // has been reloaded; never briefly expose stale document/workspace data.
+                await InitializeAsync();
+            }
+
+            // Reopen normal interaction only after the result is safe and the
+            // completed restore, when applicable, has refreshed the main view.
+            _view.SetVaultMaintenanceInProgress(false);
+
+            if (IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+            {
+                _view.SetStatus(outcomeMessage);
+
+                switch (result.Status)
+                {
+                    case RestoreVaultResultStatus.Completed:
+                        _view.ShowInformation(
+                            result.Message,
+                            UiMessages.VaultRestoreTitle,
+                            expectedSessionRevision);
+                        break;
+
+                    case RestoreVaultResultStatus.Rejected:
+                        _view.ShowWarning(
+                            outcomeMessage,
+                            UiMessages.VaultRestoreTitle,
+                            expectedSessionRevision);
+                        break;
+
+                    case RestoreVaultResultStatus.ActiveSessionsRemain:
+                    case RestoreVaultResultStatus.RolledBack:
+                        _view.ShowWarning(
+                            result.Message,
+                            UiMessages.VaultRestoreTitle,
+                            expectedSessionRevision);
+                        break;
+
+                    case RestoreVaultResultStatus.Cancelled:
+                        // Cancellation is an expected terminal outcome, not an error dialog.
+                        break;
+
+                    case RestoreVaultResultStatus.Failed:
+                        _view.ShowError(
+                            result.Message,
+                            UiMessages.VaultRestoreTitle,
+                            expectedSessionRevision);
+                        break;
+                }
+            }
+
+            return result;
+        }
+        catch (Exception exception)
+        {
+            _logger.LogError(
+                "Vault-restore presentation failed. FailureType={FailureType}.",
+                exception.GetType().Name);
+
+            // If quiescence completed but active-use suspension was never attempted,
+            // the original shared lease is still retained and presenter admission
+            // can be safely reopened. Once suspension was attempted, remain closed.
+            if (quiescenceSucceeded && !suspensionAttempted)
+            {
+                try
+                {
+                    ResumeAfterQuiescence();
+                    keepAdmissionClosed = false;
+
+                    // Suspension was never attempted, so the shared lease is retained.
+                    // Reconcile against the current session before reopening ordinary UI.
+                    _view.SetVaultMaintenanceInProgress(false);
+                    EnsureProtectedAccessAvailable();
+                }
+                catch (Exception resumeException)
+                {
+                    _logger.LogError(
+                        "Vault-restore pre-maintenance resume failed. FailureType={FailureType}.",
+                        resumeException.GetType().Name);
+                }
+            }
+
+            if (suspensionAttempted)
+            {
+                // Once exclusive-maintenance admission has been attempted,
+                // an unresolved failure must not expose the previous view as usable.
+                _view.ShowVaultAccessUnavailableState(
+                    UiMessages.VaultAccessUnavailableStatus);
+            }
+            else if (keepAdmissionClosed && !quiescenceSucceeded)
+            {
+                // Quiescence failure leaves some presentation operations
+                // undrained. Retain the presenter barrier and make the visible
+                // MainForm unavailable rather than implying that normal use resumed.
+                _view.ShowVaultAccessUnavailableState(
+                    UiMessages.VaultAccessUnavailableStatus);
+            }
+
+            if (IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+            {
+                _view.SetStatus(UiMessages.UnableToRestoreVault);
+                _view.ShowError(
+                    UiMessages.UnableToRestoreVault,
+                    UiMessages.VaultRestoreTitle,
+                    expectedSessionRevision);
+            }
+
+            return result;
+        }
+        finally
+        {
+            // Invalidate progress callbacks queued before the terminal boundary.
+            Interlocked.Increment(ref _vaultOperationVersion);
+
+            if (!keepAdmissionClosed)
+            {
+                Volatile.Write(
+                    ref _isVaultOperationInProgress,
+                    0);
+            }
+            // A RecoveryRequired result or an unresolved post-suspension failure
+            // intentionally retains the shared maintenance guard and closed barriers.
+        }
+    }
+
+    /// <summary>
+    /// Maps a typed Application rejection reason to a safe, actionable user message.
+    /// </summary>
+    /// <param name="failureReason">The safe rejection classification.</param>
+    /// <returns>A user-facing message that does not expose exceptions or local paths.</returns>
+    private static string GetRestoreRejectedMessage(
+        RestoreVaultFailureReason failureReason)
+    {
+        return failureReason switch
+        {
+            RestoreVaultFailureReason.InvalidOrIncompleteBackup =>
+                UiMessages.InvalidOrIncompleteVaultBackupMessage,
+
+            RestoreVaultFailureReason.UnsupportedRecoveryTarget =>
+                UiMessages.UnsupportedVaultBackupRecoveryTargetMessage,
+
+            RestoreVaultFailureReason.RecoveryPrerequisiteUnavailable =>
+                UiMessages.VaultKeyRecoveryPrerequisiteUnavailableMessage,
+
+            _ => UiMessages.InvalidOrIncompleteVaultBackupMessage
+        };
+    }
+
+    /// <summary>
+    /// Maps an Application restore stage to safe main-window status text.
+    /// </summary>
+    /// <param name="stage">The restore stage reported by the Application contract.</param>
+    /// <returns>Safe presentation text that does not expose backup paths or vault internals.</returns>
+    private static string GetVaultRestoreProgressMessage(
+        RestoreVaultProgressStage stage)
+    {
+        return stage switch
+        {
+            RestoreVaultProgressStage.ValidatingBackup => UiMessages.ValidatingVaultBackupForRestoreStatus,
+            RestoreVaultProgressStage.RecoveringKeys => UiMessages.RecoveringVaultKeysStatus,
+            RestoreVaultProgressStage.PreparingRollback => UiMessages.PreparingVaultRestoreRollbackStatus,
+            RestoreVaultProgressStage.PromotingComponents => UiMessages.PromotingVaultRestoreStatus,
+            RestoreVaultProgressStage.VerifyingRestoredVault => UiMessages.VerifyingRestoredVaultStatus,
+            RestoreVaultProgressStage.CommittingRestore => UiMessages.CommittingVaultRestoreStatus,
+            RestoreVaultProgressStage.RollingBack => UiMessages.RollingBackVaultRestoreStatus,
+            _ => UiMessages.RestoringVaultStatus
+        };
+    }
+
+    /// <summary>
+    /// Maps a backup progress stage to safe dialog text without exposing paths or component details.
+    /// </summary>
+    /// <param name="stage">The stage reported by the Application backup contract.</param>
+    /// <returns>Safe presentation text for the active progress dialog.</returns>
+    private static string GetVaultBackupProgressMessage(
+        VaultBackupProgressStage stage)
+    {
+        return stage switch
+        {
+            VaultBackupProgressStage.Preparing => UiMessages.PreparingVaultBackupStatus,
+            VaultBackupProgressStage.CapturingDatabase => UiMessages.CapturingVaultBackupDatabaseStatus,
+            VaultBackupProgressStage.CapturingDocuments => UiMessages.CapturingVaultBackupDocumentsStatus,
+            VaultBackupProgressStage.ValidatingBackup => UiMessages.ValidatingVaultBackupStatus,
+            VaultBackupProgressStage.PublishingBackup => UiMessages.PublishingVaultBackupStatus,
+            _ => UiMessages.CreatingVaultBackupStatus
+        };
+    }
+
+    /// <summary>
+    /// Adapts a callback to the progress contract without capturing a synchronization context.
+    /// </summary>
+    /// <typeparam name="T">The type of progress notification.</typeparam>
+    private sealed class DelegateProgress<T> : IProgress<T>
+    {
+        /// <summary>
+        /// Receives progress notifications from the Application operation.</summary>
+        private readonly Action<T> _report;
+
+        /// <summary>
+        /// Initializes the callback-backed progress observer.
+        /// </summary>
+        /// <param name="report">The callback invoked for each notification.</param>
+        public DelegateProgress(Action<T> report)
+        {
+            ArgumentNullException.ThrowIfNull(report);
+            _report = report;
+        }
+
+        /// <summary>
+        /// Publishes one progress notification to the configured callback.
+        /// </summary>
+        /// <param name="value">The progress notification.</param>
+        public void Report(T value)
+        {
+            _report(value);
+        }
+    }
+    /// <summary>
+    /// Starts the asynchronous backup request flow raised by the main form.
+    /// </summary>
+    /// <param name="sender">The view that raised the request.</param>
+    /// <param name="e">The event data.</param>
+    private async void OnVaultBackupRequested(
+        object? sender,
+        EventArgs e)
+    {
+        await RunVaultBackupRequestAsync();
+    }
+
+    /// <summary>
+    /// Starts the asynchronous restore request flow raised by the main form.
+    /// </summary>
+    /// <param name="sender">The view that raised the request.</param>
+    /// <param name="e">The event data.</param>
+    private async void OnVaultRestoreRequested(
+        object? sender,
+        EventArgs e)
+    {
+        await RunVaultRestoreRequestAsync();
+    }
+
+    /// <summary>
+    /// Requests cancellation only when the latest Application progress notification
+    /// explicitly marks the current stage as safely cancellable.
+    /// </summary>
+    /// <param name="sender">The view that raised the request.</param>
+    /// <param name="e">The event data.</param>
+    private void OnCancelVaultOperationRequested(
+        object? sender,
+        EventArgs e)
+    {
+        if (Volatile.Read(ref _vaultOperationCanCancel) == 0)
+        {
+            return;
+        }
+
+        CancellationTokenSource? cancellationSource =
+            Volatile.Read(ref _vaultOperationCancellationTokenSource);
+
+        try
+        {
+            cancellationSource?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Completion may dispose the source between the read and cancellation.
+        }
+        catch (Exception cancellationException)
+        {
+            _logger.LogError(
+                "Vault-operation cancellation request failed. FailureType={FailureType}.",
+                cancellationException.GetType().Name);
+        }
+    }
+
+    /// <summary>
+    /// Runs backup folder selection and Application-handler invocation as one
+    /// duplicate-protected UI request flow.
+    /// </summary>
+    /// <returns>A task representing the user-facing backup request flow.</returns>
+    private async Task RunVaultBackupRequestAsync()
+    {
+        if (Interlocked.CompareExchange(
+                ref _vaultOperationRequestInProgress,
+                1,
+                0) != 0)
+        {
+            return;
+        }
+
+        long expectedSessionRevision =
+            _applicationSecuritySession.CurrentSnapshot.Revision;
+
+        CancellationTokenSource? cancellationSource = null;
+
+        try
+        {
+            if (!EnsureProtectedAccessAvailable() ||
+                !IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+            {
+                return;
+            }
+
+            // Disable both maintenance entry points before opening the picker so
+            // repeated clicks cannot open competing native dialogs.
+            _view.SetVaultOperationControlsEnabled(false);
+
+            string? destinationDirectory =
+                _view.SelectVaultBackupDestinationDirectory();
+
+            // Native modal dialogs can outlive the session that opened them.
+            // Revalidate before passing any selection to the Application layer.
+            if (string.IsNullOrWhiteSpace(destinationDirectory) ||
+                !IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+            {
+                return;
+            }
+
+            cancellationSource = new CancellationTokenSource();
+
+            if (Interlocked.CompareExchange(
+                    ref _vaultOperationCancellationTokenSource,
+                    cancellationSource,
+                    null) is not null)
+            {
+                cancellationSource.Dispose();
+                cancellationSource = null;
+                return;
+            }
+
+            Volatile.Write(ref _vaultOperationCanCancel, 0);
+            _view.SetVaultOperationCancellationState(true, false);
+
+            IProgress<VaultBackupProgress> operationProgress =
+                new DelegateProgress<VaultBackupProgress>(notification =>
+                {
+                    Volatile.Write(
+                        ref _vaultOperationCanCancel,
+                        notification.CanCancel ? 1 : 0);
+
+                    _view.SetVaultOperationCancellationState(
+                        true,
+                        notification.CanCancel);
+                });
+
+            await _view.ShowVaultOperationProgressDialogAsync(
+                UiMessages.VaultBackupTitle,
+                UiMessages.VaultBackupProgressHeading,
+                UiMessages.VaultBackupProgressDescription,
+                UiMessages.CreatingVaultBackupStatus,
+                expectedSessionRevision,
+                () => CreateVaultBackupAsync(
+                    destinationDirectory,
+                    operationProgress,
+                    cancellationSource.Token));
+        }
+        catch (Exception exception)
+        {
+            _logger.LogError(
+                "Vault-backup request presentation failed. FailureType={FailureType}.",
+                exception.GetType().Name);
+
+            if (IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+            {
+                _view.ShowError(
+                    UiMessages.UnableToCreateVaultBackup,
+                    UiMessages.VaultBackupTitle,
+                    expectedSessionRevision);
+            }
+        }
+        finally
+        {
+            ReleaseVaultOperationCancellationSource(cancellationSource);
+            CompleteVaultOperationRequest();
+            Interlocked.Exchange(ref _vaultOperationRequestInProgress, 0);
+        }
+    }
+
+    /// <summary>
+    /// Runs restore folder selection, explicit replacement confirmation and
+    /// Application-handler invocation as one duplicate-protected UI request flow.
+    /// </summary>
+    /// <returns>A task representing the user-facing restore request flow.</returns>
+    private async Task RunVaultRestoreRequestAsync()
+    {
+        if (Interlocked.CompareExchange(
+                ref _vaultOperationRequestInProgress,
+                1,
+                0) != 0)
+        {
+            return;
+        }
+
+        long expectedSessionRevision =
+            _applicationSecuritySession.CurrentSnapshot.Revision;
+
+        CancellationTokenSource? cancellationSource = null;
+
+        try
+        {
+            if (!EnsureProtectedAccessAvailable() ||
+                !IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+            {
+                return;
+            }
+
+            _view.SetVaultOperationControlsEnabled(false);
+
+            string? backupDirectory =
+                _view.SelectVaultRestoreBackupDirectory();
+
+            if (string.IsNullOrWhiteSpace(backupDirectory) ||
+                !IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+            {
+                return;
+            }
+
+            // The confirmation explicitly describes replacement and the supported
+            // DPAPI recovery target. It is bound to the session that opened the picker.
+            if (!_view.ConfirmVaultRestore(expectedSessionRevision) ||
+                !IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+            {
+                return;
+            }
+
+            cancellationSource = new CancellationTokenSource();
+
+            if (Interlocked.CompareExchange(
+                    ref _vaultOperationCancellationTokenSource,
+                    cancellationSource,
+                    null) is not null)
+            {
+                cancellationSource.Dispose();
+                cancellationSource = null;
+                return;
+            }
+
+            Volatile.Write(ref _vaultOperationCanCancel, 0);
+            _view.SetVaultOperationCancellationState(true, false);
+
+            IProgress<RestoreVaultProgress> operationProgress =
+                new DelegateProgress<RestoreVaultProgress>(notification =>
+                {
+                    Volatile.Write(
+                        ref _vaultOperationCanCancel,
+                        notification.CanCancel ? 1 : 0);
+
+                    _view.SetVaultOperationCancellationState(
+                        true,
+                        notification.CanCancel);
+                });
+
+            // Restore is intentionally not wrapped in TrackOperationAsync:
+            // it must quiesce and drain that operation set before maintenance.
+            await _view.ShowVaultOperationProgressDialogAsync(
+                UiMessages.VaultRestoreTitle,
+                UiMessages.VaultRestoreProgressHeading,
+                UiMessages.VaultRestoreProgressDescription,
+                UiMessages.RestoringVaultStatus,
+                expectedSessionRevision,
+                () => RestoreVaultAsync(
+                    backupDirectory,
+                    operationProgress,
+                    cancellationSource.Token));
+        }
+        catch (Exception exception)
+        {
+            _logger.LogError(
+                "Vault-restore request presentation failed. FailureType={FailureType}.",
+                exception.GetType().Name);
+
+            if (IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+            {
+                _view.ShowError(
+                    UiMessages.UnableToRestoreVault,
+                    UiMessages.VaultRestoreTitle,
+                    expectedSessionRevision);
+            }
+        }
+        finally
+        {
+            ReleaseVaultOperationCancellationSource(cancellationSource);
+            CompleteVaultOperationRequest();
+            Interlocked.Exchange(ref _vaultOperationRequestInProgress, 0);
+        }
+    }
+
+    /// <summary>
+    /// Detaches and disposes the cancellation source owned by a completed UI request.
+    /// </summary>
+    /// <param name="cancellationSource">The source created by the request, if it was admitted.</param>
+    private void ReleaseVaultOperationCancellationSource(
+        CancellationTokenSource? cancellationSource)
+    {
+        if (cancellationSource is null)
+        {
+            return;
+        }
+
+        Interlocked.CompareExchange(
+            ref _vaultOperationCancellationTokenSource,
+            null,
+            cancellationSource);
+
+        cancellationSource.Dispose();
+    }
+
+    /// <summary>
+    /// Hides the cancel action and restores maintenance entry points only when
+    /// the current authenticated session and presenter admission permit new work.
+    /// The originating session revision was already revalidated after each modal picker
+    /// and restore confirmation before any Application handler was invoked.
+    /// </summary>
+    private void CompleteVaultOperationRequest()
+    {
+        Volatile.Write(ref _vaultOperationCanCancel, 0);
+
+        try
+        {
+            _view.PostToUi(() =>
+            {
+                _view.SetVaultOperationCancellationState(false, false);
+
+                bool maySubmitAnotherOperation =
+                    Volatile.Read(ref _isVaultOperationInProgress) == 0 &&
+                    !IsQuiescing() &&
+                    EnsureProtectedAccessAvailable();
+
+                _view.SetVaultOperationControlsEnabled(
+                    maySubmitAnotherOperation);
+            });
+        }
+        catch (Exception dispatchException)
+        {
+            // A disposed form must not turn a completed background operation into an unobserved failure.
+            _logger.LogError(
+                "Vault-operation completion dispatch failed. FailureType={FailureType}.",
+                dispatchException.GetType().Name);
+        }
+    }
+
+    /// <summary>
     /// Imports the file selected by the user and processes it when a compatible text extractor is available.
     /// </summary>
-    /// <param name="sender">The object that raised the import request.</param>
-    /// <param name="e">The event data.</param>
-    /// <remarks>
-    /// Revalidates the session after the native file picker and asynchronous operations so
-    /// an import started by an earlier session cannot update a later session's view.
-    /// </remarks>
-    private async void OnImportRequested(
+    private void OnImportRequested(
+        object? sender,
+        EventArgs e)
+    {
+        StartTrackedOperation(
+            nameof(OnImportRequested),
+            () => OnImportRequestedCoreAsync(sender, e));
+    }
+
+    /// <summary>
+    /// Executes the tracked asynchronous workflow for the OnImportRequested event.
+    /// </summary>
+    /// <param name="sender">The object that raised the event.</param>
+    /// <param name="e">The event data associated with the request.</param>
+    /// <returns>A task representing the asynchronous event workflow.</returns>
+    private async Task OnImportRequestedCoreAsync(
         object? sender,
         EventArgs e)
     {
@@ -979,7 +2274,22 @@ public sealed class MainFormPresenter : IDisposable
     /// Keeps the operation bound to the initiating security-session revision and does not
     /// publish presentation updates after that session has been superseded.
     /// </remarks>
-    private async void OnOpenRequested(
+    private void OnOpenRequested(
+        object? sender,
+        EventArgs e)
+    {
+        StartTrackedOperation(
+            nameof(OnOpenRequested),
+            () => OnOpenRequestedCoreAsync(sender, e));
+    }
+
+    /// <summary>
+    /// Executes the tracked asynchronous workflow for the OnOpenRequested event.
+    /// </summary>
+    /// <param name="sender">The object that raised the event.</param>
+    /// <param name="e">The event data associated with the request.</param>
+    /// <returns>A task representing the asynchronous event workflow.</returns>
+    private async Task OnOpenRequestedCoreAsync(
         object? sender,
         EventArgs e)
     {
@@ -1207,7 +2517,22 @@ public sealed class MainFormPresenter : IDisposable
     /// Revalidates the initiating security-session revision after modal interaction and
     /// asynchronous operations before updating the main view.
     /// </remarks>
-    private async void OnWorkspaceCreateRequested(
+    private void OnWorkspaceCreateRequested(
+        object? sender,
+        EventArgs e)
+    {
+        StartTrackedOperation(
+            nameof(OnWorkspaceCreateRequested),
+            () => OnWorkspaceCreateRequestedCoreAsync(sender, e));
+    }
+
+    /// <summary>
+    /// Executes the tracked asynchronous workflow for the OnWorkspaceCreateRequested event.
+    /// </summary>
+    /// <param name="sender">The object that raised the event.</param>
+    /// <param name="e">The event data associated with the request.</param>
+    /// <returns>A task representing the asynchronous event workflow.</returns>
+    private async Task OnWorkspaceCreateRequestedCoreAsync(
         object? sender,
         EventArgs e)
     {
@@ -1351,7 +2676,22 @@ public sealed class MainFormPresenter : IDisposable
     /// <remarks>
     /// The operation is bound to the security-session revision captured when it begins.
     /// </remarks>
-    private async void OnWorkspaceOpenRequested(
+    private void OnWorkspaceOpenRequested(
+        object? sender,
+        EventArgs e)
+    {
+        StartTrackedOperation(
+            nameof(OnWorkspaceOpenRequested),
+            () => OnWorkspaceOpenRequestedCoreAsync(sender, e));
+    }
+
+    /// <summary>
+    /// Executes the tracked asynchronous workflow for the OnWorkspaceOpenRequested event.
+    /// </summary>
+    /// <param name="sender">The object that raised the event.</param>
+    /// <param name="e">The event data associated with the request.</param>
+    /// <returns>A task representing the asynchronous event workflow.</returns>
+    private async Task OnWorkspaceOpenRequestedCoreAsync(
         object? sender,
         EventArgs e)
     {
@@ -1389,7 +2729,22 @@ public sealed class MainFormPresenter : IDisposable
     /// </summary>
     /// <param name="sender">The object that raised the delete request.</param>
     /// <param name="e">The event data.</param>
-    private async void OnMainFormDeleteWorkspaceRequested(
+    private void OnMainFormDeleteWorkspaceRequested(
+        object? sender,
+        EventArgs e)
+    {
+        StartTrackedOperation(
+            nameof(OnMainFormDeleteWorkspaceRequested),
+            () => OnMainFormDeleteWorkspaceRequestedCoreAsync(sender, e));
+    }
+
+    /// <summary>
+    /// Executes the tracked asynchronous workflow for the OnMainFormDeleteWorkspaceRequested event.
+    /// </summary>
+    /// <param name="sender">The object that raised the event.</param>
+    /// <param name="e">The event data associated with the request.</param>
+    /// <returns>A task representing the asynchronous event workflow.</returns>
+    private async Task OnMainFormDeleteWorkspaceRequestedCoreAsync(
         object? sender,
         EventArgs e)
     {
@@ -1424,7 +2779,22 @@ public sealed class MainFormPresenter : IDisposable
     /// <remarks>
     /// Ignores notifications from presentations that do not belong to the currently authorized session.
     /// </remarks>
-    private async void OnWorkspaceDocumentsUpdated(
+    private void OnWorkspaceDocumentsUpdated(
+        object? sender,
+        EventArgs e)
+    {
+        StartTrackedOperation(
+            nameof(OnWorkspaceDocumentsUpdated),
+            () => OnWorkspaceDocumentsUpdatedCoreAsync(sender, e));
+    }
+
+    /// <summary>
+    /// Executes the tracked asynchronous workflow for the OnWorkspaceDocumentsUpdated event.
+    /// </summary>
+    /// <param name="sender">The object that raised the event.</param>
+    /// <param name="e">The event data associated with the request.</param>
+    /// <returns>A task representing the asynchronous event workflow.</returns>
+    private async Task OnWorkspaceDocumentsUpdatedCoreAsync(
         object? sender,
         EventArgs e)
     {
@@ -1452,7 +2822,22 @@ public sealed class MainFormPresenter : IDisposable
     /// <remarks>
     /// Ignores notifications from presentations that do not belong to the currently authorized session.
     /// </remarks>
-    private async void OnWorkspaceDetailsUpdated(
+    private void OnWorkspaceDetailsUpdated(
+        object? sender,
+        EventArgs e)
+    {
+        StartTrackedOperation(
+            nameof(OnWorkspaceDetailsUpdated),
+            () => OnWorkspaceDetailsUpdatedCoreAsync(sender, e));
+    }
+
+    /// <summary>
+    /// Executes the tracked asynchronous workflow for the OnWorkspaceDetailsUpdated event.
+    /// </summary>
+    /// <param name="sender">The object that raised the event.</param>
+    /// <param name="e">The event data associated with the request.</param>
+    /// <returns>A task representing the asynchronous event workflow.</returns>
+    private async Task OnWorkspaceDetailsUpdatedCoreAsync(
         object? sender,
         EventArgs e)
     {
@@ -1480,7 +2865,22 @@ public sealed class MainFormPresenter : IDisposable
     /// <remarks>
     /// Discards notifications from disposed, mismatched or unauthorized presentations.
     /// </remarks>
-    private async void OnWorkspaceConcurrencyConflict(
+    private void OnWorkspaceConcurrencyConflict(
+        object? sender,
+        WorkspaceConcurrencyConflictEventArgs e)
+    {
+        StartTrackedOperation(
+            nameof(OnWorkspaceConcurrencyConflict),
+            () => OnWorkspaceConcurrencyConflictCoreAsync(sender, e));
+    }
+
+    /// <summary>
+    /// Executes the tracked asynchronous workflow for the OnWorkspaceConcurrencyConflict event.
+    /// </summary>
+    /// <param name="sender">The object that raised the event.</param>
+    /// <param name="e">The event data associated with the request.</param>
+    /// <returns>A task representing the asynchronous event workflow.</returns>
+    private async Task OnWorkspaceConcurrencyConflictCoreAsync(
         object? sender,
         WorkspaceConcurrencyConflictEventArgs e)
     {
@@ -1521,7 +2921,22 @@ public sealed class MainFormPresenter : IDisposable
     /// <remarks>
     /// Carries the presentation's security-session revision into the deletion workflow.
     /// </remarks>
-    private async void OnWorkspaceDeleteRequested(
+    private void OnWorkspaceDeleteRequested(
+        object? sender,
+        EventArgs e)
+    {
+        StartTrackedOperation(
+            nameof(OnWorkspaceDeleteRequested),
+            () => OnWorkspaceDeleteRequestedCoreAsync(sender, e));
+    }
+
+    /// <summary>
+    /// Executes the tracked asynchronous workflow for the OnWorkspaceDeleteRequested event.
+    /// </summary>
+    /// <param name="sender">The object that raised the event.</param>
+    /// <param name="e">The event data associated with the request.</param>
+    /// <returns>A task representing the asynchronous event workflow.</returns>
+    private async Task OnWorkspaceDeleteRequestedCoreAsync(
         object? sender,
         EventArgs e)
     {
@@ -1566,7 +2981,22 @@ public sealed class MainFormPresenter : IDisposable
     /// <remarks>
     /// Separates closing the process-local active workspace from deleting its persisted workspace.
     /// </remarks>
-    private async void OnWorkspaceCloseRequested(
+    private void OnWorkspaceCloseRequested(
+        object? sender,
+        EventArgs e)
+    {
+        StartTrackedOperation(
+            nameof(OnWorkspaceCloseRequested),
+            () => OnWorkspaceCloseRequestedCoreAsync(sender, e));
+    }
+
+    /// <summary>
+    /// Executes the tracked asynchronous workflow for the OnWorkspaceCloseRequested event.
+    /// </summary>
+    /// <param name="sender">The object that raised the event.</param>
+    /// <param name="e">The event data associated with the request.</param>
+    /// <returns>A task representing the asynchronous event workflow.</returns>
+    private async Task OnWorkspaceCloseRequestedCoreAsync(
         object? sender,
         EventArgs e)
     {
@@ -2432,7 +3862,22 @@ public sealed class MainFormPresenter : IDisposable
     /// Revalidates the security-session revision after confirmation and asynchronous work
     /// before publishing refreshed data or restoring the action controls.
     /// </remarks>
-    private async void OnRemoveDocumentRequested(
+    private void OnRemoveDocumentRequested(
+        object? sender,
+        EventArgs e)
+    {
+        StartTrackedOperation(
+            nameof(OnRemoveDocumentRequested),
+            () => OnRemoveDocumentRequestedCoreAsync(sender, e));
+    }
+
+    /// <summary>
+    /// Executes the tracked asynchronous workflow for the OnRemoveDocumentRequested event.
+    /// </summary>
+    /// <param name="sender">The object that raised the event.</param>
+    /// <param name="e">The event data associated with the request.</param>
+    /// <returns>A task representing the asynchronous event workflow.</returns>
+    private async Task OnRemoveDocumentRequestedCoreAsync(
         object? sender,
         EventArgs e)
     {
@@ -2638,7 +4083,22 @@ public sealed class MainFormPresenter : IDisposable
     /// Updates the document list after processing and restores action controls only while
     /// the security-session revision that initiated the operation remains current.
     /// </remarks>
-    private async void OnReprocessRequested(
+    private void OnReprocessRequested(
+        object? sender,
+        EventArgs e)
+    {
+        StartTrackedOperation(
+            nameof(OnReprocessRequested),
+            () => OnReprocessRequestedCoreAsync(sender, e));
+    }
+
+    /// <summary>
+    /// Executes the tracked asynchronous workflow for the OnReprocessRequested event.
+    /// </summary>
+    /// <param name="sender">The object that raised the event.</param>
+    /// <param name="e">The event data associated with the request.</param>
+    /// <returns>A task representing the asynchronous event workflow.</returns>
+    private async Task OnReprocessRequestedCoreAsync(
         object? sender,
         EventArgs e)
     {
@@ -2848,7 +4308,22 @@ public sealed class MainFormPresenter : IDisposable
     /// A new operation supersedes the previous search. Results are applied only when both
     /// the search-operation version and owning security-session revision remain current.
     /// </remarks>
-    private async void OnSearchRequested(
+    private void OnSearchRequested(
+        object? sender,
+        EventArgs e)
+    {
+        StartTrackedOperation(
+            nameof(OnSearchRequested),
+            () => OnSearchRequestedCoreAsync(sender, e));
+    }
+
+    /// <summary>
+    /// Executes the tracked asynchronous workflow for the OnSearchRequested event.
+    /// </summary>
+    /// <param name="sender">The object that raised the event.</param>
+    /// <param name="e">The event data associated with the request.</param>
+    /// <returns>A task representing the asynchronous event workflow.</returns>
+    private async Task OnSearchRequestedCoreAsync(
         object? sender,
         EventArgs e)
     {
@@ -3083,7 +4558,22 @@ public sealed class MainFormPresenter : IDisposable
     /// Uses the stored search text and continuation token. The page is appended only when
     /// the search operation and its owning security session remain current.
     /// </remarks>
-    private async void OnLoadMoreSearchResultsRequested(
+    private void OnLoadMoreSearchResultsRequested(
+        object? sender,
+        EventArgs e)
+    {
+        StartTrackedOperation(
+            nameof(OnLoadMoreSearchResultsRequested),
+            () => OnLoadMoreSearchResultsRequestedCoreAsync(sender, e));
+    }
+
+    /// <summary>
+    /// Executes the tracked asynchronous workflow for the OnLoadMoreSearchResultsRequested event.
+    /// </summary>
+    /// <param name="sender">The object that raised the event.</param>
+    /// <param name="e">The event data associated with the request.</param>
+    /// <returns>A task representing the asynchronous event workflow.</returns>
+    private async Task OnLoadMoreSearchResultsRequestedCoreAsync(
         object? sender,
         EventArgs e)
     {
@@ -3699,7 +5189,22 @@ public sealed class MainFormPresenter : IDisposable
     /// Uses the originating presentation's security-session revision so a notification
     /// from an earlier session cannot initiate a refresh in a newer session.
     /// </remarks>
-    private async void OnDocumentRemoved(
+    private void OnDocumentRemoved(
+        object? sender,
+        DocumentRemovedEventArgs e)
+    {
+        StartTrackedOperation(
+            nameof(OnDocumentRemoved),
+            () => OnDocumentRemovedCoreAsync(sender, e));
+    }
+
+    /// <summary>
+    /// Executes the tracked asynchronous workflow for the OnDocumentRemoved event.
+    /// </summary>
+    /// <param name="sender">The object that raised the event.</param>
+    /// <param name="e">The event data associated with the request.</param>
+    /// <returns>A task representing the asynchronous event workflow.</returns>
+    private async Task OnDocumentRemovedCoreAsync(
         object? sender,
         DocumentRemovedEventArgs e)
     {

@@ -22,6 +22,124 @@ namespace DeskVault.Infrastructure.Tests;
 public sealed class VaultBackupServiceIntegrationTests
 {
     /// <summary>
+    /// Verifies that the production backup service reports its actual
+    /// operation stages in order and identifies the publication boundary
+    /// as non-cancellable.
+    /// </summary>
+    [Fact]
+    public async Task CreateWithIdAsync_WhenProgressObserverIsSupplied_ReportsOperationStagesInOrder()
+    {
+        // Arrange
+        string vaultRootDirectory =
+            CreateTemporaryDirectory();
+
+        string backupParentDirectory =
+            CreateTemporaryDirectory();
+
+        string destinationDirectory =
+            Path.Combine(
+                backupParentDirectory,
+                "Backups");
+
+        Directory.CreateDirectory(
+            destinationDirectory);
+
+        Guid backupId =
+            Guid.NewGuid();
+
+        CancellationToken cancellationToken =
+            TestContext.Current.CancellationToken;
+
+        var progress =
+            new RecordingProgress<VaultBackupProgress>();
+
+        try
+        {
+            await using ServiceProvider serviceProvider =
+                CreateProductionServiceProvider(
+                    vaultRootDirectory);
+
+            await serviceProvider
+                .GetRequiredService<DatabaseInitializer>()
+                .InitializeAsync(
+                    cancellationToken);
+
+            IVaultBackupService backupService =
+                serviceProvider.GetRequiredService<IVaultBackupService>();
+
+            // Act
+            CreateVaultBackupResult result =
+                await backupService.CreateWithIdAsync(
+                    destinationDirectory,
+                    backupId,
+                    cancellationToken,
+                    progress);
+
+            // Assert
+            Assert.Equal(
+                CreateVaultBackupResultStatus.Completed,
+                result.Status);
+
+            Assert.Equal(
+                backupId,
+                result.BackupId);
+
+                        VaultBackupProgress[] stageNotifications =
+                [.. progress.Notifications.Where(
+                    notification => !notification.CompletedDocuments.HasValue)];
+
+            Assert.Collection(
+                stageNotifications,
+                notification => Assert.Equal(
+                    new VaultBackupProgress(
+                        VaultBackupProgressStage.Preparing,
+                        canCancel: true),
+                    notification),
+                notification => Assert.Equal(
+                    new VaultBackupProgress(
+                        VaultBackupProgressStage.CapturingDatabase,
+                        canCancel: true),
+                    notification),
+                notification => Assert.Equal(
+                    new VaultBackupProgress(
+                        VaultBackupProgressStage.CapturingDocuments,
+                        canCancel: true),
+                    notification),
+                notification => Assert.Equal(
+                    new VaultBackupProgress(
+                        VaultBackupProgressStage.ValidatingBackup,
+                        canCancel: true),
+                    notification),
+                notification => Assert.Equal(
+                    new VaultBackupProgress(
+                        VaultBackupProgressStage.PublishingBackup,
+                        canCancel: false),
+                    notification));
+
+            VaultBackupProgress[] documentProgress =
+                [.. progress.Notifications.Where(
+                    notification => notification.CompletedDocuments.HasValue)];
+
+            Assert.NotEmpty(documentProgress);
+            Assert.True(documentProgress[0].TotalDocuments.HasValue);
+            int totalDocuments = documentProgress[0].TotalDocuments!.Value;
+            Assert.All(
+                documentProgress,
+                notification => Assert.Equal(totalDocuments, notification.TotalDocuments));
+            Assert.Equal(
+                Enumerable.Range(0, totalDocuments + 1),
+                documentProgress.Select(notification => notification.CompletedDocuments!.Value));
+        }
+        finally
+        {
+            DeleteTemporaryDirectory(
+                vaultRootDirectory);
+
+            DeleteTemporaryDirectory(
+                backupParentDirectory);
+        }
+    }
+    /// <summary>
     /// Verifies that backup ownership-record replacement succeeds when its
     /// source and destination paths exceed the legacy Win32 MAX_PATH boundary.
     /// The staging and component-directory paths remain below that boundary
@@ -2090,6 +2208,34 @@ public sealed class VaultBackupServiceIntegrationTests
                 CryptographicOperations.ZeroMemory(
                     keyBytes);
             }
+        }
+    }
+    /// <summary>
+    /// Records progress notifications synchronously for deterministic
+    /// operation-stage assertions.
+    /// </summary>
+    /// <typeparam name="TProgress">
+    /// The type of progress notification being recorded.
+    /// </typeparam>
+    private sealed class RecordingProgress<TProgress> : IProgress<TProgress>
+    {
+        private readonly List<TProgress> _notifications = [];
+
+        /// <summary>
+        /// Gets the notifications received in their original reporting order.
+        /// </summary>
+        public IReadOnlyList<TProgress> Notifications =>
+            _notifications;
+
+        /// <summary>
+        /// Records one notification without scheduling asynchronous work.
+        /// </summary>
+        /// <param name="value">
+        /// The notification supplied by the operation.
+        /// </param>
+        public void Report(TProgress value)
+        {
+            _notifications.Add(value);
         }
     }
 }

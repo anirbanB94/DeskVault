@@ -42,4 +42,32 @@ public interface IVaultRestoreService
     Task<RestoreVaultResult> RestoreAsync(
         string backupDirectory,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Restores the configured DeskVault vault from a published encrypted
+    /// backup directory while reporting meaningful operation-stage progress.
+    /// </summary>
+    /// <param name="backupDirectory">
+    /// The existing directory containing the complete published backup set.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// The token used to cancel restoration at supported safe operation
+    /// boundaries.
+    /// </param>
+    /// <param name="progress">
+    /// The optional observer receiving safe restore-stage notifications.
+    /// Notifications must not expose document content, key material,
+    /// restore-journal contents or filesystem paths.
+    /// </param>
+    /// <returns>
+    /// The outcome of backup validation and the requested restore operation.
+    /// </returns>
+    /// <exception cref="OperationCanceledException">
+    /// Thrown when cancellation prevents the restore operation from
+    /// reaching a safe terminal state.
+    /// </exception>
+    Task<RestoreVaultResult> RestoreAsync(
+        string backupDirectory,
+        CancellationToken cancellationToken,
+        IProgress<RestoreVaultProgress>? progress);
 }

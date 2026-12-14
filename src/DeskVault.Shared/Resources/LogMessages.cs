@@ -1,5 +1,12 @@
 namespace DeskVault.Shared.Resources;
 
+/// <summary>
+/// Provides structured diagnostic message templates shared by Application and Infrastructure services.
+/// </summary>
+/// <remarks>
+/// Templates use stable, safe operation wording and named placeholders for non-sensitive diagnostic
+/// metadata.
+/// </remarks>
 public static class LogMessages
 {
     public const string DocumentImportStarted =
@@ -363,6 +370,9 @@ public static class LogMessages
 
     public const string VaultBackupDestinationRejected =
         "Infrastructure vault backup rejected an unsupported destination.";
+
+    public const string VaultRestoreOperationFailed =
+        "Infrastructure vault restore operation failed.";
 
     public const string VaultBackupInvalidSourceState =
         "Infrastructure vault backup rejected an invalid source state.";

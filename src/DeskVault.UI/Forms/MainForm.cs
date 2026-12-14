@@ -55,6 +55,30 @@ public partial class MainForm : Form, IMainFormView
     /// </summary>
     private readonly ISessionBoundDialogCoordinator _dialogCoordinator;
     /// <summary>
+    /// Tracks the modal progress dialog for the currently running vault operation.
+    /// </summary>
+    private VaultOperationProgressDialog? _vaultOperationProgressDialog;
+
+    /// <summary>
+    /// Queues terminal messages until the active vault-operation progress dialog has closed.
+    /// </summary>
+    private readonly Queue<DeferredSessionBoundMessage> _deferredVaultOperationMessages = new();
+
+    /// <summary>
+    /// Captures the safe message data and authenticated-session revision for a deferred dialog.
+    /// </summary>
+    /// <param name="Message">The safe message to display.</param>
+    /// <param name="Title">The dialog title.</param>
+    /// <param name="Buttons">The buttons appropriate for the message.</param>
+    /// <param name="Icon">The semantic message icon.</param>
+    /// <param name="ExpectedSessionRevision">The session revision authorized to receive the message.</param>
+    private sealed record DeferredSessionBoundMessage(
+        string Message,
+        string Title,
+        MessageBoxButtons Buttons,
+        MessageBoxIcon Icon,
+        long ExpectedSessionRevision);
+    /// <summary>
     /// Opens the application's startup authentication flow for reauthentication.
     /// </summary>
     private readonly IStartupAuthenticationDialogService _startupAuthenticationDialogService;
@@ -66,6 +90,18 @@ public partial class MainForm : Form, IMainFormView
     /// Atomically prevents the form-owned resources from being disposed more than once.
     /// </summary>
     private int _ownedResourcesDisposed;
+    /// <summary>
+    /// Records whether the current main-form presentation belongs to an authenticated session.
+    /// </summary>
+    private bool _isAuthenticatedState;
+    /// <summary>
+    /// Prevents normal UI interaction while whole-vault restore maintenance is active.
+    /// </summary>
+    private bool _isVaultMaintenanceInProgress;
+    /// <summary>
+    /// Retains presenter-owned continuation availability while the view is in maintenance mode.
+    /// </summary>
+    private bool _isLoadMoreAvailable;
 
     /// <summary>
     /// Initializes the main form, its presenter and its UI event wiring.
@@ -162,6 +198,8 @@ public partial class MainForm : Form, IMainFormView
         Disposed += OnMainFormDisposed;
         Shown += OnMainFormShown;
         unlockButton.Click += OnUnlockButtonClick;
+        backupVaultMenuItem.Click += OnVaultBackupButtonClick;
+        restoreVaultMenuItem.Click += OnVaultRestoreButtonClick;
     }
 
     /// <inheritdoc />
@@ -196,6 +234,15 @@ public partial class MainForm : Form, IMainFormView
 
     /// <inheritdoc />
     public event EventHandler? DeleteWorkspaceRequested;
+
+    /// <inheritdoc />
+    public event EventHandler? VaultBackupRequested;
+
+    /// <inheritdoc />
+    public event EventHandler? VaultRestoreRequested;
+
+    /// <inheritdoc />
+    public event EventHandler? CancelVaultOperationRequested;
 
     /// <inheritdoc />
     public Guid? SelectedDocumentId
@@ -242,6 +289,36 @@ public partial class MainForm : Form, IMainFormView
 
         return dialog.ShowDialog(this) == DialogResult.OK
             ? dialog.FileName
+            : null;
+    }
+
+    /// <inheritdoc />
+    public string? SelectVaultBackupDestinationDirectory()
+    {
+        using var dialog = new FolderBrowserDialog
+        {
+            Description = UiMessages.SelectVaultBackupDestinationDescription,
+            ShowNewFolderButton = true,
+            UseDescriptionForTitle = true
+        };
+
+        return dialog.ShowDialog(this) == DialogResult.OK
+            ? dialog.SelectedPath
+            : null;
+    }
+
+    /// <inheritdoc />
+    public string? SelectVaultRestoreBackupDirectory()
+    {
+        using var dialog = new FolderBrowserDialog
+        {
+            Description = UiMessages.SelectVaultRestoreBackupDescription,
+            ShowNewFolderButton = false,
+            UseDescriptionForTitle = true
+        };
+
+        return dialog.ShowDialog(this) == DialogResult.OK
+            ? dialog.SelectedPath
             : null;
     }
 
@@ -317,6 +394,32 @@ public partial class MainForm : Form, IMainFormView
                 ex);
         }
     }
+
+    /// <summary>
+    /// Raises the request to create a validated encrypted vault backup.
+    /// </summary>
+    /// <param name="sender">The object that raised the event.</param>
+    /// <param name="e">The event data.</param>
+    private void OnVaultBackupButtonClick(
+        object? sender,
+        EventArgs e)
+    {
+        VaultBackupRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>
+    /// Raises the request to restore a complete published vault backup.
+    /// </summary>
+    /// <param name="sender">The object that raised the event.</param>
+    /// <param name="e">The event data.</param>
+    private void OnVaultRestoreButtonClick(
+        object? sender,
+        EventArgs e)
+    {
+        VaultRestoreRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+
 
     /// <summary>
     /// Raises the request to import a document.
@@ -692,44 +795,50 @@ public partial class MainForm : Form, IMainFormView
     /// <inheritdoc />
     public void SetImportEnabled(bool enabled)
     {
-        importButton.Enabled = enabled;
+        importButton.Enabled = enabled && !_isVaultMaintenanceInProgress;
     }
 
     /// <inheritdoc />
     public void SetOpenEnabled(bool enabled)
     {
-        openButton.Enabled = enabled;
+        openButton.Enabled = enabled && !_isVaultMaintenanceInProgress;
     }
 
     /// <inheritdoc />
     public void SetRemoveEnabled(bool enabled)
     {
-        removeButton.Enabled = enabled;
+        removeButton.Enabled = enabled && !_isVaultMaintenanceInProgress;
     }
 
     /// <inheritdoc />
     public void SetReprocessEnabled(bool enabled)
     {
-        reprocessButton.Enabled = enabled;
+        reprocessButton.Enabled = enabled && !_isVaultMaintenanceInProgress;
     }
 
     /// <inheritdoc />
     public void SetWorkspaceOpenEnabled(bool enabled)
     {
-        openWorkspaceButton.Enabled = enabled;
+        openWorkspaceButton.Enabled = enabled && !_isVaultMaintenanceInProgress;
     }
 
     /// <inheritdoc />
     public void SetWorkspaceRemoveEnabled(bool enabled)
     {
-        removeWorkspaceButton.Enabled = enabled;
+        removeWorkspaceButton.Enabled = enabled && !_isVaultMaintenanceInProgress;
     }
 
     /// <inheritdoc />
     public void SetLoadMoreEnabled(bool enabled)
     {
-        loadMoreButton.Enabled = enabled;
-        loadMoreButton.Visible = enabled;
+        _isLoadMoreAvailable = enabled;
+
+        bool available =
+            enabled &&
+            !_isVaultMaintenanceInProgress;
+
+        loadMoreButton.Enabled = available;
+        loadMoreButton.Visible = available;
     }
 
     /// <inheritdoc />
@@ -929,22 +1038,38 @@ public partial class MainForm : Form, IMainFormView
         clearSearchButton.Enabled = false;
         createWorkspaceButton.Enabled = false;
 
+        _isAuthenticatedState = false;
+        // Preserve the maintenance gate across a session transition.
+        // It is cleared only after the presenter proves that admission is safe to reopen.
+        SetVaultOperationControlsEnabled(false);
+        SetVaultOperationCancellationState(false, false);
+
         SetStatus(UiMessages.LockedSessionStatus);
-        unlockButton.Visible = true;
-        unlockButton.Enabled = true;
+
+        // An unresolved recovery boundary must not offer reauthentication as a bypass.
+        bool unlockAvailable = !_isVaultMaintenanceInProgress;
+        unlockButton.Available = unlockAvailable;
+        unlockButton.Visible = unlockAvailable;
+        unlockButton.Enabled = unlockAvailable;
     }
 
     /// <inheritdoc />
     public void ShowAuthenticatedState()
     {
-        searchTextBox.Enabled = true;
-        searchFileTypeComboBox.Enabled = true;
-        searchButton.Enabled = true;
-        clearSearchButton.Enabled = true;
-        createWorkspaceButton.Enabled = true;
+        _isAuthenticatedState = true;
+        bool interactionEnabled = !_isVaultMaintenanceInProgress;
+
+        searchTextBox.Enabled = interactionEnabled;
+        searchFileTypeComboBox.Enabled = interactionEnabled;
+        searchButton.Enabled = interactionEnabled;
+        clearSearchButton.Enabled = interactionEnabled;
+        createWorkspaceButton.Enabled = interactionEnabled;
 
         unlockButton.Visible = false;
-        unlockButton.Enabled = true;
+
+        // A later authenticated-state notification must not re-enable unlocking
+        // while whole-vault recovery remains unresolved.
+        unlockButton.Enabled = !_isVaultMaintenanceInProgress;
 
         SetImportEnabled(true);
         SetOpenEnabled(false);
@@ -953,12 +1078,273 @@ public partial class MainForm : Form, IMainFormView
         SetLoadMoreEnabled(false);
         SetWorkspaceOpenEnabled(false);
         SetWorkspaceRemoveEnabled(false);
+
+        SetVaultOperationControlsEnabled(true);
+        SetVaultOperationCancellationState(false, false);
     }
 
     /// <inheritdoc />
     public void SetStatus(string message)
     {
         statusLabel.Text = message;
+    }
+
+    /// <inheritdoc />
+    public void SetVaultOperationControlsEnabled(bool enabled)
+    {
+        // Keep the Operations menu discoverable in every session state. Only
+        // its protected commands are enabled when the presenter authorizes use.
+        bool commandsEnabled =
+            _isAuthenticatedState &&
+            !_isVaultMaintenanceInProgress &&
+            enabled;
+
+        backupVaultMenuItem.Enabled = commandsEnabled;
+        restoreVaultMenuItem.Enabled = commandsEnabled;
+    }
+
+    /// <inheritdoc />
+    public void SetVaultOperationCancellationState(
+        bool operationInProgress,
+        bool canCancel)
+    {
+        VaultOperationProgressDialog? progressDialog =
+            _vaultOperationProgressDialog;
+
+        if (progressDialog is null ||
+            progressDialog.IsDisposed ||
+            progressDialog.Disposing)
+        {
+            return;
+        }
+
+        bool cancellationEnabled =
+            _isAuthenticatedState &&
+            operationInProgress &&
+            canCancel;
+
+        progressDialog.SetCancellationEnabled(cancellationEnabled);
+    }
+
+    /// <inheritdoc />
+    public void UpdateVaultOperationProgress(
+        string message,
+        int? completedDocuments = null,
+        int? totalDocuments = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(message);
+
+        VaultOperationProgressDialog? progressDialog =
+            _vaultOperationProgressDialog;
+
+        if (progressDialog is null ||
+            progressDialog.IsDisposed ||
+            progressDialog.Disposing)
+        {
+            return;
+        }
+
+        progressDialog.UpdateProgress(
+            message,
+            completedDocuments,
+            totalDocuments);
+    }
+
+    /// <inheritdoc />
+    public async Task ShowVaultOperationProgressDialogAsync(
+        string windowTitle,
+        string heading,
+        string description,
+        string initialStage,
+        long expectedSessionRevision,
+        Func<Task> operation)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(windowTitle);
+        ArgumentException.ThrowIfNullOrWhiteSpace(heading);
+        ArgumentException.ThrowIfNullOrWhiteSpace(description);
+        ArgumentException.ThrowIfNullOrWhiteSpace(initialStage);
+        ArgumentNullException.ThrowIfNull(operation);
+
+        ObjectDisposedException.ThrowIf(IsDisposed || Disposing, this);
+
+        if (InvokeRequired)
+        {
+            throw new InvalidOperationException(
+                "The vault-operation progress dialog must be opened on the main form's owning UI thread.");
+        }
+
+        if (_vaultOperationProgressDialog is not null)
+        {
+            throw new InvalidOperationException(
+                "A vault-operation progress dialog is already active.");
+        }
+
+        using VaultOperationProgressDialog progressDialog =
+            new(
+                windowTitle,
+                heading,
+                description,
+                initialStage);
+
+        _vaultOperationProgressDialog = progressDialog;
+
+        Task? operationTask = null;
+
+        void shownHandler(object? _1, EventArgs _2)
+        {
+            // Starting from Shown ensures the modal surface is visible before
+            // the operation begins and can receive marshalled progress updates.
+            operationTask = ExecuteVaultOperationAsync(
+                progressDialog,
+                operation);
+        }
+
+        void cancelHandler(object? _1, EventArgs _2) =>
+            CancelVaultOperationRequested?.Invoke(this, EventArgs.Empty);
+
+        progressDialog.Shown += shownHandler;
+        progressDialog.CancelRequested += cancelHandler;
+
+        try
+        {
+            try
+            {
+                _dialogCoordinator.ShowDialog(
+                    progressDialog,
+                    expectedSessionRevision,
+                    this);
+            }
+            finally
+            {
+                // Session revocation can close the modal surface while the
+                // underlying operation is still unwinding. Always drain it.
+                if (operationTask is not null)
+                {
+                    await operationTask;
+                }
+            }
+        }
+        finally
+        {
+            progressDialog.Shown -= shownHandler;
+            progressDialog.CancelRequested -= cancelHandler;
+
+            if (ReferenceEquals(
+                    _vaultOperationProgressDialog,
+                    progressDialog))
+            {
+                _vaultOperationProgressDialog = null;
+            }
+        }
+
+        // The modal progress coordinator has now returned and the operation task
+        // has been drained. Dispose the progress surface before displaying a sibling dialog.
+        if (!progressDialog.IsDisposed)
+        {
+            progressDialog.Dispose();
+        }
+
+        DrainDeferredVaultOperationMessages();
+    }
+
+    /// <summary>
+    /// Runs the presenter-owned operation and closes the progress dialog when
+    /// the operation reaches a terminal state.
+    /// </summary>
+    /// <param name="progressDialog">The active progress dialog.</param>
+    /// <param name="operation">The presenter-owned asynchronous operation.</param>
+    /// <returns>A task representing operation execution.</returns>
+    private static async Task ExecuteVaultOperationAsync(
+        VaultOperationProgressDialog progressDialog,
+        Func<Task> operation)
+    {
+        try
+        {
+            await operation();
+        }
+        finally
+        {
+            if (!progressDialog.IsDisposed && !progressDialog.Disposing)
+            {
+                progressDialog.Complete();
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    public void SetVaultMaintenanceInProgress(bool inProgress)
+    {
+        _isVaultMaintenanceInProgress = inProgress;
+
+        if (inProgress)
+        {
+            // The transition into maintenance is not a user-cancellable boundary.
+            SetVaultOperationCancellationState(false, false);
+            // A maintenance transition independently closes both menu commands.
+            // They remain disabled after maintenance ends until the presenter
+            // explicitly reopens admission through SetVaultOperationControlsEnabled.
+            SetVaultOperationControlsEnabled(false);
+        }
+
+        bool interactive =
+            _isAuthenticatedState &&
+            !inProgress;
+
+        searchTextBox.Enabled = interactive;
+        searchFileTypeComboBox.Enabled = interactive;
+        searchButton.Enabled = interactive;
+        clearSearchButton.Enabled = interactive;
+        documentGridView.Enabled = interactive;
+        workspaceGridView.Enabled = interactive;
+
+        createWorkspaceButton.Enabled = interactive;
+        SetImportEnabled(interactive);
+
+        if (inProgress)
+        {
+            SetOpenEnabled(false);
+            SetRemoveEnabled(false);
+            SetReprocessEnabled(false);
+            loadMoreButton.Enabled = false;
+            loadMoreButton.Visible = false;
+            SetWorkspaceOpenEnabled(false);
+            SetWorkspaceRemoveEnabled(false);
+        }
+        else if (interactive)
+        {
+            SetOpenEnabled(SelectedDocumentId.HasValue);
+            SetRemoveEnabled(SelectedDocumentId.HasValue);
+            SetReprocessEnabled(SelectedDocumentId.HasValue);
+            SetWorkspaceOpenEnabled(SelectedWorkspaceId.HasValue);
+            SetWorkspaceRemoveEnabled(SelectedWorkspaceId.HasValue);
+        }
+
+        SetLoadMoreEnabled(_isLoadMoreAvailable);
+    }
+
+    /// <inheritdoc />
+    public void ShowVaultAccessUnavailableState(string message)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(message);
+
+        CompleteVaultOperationProgressDialog();
+
+        // Keep a durable view-level gate until the presenter explicitly resumes
+        // after the Application/Infrastructure recovery boundary is safe.
+        _isVaultMaintenanceInProgress = true;
+
+        // Reuse the established locked-state cleanup so no protected document
+        // or workspace presentation remains available during unresolved recovery.
+        ShowLockedState();
+
+        // An authenticated user must not be offered normal reauthentication
+        // as a way to bypass the unresolved whole-vault recovery boundary.
+        // Available is cleared explicitly because ShowLockedState made this
+        // ToolStripItem available before the recovery-blocked state was applied.
+        unlockButton.Available = false;
+        unlockButton.Visible = false;
+        unlockButton.Enabled = false;
+        SetStatus(message);
     }
 
     /// <inheritdoc />
@@ -1074,6 +1460,21 @@ public partial class MainForm : Form, IMainFormView
         return result == DialogResult.Yes;
     }
 
+    /// <inheritdoc />
+    public bool ConfirmVaultRestore(
+        long expectedSessionRevision = 0)
+    {
+        DialogResult result =
+            ShowSessionBoundMessage(
+                UiMessages.ConfirmVaultRestoreMessage,
+                UiMessages.VaultRestoreTitle,
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                expectedSessionRevision);
+
+        return result == DialogResult.Yes;
+    }
+
     /// <summary>
     /// Displays a modal message through the security-session-bound dialog coordinator.
     /// </summary>
@@ -1090,6 +1491,29 @@ public partial class MainForm : Form, IMainFormView
         MessageBoxIcon icon,
         long expectedSessionRevision)
     {
+        if (_vaultOperationProgressDialog is not null)
+        {
+            // Outcome dialogs are non-interactive acknowledgements. Queue them
+            // while the progress coordinator owns the modal stack; opening one
+            // here would create a nested modal dialog over the active progress form.
+            if (buttons != MessageBoxButtons.OK)
+            {
+                throw new InvalidOperationException(
+                    "A confirmation dialog cannot be opened during a vault-operation progress dialog.");
+            }
+
+            _deferredVaultOperationMessages.Enqueue(
+                new DeferredSessionBoundMessage(
+                    message,
+                    title,
+                    buttons,
+                    icon,
+                    expectedSessionRevision));
+
+            CompleteVaultOperationProgressDialog();
+            return DialogResult.None;
+        }
+
         using SessionBoundMessageDialog dialog =
             new(
                 message,
@@ -1101,6 +1525,73 @@ public partial class MainForm : Form, IMainFormView
             dialog,
             expectedSessionRevision,
             this);
+    }
+
+    /// <summary>
+    /// Displays queued terminal messages only after the progress modal has
+    /// returned and its operation task has been drained.
+    /// </summary>
+    private void DrainDeferredVaultOperationMessages()
+    {
+        if (_vaultOperationProgressDialog is not null)
+        {
+            return;
+        }
+
+        if (IsDisposed || Disposing)
+        {
+            _deferredVaultOperationMessages.Clear();
+            return;
+        }
+
+        if (InvokeRequired)
+        {
+            throw new InvalidOperationException(
+                "Deferred vault-operation messages must be displayed on the main form's owning UI thread.");
+        }
+
+        while (_deferredVaultOperationMessages.Count > 0)
+        {
+            DeferredSessionBoundMessage deferredMessage =
+                _deferredVaultOperationMessages.Dequeue();
+
+            using SessionBoundMessageDialog dialog =
+                new(
+                    deferredMessage.Message,
+                    deferredMessage.Title,
+                    deferredMessage.Buttons,
+                    deferredMessage.Icon);
+
+            _dialogCoordinator.ShowDialog(
+                dialog,
+                deferredMessage.ExpectedSessionRevision,
+                this);
+        }
+    }
+
+    /// <summary>
+    /// Closes the active progress surface before another session-bound modal
+    /// message is displayed for the same operation.
+    /// </summary>
+    private void CompleteVaultOperationProgressDialog()
+    {
+        VaultOperationProgressDialog? progressDialog =
+            _vaultOperationProgressDialog;
+
+        if (progressDialog is null ||
+            progressDialog.IsDisposed ||
+            progressDialog.Disposing)
+        {
+            return;
+        }
+
+        if (InvokeRequired)
+        {
+            throw new InvalidOperationException(
+                "Vault-operation dialog completion must run on the main form's owning UI thread.");
+        }
+
+        progressDialog.Complete();
     }
 
     /// <inheritdoc />

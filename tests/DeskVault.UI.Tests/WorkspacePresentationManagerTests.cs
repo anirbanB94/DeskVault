@@ -16,8 +16,15 @@ using Moq;
 
 namespace DeskVault.UI.Tests;
 
+/// <summary>
+/// Verifies workspace-presentation lookup, creation, activation, quiescence, and exception-safe
+/// disposal behavior.
+/// </summary>
 public sealed class WorkspacePresentationManagerTests
 {
+    /// <summary>
+    /// Verifies Get returns the live presentation registered for the requested workspace.
+    /// </summary>
     [Fact]
     public void Get_ReturnsExistingPresentation()
     {
@@ -62,6 +69,9 @@ public sealed class WorkspacePresentationManagerTests
         Assert.Same(presentation, result);
     }
 
+    /// <summary>
+    /// Verifies Get returns null when the workspace has no registered presentation.
+    /// </summary>
     [Fact]
     public void Get_ReturnsNullWhenPresentationDoesNotExist()
     {
@@ -74,6 +84,9 @@ public sealed class WorkspacePresentationManagerTests
         Assert.Null(result);
     }
 
+    /// <summary>
+    /// Verifies GetOrCreate invokes the factory and registers a presentation when none exists.
+    /// </summary>
     [Fact]
     public void GetOrCreate_CreatesPresentationWhenMissing()
     {
@@ -128,6 +141,9 @@ public sealed class WorkspacePresentationManagerTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies GetOrCreate reuses and activates an existing presentation owned by the expected session.
+    /// </summary>
     [Fact]
     public void GetOrCreate_ReusesExistingPresentationAndActivatesIt()
     {
@@ -195,6 +211,9 @@ public sealed class WorkspacePresentationManagerTests
             Times.Exactly(2));
     }
 
+    /// <summary>
+    /// Verifies Contains reports only live presentations currently managed by the registry.
+    /// </summary>
     [Fact]
     public void Contains_ReturnsTrueOnlyForManagedPresentation()
     {
@@ -238,6 +257,9 @@ public sealed class WorkspacePresentationManagerTests
             manager.Contains(workspaceId));
     }
 
+    /// <summary>
+    /// Verifies activation returns false when the requested presentation is absent.
+    /// </summary>
     [Fact]
     public void Activate_ReturnsFalseWhenPresentationDoesNotExist()
     {
@@ -251,6 +273,9 @@ public sealed class WorkspacePresentationManagerTests
         Assert.False(activated);
     }
 
+    /// <summary>
+    /// Verifies activation succeeds for a managed presentation whose owning session remains current.
+    /// </summary>
     [Fact]
     public void Activate_ReturnsTrueForManagedPresentation()
     {
@@ -293,6 +318,9 @@ public sealed class WorkspacePresentationManagerTests
         Assert.True(activated);
     }
 
+    /// <summary>
+    /// Verifies lookup finds a temporary presentation containing the requested document.
+    /// </summary>
     [Fact]
     public async Task FindTemporaryByDocument_ReturnsMatchingTemporaryPresentation()
     {
@@ -336,6 +364,9 @@ public sealed class WorkspacePresentationManagerTests
             manager.FindTemporaryByDocument(documentId));
     }
 
+    /// <summary>
+    /// Verifies temporary-document lookup does not return a persistent workspace.
+    /// </summary>
     [Fact]
     public void FindTemporaryByDocument_DoesNotReturnPersistentPresentation()
     {
@@ -377,6 +408,9 @@ public sealed class WorkspacePresentationManagerTests
             manager.FindTemporaryByDocument(documentId));
     }
 
+    /// <summary>
+    /// Verifies Close returns false when no live presentation is registered for the workspace.
+    /// </summary>
     [Fact]
     public void Close_ReturnsFalseWhenPresentationDoesNotExist()
     {
@@ -390,6 +424,9 @@ public sealed class WorkspacePresentationManagerTests
         Assert.False(closed);
     }
 
+    /// <summary>
+    /// Verifies lookup prunes a presentation disposed outside the manager and never returns it.
+    /// </summary>
     [Fact]
     public async Task FindTemporaryByDocument_WhenPresentationWasDisposedExternally_DoesNotReturnOrAccessIt()
     {
@@ -452,6 +489,9 @@ public sealed class WorkspacePresentationManagerTests
             manager.Close(workspaceId));
     }
 
+    /// <summary>
+    /// Verifies GetOrCreate replaces an existing registry entry that was disposed externally.
+    /// </summary>
     [Fact]
     public void GetOrCreate_WhenExistingPresentationWasDisposedExternally_CreatesReplacement()
     {
@@ -527,6 +567,9 @@ public sealed class WorkspacePresentationManagerTests
             Times.Exactly(2));
     }
 
+    /// <summary>
+    /// Verifies GetOrCreate rejects a disposed presentation returned by the factory.
+    /// </summary>
     [Fact]
     public void GetOrCreate_WhenFactoryReturnsDisposedPresentation_RejectsIt()
     {
@@ -587,6 +630,9 @@ public sealed class WorkspacePresentationManagerTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies Close removes registry ownership before invoking presentation disposal.
+    /// </summary>
     [Fact]
     public void Close_RemovesPresentationFromRegistryBeforeDisposalStarts()
     {
@@ -650,6 +696,9 @@ public sealed class WorkspacePresentationManagerTests
         Assert.Null(manager.Get(workspaceId));
     }
 
+    /// <summary>
+    /// Verifies CloseAll clears all registry entries before disposing captured presentations.
+    /// </summary>
     [Fact]
     public void CloseAll_ClearsRegistryBeforeDisposingAnyPresentation()
     {
@@ -745,6 +794,10 @@ public sealed class WorkspacePresentationManagerTests
         Assert.Null(manager.Get(secondWorkspaceId));
     }
 
+    /// <summary>
+    /// Verifies Close keeps registry state authoritative and completes view cleanup when presentation
+    /// disposal throws.
+    /// </summary>
     [Fact]
     public void Close_WhenWorkspaceDisposalThrows_RemovesRegistryEntryAndCompletesViewCleanup()
     {
@@ -819,6 +872,9 @@ public sealed class WorkspacePresentationManagerTests
             () => presentation.Activate());
     }
 
+    /// <summary>
+    /// Verifies Close removes and disposes the requested managed presentation.
+    /// </summary>
     [Fact]
     public void Close_RemovesManagedPresentation()
     {
@@ -866,6 +922,9 @@ public sealed class WorkspacePresentationManagerTests
             () => presentation.Activate());
     }
 
+    /// <summary>
+    /// Verifies CloseAll disposes current presentations and leaves the manager reusable.
+    /// </summary>
     [Fact]
     public void CloseAll_DisposesManagedPresentationsAndAllowsManagerReuse()
     {
@@ -997,6 +1056,9 @@ public sealed class WorkspacePresentationManagerTests
         Assert.True(manager.Contains(nextWorkspaceId));
     }
 
+    /// <summary>
+    /// Verifies CloseAll attempts every disposal and clears the registry even when one presentation fails.
+    /// </summary>
     [Fact]
     public void CloseAll_WhenWorkspaceDisposalThrows_StillDisposesRemainingPresentationsAndClearsRegistry()
     {
@@ -1099,6 +1161,9 @@ public sealed class WorkspacePresentationManagerTests
         Assert.Null(manager.Get(secondWorkspaceId));
     }
 
+    /// <summary>
+    /// Verifies manager disposal releases all presentations it still manages.
+    /// </summary>
     [Fact]
     public void Dispose_DisposesAllManagedPresentations()
     {
@@ -1168,6 +1233,9 @@ public sealed class WorkspacePresentationManagerTests
             () => second.Activate());
     }
 
+    /// <summary>
+    /// Verifies repeated manager disposal does not repeat presentation cleanup.
+    /// </summary>
     [Fact]
     public void Dispose_IsIdempotent()
     {
@@ -1181,6 +1249,9 @@ public sealed class WorkspacePresentationManagerTests
             () => manager.Contains(Guid.NewGuid()));
     }
 
+    /// <summary>
+    /// Verifies workspace-manager operations reject use after disposal.
+    /// </summary>
     [Fact]
     public void OperationsAfterDispose_ThrowObjectDisposedException()
     {
@@ -1216,6 +1287,80 @@ public sealed class WorkspacePresentationManagerTests
             () => manager.CloseAll());
     }
 
+    /// <summary>
+    /// Verifies that manager state-changing operations are rejected during
+    /// quiescence and become available again after an explicit resume.
+    /// </summary>
+    [Fact]
+    public async Task QuiesceAsync_BlocksManagerAdmissionUntilResumed()
+    {
+        // Arrange
+        Guid workspaceId = Guid.NewGuid();
+        WorkspacePresentation presentation =
+            CreatePresentation(
+                workspaceId,
+                WorkspaceType.Persistent,
+                "Workspace",
+                null);
+
+        var factory = new Mock<IWorkspacePresentationFactory>(MockBehavior.Strict);
+        factory
+            .Setup(service => service.Create(
+                workspaceId,
+                WorkspaceType.Persistent,
+                "Workspace",
+                null,
+                0))
+            .Returns(presentation);
+
+        var manager = new WorkspacePresentationManager(
+            factory.Object,
+            CreateAuthenticatedApplicationSecuritySession());
+
+        manager.GetOrCreate(
+            workspaceId,
+            WorkspaceType.Persistent,
+            "Workspace",
+            null,
+            0);
+
+        // Act
+        await manager.QuiesceAsync();
+
+        // Assert: read-only inspection remains available while mutation is fenced.
+        Assert.Same(presentation, manager.Get(workspaceId));
+        Assert.True(manager.Contains(workspaceId));
+
+        Assert.Throws<InvalidOperationException>(
+            () => manager.GetOrCreate(
+                workspaceId,
+                WorkspaceType.Persistent,
+                "Workspace",
+                null,
+                0));
+
+        Assert.Throws<InvalidOperationException>(
+            () => manager.Activate(workspaceId));
+
+        Assert.Throws<InvalidOperationException>(
+            () => manager.Close(workspaceId));
+
+        // CloseAll remains available for security-session revocation and application teardown.
+
+        // Resume only after the successful manager-wide barrier.
+        manager.ResumeAfterQuiescence();
+
+        // Activation is admitted after resume. Its Boolean result describes
+        // whether an active document was activated, not whether admission succeeded.
+        manager.Activate(workspaceId);
+        Assert.Same(presentation, manager.Get(workspaceId));
+        Assert.True(manager.Close(workspaceId));
+
+        manager.Dispose();
+    }
+    /// <summary>
+    /// Creates a workspace presentation manager with a factory mock and authenticated session.
+    /// </summary>
     private static WorkspacePresentationManager CreateManager()
     {
         return new WorkspacePresentationManager(
@@ -1223,6 +1368,12 @@ public sealed class WorkspacePresentationManagerTests
             CreateAuthenticatedApplicationSecuritySession());
     }
 
+    /// <summary>
+    /// Creates a security-session mock with an authenticated current snapshot.
+    /// </summary>
+    /// <returns>
+    /// An authenticated application security-session dependency.
+    /// </returns>
     private static IApplicationSecuritySession CreateAuthenticatedApplicationSecuritySession()
     {
         var applicationSecuritySession =
@@ -1238,6 +1389,28 @@ public sealed class WorkspacePresentationManagerTests
         return applicationSecuritySession.Object;
     }
 
+    /// <summary>
+    /// Creates a workspace presentation with isolated repository, handler, view, and document-factory
+    /// mocks.
+    /// </summary>
+    /// <param name="workspaceId">
+    /// The identity assigned to the test workspace.
+    /// </param>
+    /// <param name="workspaceType">
+    /// The persistent or temporary workspace type.
+    /// </param>
+    /// <param name="workspaceName">
+    /// The optional workspace name.
+    /// </param>
+    /// <param name="description">
+    /// The optional workspace description.
+    /// </param>
+    /// <param name="view">
+    /// The optional mocked workspace view.
+    /// </param>
+    /// <returns>
+    /// A presentation configured for workspace-manager tests.
+    /// </returns>
     private static WorkspacePresentation CreatePresentation(
         Guid workspaceId,
         WorkspaceType workspaceType,

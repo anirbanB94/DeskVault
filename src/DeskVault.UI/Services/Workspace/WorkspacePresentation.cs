@@ -81,6 +81,22 @@ public sealed class WorkspacePresentation : IDisposable
     /// </summary>
     private bool _disposed;
     /// <summary>
+    /// Serializes workspace-operation admission and quiescence state.
+    /// </summary>
+    private readonly Lock _workspaceQuiescenceSyncRoot = new();
+    /// <summary>
+    /// Indicates that new workspace event operations are temporarily blocked.
+    /// </summary>
+    private bool _quiescing;
+    /// <summary>
+    /// Tracks workspace event operations that must finish before child quiescence begins.
+    /// </summary>
+    private readonly HashSet<TaskCompletionSource> _activeWorkspaceOperations = [];
+    /// <summary>
+    /// Represents the current workspace quiescence operation.
+    /// </summary>
+    private Task _quiescenceTask = Task.CompletedTask;
+    /// <summary>
     /// Supplies the authoritative application security-session snapshot.
     /// </summary>
     private readonly IApplicationSecuritySession _applicationSecuritySession;
@@ -795,14 +811,247 @@ public sealed class WorkspacePresentation : IDisposable
     /// Disposal is idempotent. Cleanup is attempted for all owned resources even when
     /// an individual cleanup operation fails.
     /// </remarks>
-    public void Dispose()
+    /// <summary>
+    /// Stops admission of new workspace event operations, awaits current workspace
+    /// operations and active-document persistence, then quiesces all child presentations.
+    /// </summary>
+    /// <returns>A task that completes when this workspace and its child presenters are quiescent.</returns>
+    public Task QuiesceAsync()
     {
-        if (_disposed)
+        TaskCompletionSource completionSource;
+        Task[] activeOperationTasks;
+
+        lock (_workspaceQuiescenceSyncRoot)
+        {
+            ThrowIfDisposed();
+
+            if (_quiescing)
+            {
+                return _quiescenceTask;
+            }
+
+            _quiescing = true;
+            completionSource = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            _quiescenceTask = completionSource.Task;
+            activeOperationTasks = [.. _activeWorkspaceOperations.Select(
+                operation => operation.Task)];
+        }
+
+        _ = CompleteQuiescenceAsync(
+            activeOperationTasks,
+            completionSource);
+
+        return completionSource.Task;
+    }
+
+    /// <summary>
+    /// Reopens workspace and child-document admission after a successful
+    /// quiescence barrier has been safely abandoned.
+    /// </summary>
+    public void ResumeAfterQuiescence()
+    {
+        WorkspaceDocumentPresentation[] documentPresentations;
+
+        lock (_workspaceQuiescenceSyncRoot)
+        {
+            ThrowIfDisposed();
+
+            if (!_quiescing)
+            {
+                return;
+            }
+
+            if (!_quiescenceTask.IsCompletedSuccessfully ||
+                _activeWorkspaceOperations.Count != 0)
+            {
+                throw new InvalidOperationException(
+                    "Workspace admission cannot resume before its quiescence barrier completes successfully.");
+            }
+
+            documentPresentations = [.. _documentPresentations.Values];
+        }
+
+        foreach (WorkspaceDocumentPresentation presentation in documentPresentations)
+        {
+            presentation.ResumeAfterQuiescence();
+        }
+
+        lock (_workspaceQuiescenceSyncRoot)
+        {
+            ThrowIfDisposed();
+            _quiescing = false;
+            _quiescenceTask = Task.CompletedTask;
+        }
+    }
+
+    /// <summary>
+    /// Awaits workspace operations and active-document persistence before quiescing children.
+    /// </summary>
+    /// <param name="activeOperationTasks">The workspace operations admitted before the barrier.</param>
+    /// <param name="completionSource">The completion source shared with concurrent callers.</param>
+    private async Task CompleteQuiescenceAsync(
+        Task[] activeOperationTasks,
+        TaskCompletionSource completionSource)
+    {
+        try
+        {
+            await Task.WhenAll(activeOperationTasks);
+
+            Task activeDocumentPersistenceTask;
+            lock (_activeDocumentPersistenceSync)
+            {
+                activeDocumentPersistenceTask = _activeDocumentPersistenceTask;
+            }
+
+            await activeDocumentPersistenceTask;
+
+            // Workspace event operations have drained, so this is the stable child snapshot.
+            WorkspaceDocumentPresentation[] documentPresentations =
+                [.. _documentPresentations.Values];
+
+            Task[] childQuiescenceTasks = [.. documentPresentations.Select(
+                presentation => presentation.QuiesceAsync())];
+
+            await Task.WhenAll(childQuiescenceTasks);
+
+            lock (_workspaceQuiescenceSyncRoot)
+            {
+                if (_activeWorkspaceOperations.Count != 0)
+                {
+                    throw new InvalidOperationException(
+                        "Workspace event operations remained active after quiescence completed.");
+                }
+            }
+
+            completionSource.TrySetResult();
+        }
+        catch (Exception exception)
+        {
+            completionSource.TrySetException(exception);
+        }
+    }
+
+    /// <summary>
+    /// Registers one workspace event operation unless disposal or quiescence has closed admission.
+    /// </summary>
+    /// <returns>The operation completion source, or null when admission is closed.</returns>
+    private TaskCompletionSource? TryBeginWorkspaceOperation()
+    {
+        lock (_workspaceQuiescenceSyncRoot)
+        {
+            if (_disposed || _quiescing)
+            {
+                return null;
+            }
+
+            var completionSource = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+            _activeWorkspaceOperations.Add(completionSource);
+            return completionSource;
+        }
+    }
+
+    /// <summary>
+    /// Removes and signals one workspace event operation.
+    /// </summary>
+    /// <param name="completionSource">The operation completion source to release.</param>
+    private void CompleteWorkspaceOperation(
+        TaskCompletionSource completionSource)
+    {
+        lock (_workspaceQuiescenceSyncRoot)
+        {
+            _activeWorkspaceOperations.Remove(completionSource);
+            completionSource.TrySetResult();
+        }
+    }
+
+    /// <summary>
+    /// Starts one tracked asynchronous workspace event operation and observes all failures.
+    /// </summary>
+    /// <param name="operation">The asynchronous workspace operation to run.</param>
+    private void StartTrackedWorkspaceOperation(
+        Func<Task> operation)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+
+        TaskCompletionSource? completionSource =
+            TryBeginWorkspaceOperation();
+
+        if (completionSource is null)
         {
             return;
         }
 
-        _disposed = true;
+        _ = RunTrackedWorkspaceOperationAsync(
+            operation,
+            completionSource);
+    }
+
+    /// <summary>
+    /// Runs one admitted workspace operation and always releases its tracking entry.
+    /// </summary>
+    /// <param name="operation">The asynchronous operation to execute.</param>
+    /// <param name="completionSource">The tracking entry to complete in the finally block.</param>
+    private async Task RunTrackedWorkspaceOperationAsync(
+        Func<Task> operation,
+        TaskCompletionSource completionSource)
+    {
+        try
+        {
+            await operation();
+        }
+        catch (Exception exception)
+        {
+            // Event dispatch must not leave an unobserved task or an incomplete quiescence signal.
+            try
+            {
+                _logger.LogError(
+                    "Workspace event operation failed. FailureType={FailureType}",
+                    exception.GetType().Name);
+            }
+            catch (Exception)
+            {
+                // Diagnostic logging cannot replace the workspace cleanup barrier.
+            }
+        }
+        finally
+        {
+            CompleteWorkspaceOperation(
+                completionSource);
+        }
+    }
+
+    /// <summary>
+    /// Gets whether workspace event admission is currently closed.
+    /// </summary>
+    private bool IsQuiescing
+    {
+        get
+        {
+            lock (_workspaceQuiescenceSyncRoot)
+            {
+                return _quiescing;
+            }
+        }
+    }
+    /// <summary>
+    /// Disposes the workspace presentation and releases its event subscriptions, document presentations,
+    /// and operation resources.
+    /// </summary>
+    public void Dispose()
+    {
+        lock (_workspaceQuiescenceSyncRoot)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _quiescing = true;
+        }
 
         Interlocked.Increment(
             ref _activeDocumentSelectionVersion);
@@ -1134,7 +1383,20 @@ public sealed class WorkspacePresentation : IDisposable
     /// Stops processing the selected documents after the first revision conflict
     /// and notifies the workspace owner so the user can choose an explicit refresh.
     /// </remarks>
-    private async void OnAddDocumentsRequested(
+    private void OnAddDocumentsRequested(
+        object? sender,
+        EventArgs e)
+    {
+        StartTrackedWorkspaceOperation(
+            () => OnAddDocumentsRequestedCoreAsync(sender, e));
+    }
+
+    /// <summary>
+    /// Executes the document-addition workflow admitted by the workspace event boundary.
+    /// </summary>
+    /// <param name="sender">The object that raised the event.</param>
+    /// <param name="e">The event data.</param>
+    private async Task OnAddDocumentsRequestedCoreAsync(
         object? sender,
         EventArgs e)
     {
@@ -1284,7 +1546,20 @@ public sealed class WorkspacePresentation : IDisposable
     /// Stops processing the selected removals after the first revision conflict
     /// and forwards the conflict to the workspace owner.
     /// </remarks>
-    private async void OnRemoveDocumentsRequested(
+    private void OnRemoveDocumentsRequested(
+        object? sender,
+        EventArgs e)
+    {
+        StartTrackedWorkspaceOperation(
+            () => OnRemoveDocumentsRequestedCoreAsync(sender, e));
+    }
+
+    /// <summary>
+    /// Executes the document-removal workflow admitted by the workspace event boundary.
+    /// </summary>
+    /// <param name="sender">The object that raised the event.</param>
+    /// <param name="e">The event data.</param>
+    private async Task OnRemoveDocumentsRequestedCoreAsync(
         object? sender,
         EventArgs e)
     {
@@ -1418,7 +1693,8 @@ public sealed class WorkspacePresentation : IDisposable
         object? sender,
         EventArgs e)
     {
-        if (!IsProtectedAccessAvailable() ||
+        if (IsQuiescing ||
+            !IsProtectedAccessAvailable() ||
             !IsTemporary)
         {
             return;
@@ -1444,7 +1720,20 @@ public sealed class WorkspacePresentation : IDisposable
     /// Revalidates the owning security-session revision after the modal dialog and
     /// asynchronous persistence operation before updating the presentation.
     /// </remarks>
-    private async void OnSaveAsWorkspaceRequested(
+    private void OnSaveAsWorkspaceRequested(
+        object? sender,
+        EventArgs e)
+    {
+        StartTrackedWorkspaceOperation(
+            () => OnSaveAsWorkspaceRequestedCoreAsync(sender, e));
+    }
+
+    /// <summary>
+    /// Executes the temporary-workspace save workflow admitted by the workspace event boundary.
+    /// </summary>
+    /// <param name="sender">The object that raised the event.</param>
+    /// <param name="e">The event data.</param>
+    private async Task OnSaveAsWorkspaceRequestedCoreAsync(
         object? sender,
         EventArgs e)
     {
@@ -1554,7 +1843,7 @@ public sealed class WorkspacePresentation : IDisposable
         object? sender,
         EventArgs e)
     {
-        if (!IsProtectedAccessAvailable())
+        if (IsQuiescing || !IsProtectedAccessAvailable())
         {
             return;
         }
@@ -1574,13 +1863,14 @@ public sealed class WorkspacePresentation : IDisposable
         object? sender,
         EventArgs e)
     {
-        if (!IsProtectedAccessAvailable() ||
+        if (IsQuiescing ||
+            !IsProtectedAccessAvailable() ||
             IsTemporary)
         {
             return;
         }
 
-        UpdateWorkspaceDetailsAsync();
+        StartTrackedWorkspaceOperation(UpdateWorkspaceDetailsCoreAsync);
     }
 
     // Applies the requested workspace detail changes and stops processing
@@ -1593,7 +1883,7 @@ public sealed class WorkspacePresentation : IDisposable
     /// a revision conflict, the remaining field update is not attempted and the
     /// conflict is forwarded to the workspace owner.
     /// </remarks>
-    private async void UpdateWorkspaceDetailsAsync()
+    private async Task UpdateWorkspaceDetailsCoreAsync()
     {
         ApplicationSecuritySessionSnapshot operationSnapshot =
             _applicationSecuritySession.CurrentSnapshot;
@@ -1768,7 +2058,8 @@ public sealed class WorkspacePresentation : IDisposable
         object? sender,
         EventArgs e)
     {
-        if (!IsProtectedAccessAvailable() ||
+        if (IsQuiescing ||
+            !IsProtectedAccessAvailable() ||
             IsTemporary)
         {
             return;
@@ -1788,7 +2079,7 @@ public sealed class WorkspacePresentation : IDisposable
         object? sender,
         EventArgs e)
     {
-        if (!IsProtectedAccessAvailable())
+        if (IsQuiescing || !IsProtectedAccessAvailable())
         {
             return;
         }
@@ -1807,7 +2098,8 @@ public sealed class WorkspacePresentation : IDisposable
         object? sender,
         EventArgs e)
     {
-        if (!IsProtectedAccessAvailable() ||
+        if (IsQuiescing ||
+            !IsProtectedAccessAvailable() ||
             !IsTemporary)
         {
             return;
@@ -1829,7 +2121,20 @@ public sealed class WorkspacePresentation : IDisposable
     /// Uses a selection version and the owning security-session revision to prevent
     /// a slower, superseded activation from replacing a later document selection.
     /// </remarks>
-    private async void OnDocumentActivated(
+    private void OnDocumentActivated(
+        object? sender,
+        DocumentActivatedEventArgs e)
+    {
+        StartTrackedWorkspaceOperation(
+            () => OnDocumentActivatedCoreAsync(sender, e));
+    }
+
+    /// <summary>
+    /// Executes the document-activation workflow admitted by the workspace event boundary.
+    /// </summary>
+    /// <param name="sender">The object that raised the activation event.</param>
+    /// <param name="e">The activated document event data.</param>
+    private async Task OnDocumentActivatedCoreAsync(
         object? sender,
         DocumentActivatedEventArgs e)
     {

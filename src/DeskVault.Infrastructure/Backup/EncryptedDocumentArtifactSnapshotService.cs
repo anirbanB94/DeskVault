@@ -1,7 +1,9 @@
 using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Interfaces;
+using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
 using DeskVault.Infrastructure.Persistence;
 using DeskVault.Infrastructure.Services;
+using Microsoft.Extensions.Logging;
 using Microsoft.Win32.SafeHandles;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
@@ -61,6 +63,7 @@ public sealed partial class EncryptedDocumentArtifactSnapshotService
     private readonly CanonicalVaultDirectoryResolver _vaultDirectoryResolver;
     private readonly IDocumentArtifactCoordinator _artifactCoordinator;
     private readonly DocumentEncryptionService _documentEncryptionService;
+    private readonly ILogger<EncryptedDocumentArtifactSnapshotService> _logger;
 
     /// <summary>
     /// Initializes the encrypted document-artifact snapshot service.
@@ -77,6 +80,9 @@ public sealed partial class EncryptedDocumentArtifactSnapshotService
     /// <param name="documentEncryptionService">
     /// Authenticates and decrypts canonical encrypted document content.
     /// </param>
+    /// <param name="logger">
+    /// Records safe diagnostics when progress observers fail.
+    /// </param>
     /// <exception cref="ArgumentNullException">
     /// Thrown when a required dependency is null.
     /// </exception>
@@ -84,17 +90,20 @@ public sealed partial class EncryptedDocumentArtifactSnapshotService
         DocumentArtifactPathResolver artifactPathResolver,
         CanonicalVaultDirectoryResolver vaultDirectoryResolver,
         IDocumentArtifactCoordinator artifactCoordinator,
-        DocumentEncryptionService documentEncryptionService)
+        DocumentEncryptionService documentEncryptionService,
+        ILogger<EncryptedDocumentArtifactSnapshotService> logger)
     {
         ArgumentNullException.ThrowIfNull(artifactPathResolver);
         ArgumentNullException.ThrowIfNull(vaultDirectoryResolver);
         ArgumentNullException.ThrowIfNull(artifactCoordinator);
         ArgumentNullException.ThrowIfNull(documentEncryptionService);
+        ArgumentNullException.ThrowIfNull(logger);
 
         _artifactPathResolver = artifactPathResolver;
         _vaultDirectoryResolver = vaultDirectoryResolver;
         _artifactCoordinator = artifactCoordinator;
         _documentEncryptionService = documentEncryptionService;
+        _logger = logger;
     }
 
     /// <summary>
@@ -108,6 +117,9 @@ public sealed partial class EncryptedDocumentArtifactSnapshotService
     /// <param name="destinationDocumentsDirectory">
     /// An existing, empty or otherwise non-conflicting destination
     /// directory for the captured encrypted document artifacts.
+    /// </param>
+    /// <param name="progress">
+    /// The optional observer receiving verified document-capture counts.
     /// </param>
     /// <param name="cancellationToken">
     /// The token used to cancel lease acquisition and artifact copying.
@@ -140,6 +152,7 @@ public sealed partial class EncryptedDocumentArtifactSnapshotService
     public async Task<IReadOnlyList<EncryptedDocumentArtifactSnapshot>> CaptureAsync(
         IReadOnlyCollection<EncryptedSqliteDocumentSnapshot> documentSnapshots,
         string destinationDocumentsDirectory,
+        IProgress<VaultBackupProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(documentSnapshots);
@@ -159,6 +172,17 @@ public sealed partial class EncryptedDocumentArtifactSnapshotService
 
         if (orderedDocumentSnapshots.Length == 0)
         {
+            VaultOperationProgressReporter.ReportSafely(
+                progress,
+                new VaultBackupProgress(
+                    VaultBackupProgressStage.CapturingDocuments,
+                    canCancel: true,
+                    completedDocuments: 0,
+                    totalDocuments: 0),
+                _logger,
+                operationName: "Vault backup",
+                stageName: "document-artifact.capture");
+
             return [];
         }
 
@@ -169,6 +193,17 @@ public sealed partial class EncryptedDocumentArtifactSnapshotService
         var capturedArtifacts =
             new List<EncryptedDocumentArtifactSnapshot>(
                 orderedDocumentSnapshots.Length);
+
+        VaultOperationProgressReporter.ReportSafely(
+            progress,
+            new VaultBackupProgress(
+                VaultBackupProgressStage.CapturingDocuments,
+                canCancel: true,
+                completedDocuments: 0,
+                totalDocuments: orderedDocumentSnapshots.Length),
+            _logger,
+            operationName: "Vault backup",
+            stageName: "document-artifact.capture");
 
         var createdDestinationFiles =
             new List<string>(
@@ -212,6 +247,19 @@ public sealed partial class EncryptedDocumentArtifactSnapshotService
                         cancellationToken).ConfigureAwait(false);
 
                 capturedArtifacts.Add(artifact);
+
+                // The artifact is counted only after encrypted-byte and decrypted-content
+                // verification have both completed successfully.
+                VaultOperationProgressReporter.ReportSafely(
+                    progress,
+                    new VaultBackupProgress(
+                        VaultBackupProgressStage.CapturingDocuments,
+                        canCancel: true,
+                        completedDocuments: capturedArtifacts.Count,
+                        totalDocuments: orderedDocumentSnapshots.Length),
+                    _logger,
+                    operationName: "Vault backup",
+                    stageName: "document-artifact.capture");
             }
 
             return capturedArtifacts.AsReadOnly();

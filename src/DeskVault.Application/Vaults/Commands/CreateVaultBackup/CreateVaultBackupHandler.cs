@@ -52,9 +52,70 @@ public sealed class CreateVaultBackupHandler
     /// <exception cref="ArgumentNullException">
     /// Thrown when the supplied command is null.
     /// </exception>
-    public async Task<CreateVaultBackupResult> HandleAsync(
+    public Task<CreateVaultBackupResult> HandleAsync(
         CreateVaultBackupCommand command,
         CancellationToken cancellationToken = default)
+    {
+        return HandleCoreAsync(
+            command,
+            cancellationToken,
+            progress: null);
+    }
+
+    /// <summary>
+    /// Executes a request to create an encrypted vault backup while
+    /// forwarding operation-stage progress to the backup service.
+    /// </summary>
+    /// <param name="command">
+    /// The backup request containing the destination directory.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// The token used to cancel backup creation.
+    /// </param>
+    /// <param name="progress">
+    /// The optional observer receiving safe backup-stage notifications.
+    /// </param>
+    /// <returns>
+    /// The outcome returned by the backup service or the corresponding
+    /// application-level validation/cancellation result.
+    /// </returns>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when the supplied command is null.
+    /// </exception>
+    public Task<CreateVaultBackupResult> HandleAsync(
+        CreateVaultBackupCommand command,
+        CancellationToken cancellationToken,
+        IProgress<VaultBackupProgress>? progress)
+    {
+        return HandleCoreAsync(
+            command,
+            cancellationToken,
+            progress);
+    }
+
+    /// <summary>
+    /// Performs shared backup-command validation and delegates to the
+    /// appropriate service overload based on progress availability.
+    /// </summary>
+    /// <param name="command">
+    /// The backup request containing the destination directory.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// The token used to cancel backup creation.
+    /// </param>
+    /// <param name="progress">
+    /// The optional observer receiving safe backup-stage notifications.
+    /// </param>
+    /// <returns>
+    /// The validated outcome of the backup request.
+    /// </returns>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when the supplied command is null.
+    /// </exception>
+    private async Task<CreateVaultBackupResult> HandleCoreAsync(
+        CreateVaultBackupCommand command,
+        CancellationToken cancellationToken,
+        IProgress<VaultBackupProgress>? progress)
     {
         ArgumentNullException.ThrowIfNull(command);
 
@@ -73,9 +134,19 @@ public sealed class CreateVaultBackupHandler
 
         try
         {
+            // Preserve the original service call for existing callers.
+            // Only use the progress-aware overload when an observer exists.
+            if (progress is null)
+            {
+                return await _vaultBackupService.CreateAsync(
+                    command.DestinationDirectory,
+                    cancellationToken);
+            }
+
             return await _vaultBackupService.CreateAsync(
                 command.DestinationDirectory,
-                cancellationToken);
+                cancellationToken,
+                progress);
         }
         catch (OperationCanceledException)
         {

@@ -88,6 +88,164 @@ public static class UiMessages
         "No";
 
 
+    // Vault backup and restore
+
+    /// <summary>Gets the title used for vault-restore dialogs.</summary>
+    public const string VaultRestoreTitle =
+        "Vault Restore";
+
+    /// <summary>
+    /// Gets the safe message presented when a backup is invalid, incomplete or inconsistent.
+    /// </summary>
+    public const string InvalidOrIncompleteVaultBackupMessage =
+        "The selected backup is invalid, incomplete, or inconsistent. Select a complete DeskVault backup and try again.";
+
+    /// <summary>
+    /// Gets the safe message presented when a backup declares an unsupported recovery target.
+    /// </summary>
+    public const string UnsupportedVaultBackupRecoveryTargetMessage =
+        "This backup targets a different Windows recovery context. Restore it under the original Windows user profile that protected its keys.";
+
+    /// <summary>
+    /// Gets the safe message presented when protected-key recovery prerequisites are unavailable.
+    /// </summary>
+    public const string VaultKeyRecoveryPrerequisiteUnavailableMessage =
+        "The protected-key recovery prerequisites are unavailable in the current Windows security context. Use the original Windows user profile for this backup and try again.";
+
+    /// <summary>Gets a safe fallback message when restore orchestration cannot complete.</summary>
+    public const string UnableToRestoreVault =
+        "DeskVault could not complete vault restoration. Normal vault access remains unavailable until the operation is resolved.";
+
+    /// <summary>Gets the general restore-in-progress status.</summary>
+    public const string RestoringVaultStatus =
+        "Restoring vault...";
+
+    /// <summary>Gets the backup-validation restore status.</summary>
+    public const string ValidatingVaultBackupForRestoreStatus =
+        "Validating selected backup...";
+
+    /// <summary>Gets the protected-key recovery status.</summary>
+    public const string RecoveringVaultKeysStatus =
+        "Recovering protected vault keys...";
+
+    /// <summary>Gets the rollback preparation status.</summary>
+    public const string PreparingVaultRestoreRollbackStatus =
+        "Preparing safe restore rollback...";
+
+    /// <summary>Gets the vault-promotion status.</summary>
+    public const string PromotingVaultRestoreStatus =
+        "Applying restored vault...";
+
+    /// <summary>Gets the restored-vault verification status.</summary>
+    public const string VerifyingRestoredVaultStatus =
+        "Verifying restored vault...";
+
+    /// <summary>Gets the restore-commit status.</summary>
+    public const string CommittingVaultRestoreStatus =
+        "Finalizing vault restoration...";
+
+    /// <summary>Gets the rollback status.</summary>
+    public const string RollingBackVaultRestoreStatus =
+        "Restoring the previous vault state...";
+
+    /// <summary>Gets the title used for vault-backup outcome dialogs.</summary>
+    public const string VaultBackupTitle =
+        "Vault Backup";
+
+    /// <summary>Gets the heading displayed while creating a vault backup.</summary>
+    public const string VaultBackupProgressHeading =
+        "Creating your vault backup";
+
+    /// <summary>Gets the description displayed while creating a vault backup.</summary>
+    public const string VaultBackupProgressDescription =
+        "DeskVault is creating and validating a complete encrypted backup. Keep the application open until the operation finishes.";
+
+    /// <summary>Gets the heading displayed while restoring a vault.</summary>
+    public const string VaultRestoreProgressHeading =
+        "Restoring your vault";
+
+    /// <summary>Gets the description displayed while restoring a vault.</summary>
+    public const string VaultRestoreProgressDescription =
+        "DeskVault is validating the selected backup and safely restoring your vault. Keep the application open until the operation finishes.";
+
+    /// <summary>Formats verified document progress without implying progress for unknown stages.</summary>
+    public const string VaultOperationProgressDocumentCount =
+        "{0:N0} of {1:N0} documents ({2}%).";
+
+    /// <summary>Describes a valid document stage with no document artifacts to process.</summary>
+    public const string VaultOperationProgressNoDocuments =
+        "No documents to process (100%).";
+
+    /// <summary>Gets the caption used for the main application Operations menu.</summary>
+    public const string OperationsMenu =
+        "Operations";
+
+    /// <summary>Gets the label used for the vault-backup entry point.</summary>
+    public const string CreateVaultBackupButton =
+        "Back Up Vault";
+
+    /// <summary>Gets the label used for the vault-restore entry point.</summary>
+    public const string RestoreVaultButton =
+        "Restore Vault";
+
+    /// <summary>Gets the backup button tooltip.</summary>
+    public const string VaultBackupButtonToolTip =
+        "Create and validate a complete encrypted vault backup.";
+
+    /// <summary>Gets the restore button tooltip.</summary>
+    public const string VaultRestoreButtonToolTip =
+        "Restore a complete published backup under its supported recovery target.";
+
+    /// <summary>Gets the backup destination folder-picker description.</summary>
+    public const string SelectVaultBackupDestinationDescription =
+        "Select an existing parent folder where DeskVault can publish a complete validated backup.";
+
+    /// <summary>Gets the restore source folder-picker description.</summary>
+    public const string SelectVaultRestoreBackupDescription =
+        "Select a complete published DeskVault backup folder created for the original Windows DPAPI CurrentUser context.";
+
+    /// <summary>Gets the explicit restore confirmation message.</summary>
+    public const string ConfirmVaultRestoreMessage =
+        "Restoring the selected backup will replace the current DeskVault vault and its existing contents. The backup can be restored only under the original Windows DPAPI CurrentUser context that protected its keys; another Windows user profile or device is not supported. Continue?";
+
+    /// <summary>Gets the status shown while normal vault access is unavailable during unresolved recovery.</summary>
+    public const string VaultAccessUnavailableStatus =
+        "Vault access is unavailable until recovery reaches a safe, verified state.";
+
+    /// <summary>
+    /// Gets the safe guidance shown when restore recovery must be retried during application startup.
+    /// </summary>
+    public const string VaultRestoreRecoveryRequiredMessage =
+        "DeskVault could not verify a safe vault state after restore, so vault access has been blocked. Close and restart DeskVault to run startup recovery before opening the vault. Access will remain blocked if recovery cannot verify a safe state.";
+
+    /// <summary>Gets the default status while a vault backup is running.</summary>
+    public const string CreatingVaultBackupStatus =
+        "Creating vault backup...";
+
+    /// <summary>Gets the status shown while backup preparation is running.</summary>
+    public const string PreparingVaultBackupStatus =
+        "Preparing vault backup...";
+
+    /// <summary>Gets the status shown while the encrypted database snapshot is captured.</summary>
+    public const string CapturingVaultBackupDatabaseStatus =
+        "Capturing encrypted vault database...";
+
+    /// <summary>Gets the status shown while canonical encrypted document artifacts are captured.</summary>
+    public const string CapturingVaultBackupDocumentsStatus =
+        "Capturing encrypted document artifacts...";
+
+    /// <summary>Gets the status shown while the staged backup is validated.</summary>
+    public const string ValidatingVaultBackupStatus =
+        "Validating backup contents...";
+
+    /// <summary>Gets the status shown while the validated backup is published.</summary>
+    public const string PublishingVaultBackupStatus =
+        "Publishing validated backup...";
+
+    /// <summary>Gets the safe error message shown when a vault backup cannot be completed.</summary>
+    public const string UnableToCreateVaultBackup =
+        "The vault backup could not be completed. Check the selected destination and available storage, then try again.";
+
     // Document list and import
 
     public const string OpenDocumentTitle =

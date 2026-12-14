@@ -235,7 +235,7 @@ public sealed class WindowsVaultKeyRecoveryServiceTests
     /// is propagated without attempting another protection mechanism.
     /// </summary>
     [Fact]
-    public void Recover_WhenCurrentUserUnprotectionFails_PropagatesCryptographicException()
+    public void Recover_WhenCurrentUserUnprotectionFails_ReportsRecoveryPrerequisiteUnavailable()
     {
         // Arrange
         using RecoveryScenario scenario =
@@ -261,7 +261,7 @@ public sealed class WindowsVaultKeyRecoveryServiceTests
                 TestContext.Current.CancellationToken);
 
         // Assert
-        Assert.Throws<CryptographicException>(act);
+        Assert.Throws<VaultKeyRecoveryPrerequisiteUnavailableException>(act);
 
         // No alternate-profile or provisioning fallback is permitted.
         Assert.Equal(
@@ -396,7 +396,7 @@ public sealed class WindowsVaultKeyRecoveryServiceTests
                 TestContext.Current.CancellationToken);
 
         // Assert
-        Assert.Throws<CryptographicException>(act);
+        Assert.Throws<VaultKeyRecoveryPrerequisiteUnavailableException>(act);
 
         Assert.True(
             databaseUnprotectionAttempted);
@@ -842,6 +842,43 @@ public sealed class WindowsVaultKeyRecoveryServiceTests
     /// </summary>
     private sealed class RecoveryScenario : IDisposable
     {
+        /// <summary>
+        /// Initializes one recovery-test scenario with its manifest, protected artifacts, plaintext payloads,
+        /// and key metadata.
+        /// </summary>
+        /// <param name="manifest">
+        /// The backup manifest describing the test vault.
+        /// </param>
+        /// <param name="documentArtifact">
+        /// The protected document-key artifact.
+        /// </param>
+        /// <param name="databaseArtifact">
+        /// The protected database-key artifact.
+        /// </param>
+        /// <param name="documentPayload">
+        /// The plaintext document-key payload used by the scenario.
+        /// </param>
+        /// <param name="databasePayload">
+        /// The plaintext database-key payload used by the scenario.
+        /// </param>
+        /// <param name="documentKeyBytes">
+        /// The document encryption key buffer owned by the scenario.
+        /// </param>
+        /// <param name="databaseKeyBytes">
+        /// The database encryption key buffer owned by the scenario.
+        /// </param>
+        /// <param name="documentKeyId">
+        /// The document encryption-key identity.
+        /// </param>
+        /// <param name="databaseKeyId">
+        /// The database encryption-key identity.
+        /// </param>
+        /// <param name="documentKeyVersion">
+        /// The document encryption-key version.
+        /// </param>
+        /// <param name="databaseKeyVersion">
+        /// The database encryption-key version.
+        /// </param>
         public RecoveryScenario(
             VaultBackupManifest manifest,
             byte[] documentArtifact,
@@ -868,26 +905,59 @@ public sealed class WindowsVaultKeyRecoveryServiceTests
             DatabaseKeyVersion = databaseKeyVersion;
         }
 
+        /// <summary>
+        /// Gets the backup manifest used by the recovery scenario.
+        /// </summary>
         public VaultBackupManifest Manifest { get; }
 
+        /// <summary>
+        /// Gets the protected document-key artifact.
+        /// </summary>
         public byte[] DocumentArtifact { get; }
 
+        /// <summary>
+        /// Gets the protected database-key artifact.
+        /// </summary>
         public byte[] DatabaseArtifact { get; }
 
+        /// <summary>
+        /// Gets the plaintext document-key payload owned by the scenario.
+        /// </summary>
         public byte[] DocumentPayload { get; }
 
+        /// <summary>
+        /// Gets the plaintext database-key payload owned by the scenario.
+        /// </summary>
         public byte[] DatabasePayload { get; }
 
+        /// <summary>
+        /// Gets the document encryption-key buffer owned by the scenario.
+        /// </summary>
         public byte[] DocumentKeyBytes { get; }
 
+        /// <summary>
+        /// Gets the database encryption-key buffer owned by the scenario.
+        /// </summary>
         public byte[] DatabaseKeyBytes { get; }
 
+        /// <summary>
+        /// Gets the document encryption-key identity.
+        /// </summary>
         public Guid DocumentKeyId { get; }
 
+        /// <summary>
+        /// Gets the database encryption-key identity.
+        /// </summary>
         public Guid DatabaseKeyId { get; }
 
+        /// <summary>
+        /// Gets the document encryption-key version.
+        /// </summary>
         public int DocumentKeyVersion { get; }
 
+        /// <summary>
+        /// Gets the database encryption-key version.
+        /// </summary>
         public int DatabaseKeyVersion { get; }
 
         /// <summary>

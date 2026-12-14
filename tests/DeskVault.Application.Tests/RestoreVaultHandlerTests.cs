@@ -7,13 +7,19 @@ namespace DeskVault.Application.Tests;
 
 /// <summary>
 /// Verifies the Application vault-restore command, service delegation,
-/// cancellation handling and dependency-injection registration.
+/// progress forwarding, cancellation handling and dependency-injection registration.
 /// </summary>
 public sealed class RestoreVaultHandlerTests
 {
+    /// <summary>
+    /// Identifies the representative published backup directory used by tests.
+    /// </summary>
     private const string BackupDirectory =
         @"C:\DeskVaultBackups\DeskVault-Backup-Test";
 
+    /// <summary>
+    /// Identifies the representative backup used by restore-handler tests.
+    /// </summary>
     private static readonly Guid BackupId =
         Guid.Parse("a8cc8a3e-33bd-4d9c-9ca1-0f8d5640f002");
 
@@ -67,10 +73,71 @@ public sealed class RestoreVaultHandlerTests
             BackupId,
             result.BackupId);
 
+        Assert.Equal(
+            RestoreVaultFailureReason.None,
+            result.FailureReason);
+
         serviceMock.Verify(
             service => service.RestoreAsync(
                 BackupDirectory,
                 cancellationToken),
+            Times.Once);
+    }
+
+    /// <summary>
+    /// Verifies that a supplied progress observer is forwarded to
+    /// the progress-aware restore-service overload.
+    /// </summary>
+    [Fact]
+    public async Task HandleAsync_WhenProgressIsSupplied_ForwardsProgressToRestoreService()
+    {
+        // Arrange
+        var serviceMock =
+            new Mock<IVaultRestoreService>(
+                MockBehavior.Strict);
+
+        var progressMock =
+            new Mock<IProgress<RestoreVaultProgress>>(
+                MockBehavior.Strict);
+
+        RestoreVaultResult expectedResult =
+            RestoreVaultResult.Completed(
+                BackupId);
+
+        CancellationToken cancellationToken =
+            TestContext.Current.CancellationToken;
+
+        serviceMock
+            .Setup(service => service.RestoreAsync(
+                BackupDirectory,
+                cancellationToken,
+                progressMock.Object))
+            .ReturnsAsync(expectedResult);
+
+        RestoreVaultHandler handler =
+            CreateHandler(serviceMock);
+
+        var command =
+            new RestoreVaultCommand(
+                BackupDirectory);
+
+        // Act
+        RestoreVaultResult result =
+            await handler.HandleAsync(
+                command,
+                cancellationToken,
+                progressMock.Object);
+
+        // Assert
+        Assert.Same(
+            expectedResult,
+            result);
+
+        serviceMock.Verify(
+            service => service.RestoreAsync(
+                BackupDirectory,
+                cancellationToken,
+                progressMock.Object),
             Times.Once);
     }
 
@@ -107,6 +174,10 @@ public sealed class RestoreVaultHandlerTests
         Assert.Equal(
             RestoreVaultResultStatus.Rejected,
             result.Status);
+
+        Assert.Equal(
+            RestoreVaultFailureReason.InvalidOrIncompleteBackup,
+            result.FailureReason);
 
         Assert.Null(result.BackupId);
 
@@ -151,6 +222,10 @@ public sealed class RestoreVaultHandlerTests
         Assert.Equal(
             RestoreVaultResultStatus.Cancelled,
             result.Status);
+
+        Assert.Equal(
+            RestoreVaultFailureReason.None,
+            result.FailureReason);
 
         Assert.Null(result.BackupId);
 
@@ -260,6 +335,10 @@ public sealed class RestoreVaultHandlerTests
         Assert.Equal(
             RestoreVaultResultStatus.Cancelled,
             result.Status);
+
+        Assert.Equal(
+            RestoreVaultFailureReason.None,
+            result.FailureReason);
 
         Assert.Null(result.BackupId);
 

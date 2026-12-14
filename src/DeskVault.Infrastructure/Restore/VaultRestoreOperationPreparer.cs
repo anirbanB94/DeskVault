@@ -1,5 +1,6 @@
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
+using DeskVault.Application.Vaults.Commands.RestoreVault;
 using DeskVault.Infrastructure.Services;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
@@ -87,9 +88,37 @@ internal sealed partial class VaultRestoreOperationPreparer
     /// A prepared operation retaining exclusive maintenance ownership,
     /// or null when active vault sessions prevent exclusive ownership.
     /// </returns>
-    internal async Task<VaultRestorePreparedOperation?> PrepareAsync(
+    internal Task<VaultRestorePreparedOperation?> PrepareAsync(
         string requestedBackupDirectory,
         CancellationToken cancellationToken = default)
+    {
+        return PrepareAsync(
+            requestedBackupDirectory,
+            cancellationToken,
+            progress: null);
+    }
+
+    /// <summary>
+    /// Prepares both candidates and creates the initial durable restore journal
+    /// while reporting the requested-restore and rollback-preparation stages.
+    /// </summary>
+    /// <param name="requestedBackupDirectory">
+    /// The published backup selected for restoration.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// The token used to cancel preparation before authority promotion.
+    /// </param>
+    /// <param name="progress">
+    /// The optional observer receiving safe restore-stage notifications.
+    /// </param>
+    /// <returns>
+    /// A prepared operation retaining exclusive maintenance ownership,
+    /// or null when active vault sessions prevent exclusive ownership.
+    /// </returns>
+    internal async Task<VaultRestorePreparedOperation?> PrepareAsync(
+        string requestedBackupDirectory,
+        CancellationToken cancellationToken,
+        IProgress<RestoreVaultProgress>? progress)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(
             requestedBackupDirectory);
@@ -184,11 +213,27 @@ internal sealed partial class VaultRestoreOperationPreparer
                 preparationIntent,
                 cancellationToken).ConfigureAwait(false);
 
-            VaultRestoreCandidate requestedCandidate =
-                await _candidateStager.StageAsync(
-                    requestedBackupDirectory,
-                    requestedCandidateId,
-                    cancellationToken).ConfigureAwait(false);
+            VaultRestoreCandidate requestedCandidate;
+
+            if (progress is null)
+            {
+                // Preserve the existing stager overload for callers that do not
+                // request progress, including the existing maintenance tests.
+                requestedCandidate =
+                    await _candidateStager.StageAsync(
+                        requestedBackupDirectory,
+                        requestedCandidateId,
+                        cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                requestedCandidate =
+                    await _candidateStager.StageAsync(
+                        requestedBackupDirectory,
+                        requestedCandidateId,
+                        cancellationToken,
+                        progress).ConfigureAwait(false);
+            }
 
             ValidateCandidateDirectoryIdentity(
                 requestedCandidate,
@@ -196,6 +241,15 @@ internal sealed partial class VaultRestoreOperationPreparer
 
             ValidateCandidateManifestIdentity(
                 requestedCandidate);
+
+            VaultOperationProgressReporter.ReportSafely(
+                progress,
+                new RestoreVaultProgress(
+                    RestoreVaultProgressStage.PreparingRollback,
+                    canCancel: true),
+                logger: null,
+                operationName: "Vault restore",
+                stageName: nameof(RestoreVaultProgressStage.PreparingRollback));
 
             string? rollbackDestinationDirectory =
         _pathResolver.ResolveRollbackBackupDestinationDirectory(
@@ -627,6 +681,18 @@ internal sealed partial class VaultRestoreOperationPreparer
 
 
 
+    /// <summary>
+    /// Creates a restore-operation directory using the supplied Win32 security attributes.
+    /// </summary>
+    /// <param name="path">
+    /// The full path of the directory to create.
+    /// </param>
+    /// <param name="securityAttributes">
+    /// The optional native security-attributes pointer.
+    /// </param>
+    /// <returns>
+    /// true when the directory is created; otherwise false.
+    /// </returns>
     [LibraryImport(
         "kernel32.dll",
         EntryPoint = "CreateDirectoryW",

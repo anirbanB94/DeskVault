@@ -247,6 +247,83 @@ public sealed class VaultRestoreCandidateStagerTests
     }
 
     /// <summary>
+    /// Verifies that a readable but unsupported recovery-target declaration
+    /// receives its dedicated failure classification before candidate creation.
+    /// </summary>
+    [Fact]
+    public async Task StageAsync_WhenRecoveryTargetIsUnsupported_ThrowsTypedFailureBeforeCreatingCandidate()
+    {
+        // Arrange
+        await using var fixture =
+            new RestoreCandidateStagerTestFixture();
+
+        CancellationToken cancellationToken =
+            TestContext.Current.CancellationToken;
+
+        string backupDirectory =
+            await fixture.CreateValidBackupAsync(
+                cancellationToken);
+
+        string manifestPath =
+            Path.Combine(
+                backupDirectory,
+                VaultBackupStagedSetValidator.ManifestFileName);
+
+        string originalManifest =
+            await File.ReadAllTextAsync(
+                manifestPath,
+                cancellationToken);
+
+        const string supportedRecoveryTarget =
+            "\"recoveryTarget\": \"originalWindowsDpapiCurrentUser\"";
+
+        const string unsupportedRecoveryTarget =
+            "\"recoveryTarget\": \"futureWindowsRecovery\"";
+
+        Assert.Contains(
+            supportedRecoveryTarget,
+            originalManifest,
+            StringComparison.Ordinal);
+
+        string modifiedManifest =
+            originalManifest.Replace(
+                supportedRecoveryTarget,
+                unsupportedRecoveryTarget,
+                StringComparison.Ordinal);
+
+        Assert.NotEqual(
+            originalManifest,
+            modifiedManifest);
+
+        await File.WriteAllTextAsync(
+            manifestPath,
+            modifiedManifest,
+            cancellationToken);
+
+        string restoreStagingRoot =
+            Path.Combine(
+                fixture.DataPaths.RootDirectory,
+                ".DeskVault-Restore");
+
+        Assert.False(
+            Directory.Exists(restoreStagingRoot));
+
+        VaultRestoreCandidateStager stager =
+            fixture.Services.GetRequiredService<VaultRestoreCandidateStager>();
+
+        // Act
+        await Assert.ThrowsAsync<UnsupportedVaultBackupRecoveryTargetException>(
+            () => stager.StageAsync(
+                backupDirectory,
+                Guid.NewGuid(),
+                cancellationToken));
+
+        // Assert
+        Assert.False(
+            Directory.Exists(restoreStagingRoot));
+    }
+
+    /// <summary>
     /// Verifies that a component whose contents no longer match its manifest
     /// digest is rejected before a restore candidate directory is created.
     /// </summary>
