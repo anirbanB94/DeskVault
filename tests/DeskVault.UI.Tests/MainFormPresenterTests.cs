@@ -9,6 +9,8 @@ using DeskVault.Application.Documents.Queries.OpenDocument;
 using DeskVault.Application.Documents.Queries.SearchDocuments;
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Security.Sessions;
+using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
+using DeskVault.Application.Vaults.Commands.RestoreVault;
 using DeskVault.Application.Workspaces.Commands.AddDocumentToWorkspace;
 using DeskVault.Application.Workspaces.Commands.CloseWorkspace;
 using DeskVault.Application.Workspaces.Commands.CreateWorkspace;
@@ -23,6 +25,7 @@ using DeskVault.Application.Workspaces.Exceptions;
 using DeskVault.Application.Workspaces.Queries.GetWorkspaces;
 using DeskVault.Domain.Documents;
 using DeskVault.Domain.Workspaces;
+using DeskVault.UI.Hosting;
 using DeskVault.UI.Presenters;
 using DeskVault.UI.Resources;
 using DeskVault.UI.Services.Interfaces;
@@ -4048,12 +4051,14 @@ public sealed class MainFormPresenterTests
                 processingService: processingService,
                 logger: logger);
 
+        // Act
         view.Raise(
             x => x.ImportRequested += null,
             EventArgs.Empty);
 
         await WaitForBackgroundOperationAsync();
 
+        // Assert
         Assert.NotNull(importedDocumentId);
 
         repository.Verify(
@@ -4084,10 +4089,13 @@ public sealed class MainFormPresenterTests
                 StringComparison.Ordinal));
 
         Assert.Null(skipLog.Exception);
+
         Assert.Equal(
             Path.GetExtension(fileName),
             Assert.IsType<string>(skipLog.Properties["FileExtension"]));
+
         Assert.DoesNotContain(fileName, skipLog.Message);
+
         Assert.DoesNotContain(
             fileName,
             string.Join(
@@ -7411,6 +7419,355 @@ public sealed class MainFormPresenterTests
     }
 
     /// <summary>
+    /// Verifies quiescence cancels and awaits an in-flight search while rejecting new search events.
+    /// </summary>
+    [Fact]
+    public async Task QuiesceAsync_CancelsAndAwaitsInFlightSearchAndBlocksNewSearchEvents()
+    {
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var workspacePresentationManager =
+            new Mock<IWorkspacePresentationManager>();
+
+        var searchStarted = new TaskCompletionSource<CancellationToken>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var searchCompletion =
+            new TaskCompletionSource<IReadOnlyList<SearchDocumentsResult>>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+        searchStore
+            .Setup(x => x.SearchAsync(
+                It.IsAny<SearchDocumentsQuery>(),
+                It.IsAny<SearchDocumentsRankingKey?>(),
+                It.IsAny<int>(),
+                It.IsAny<CancellationToken>()))
+            .Returns((
+                SearchDocumentsQuery _,
+                SearchDocumentsRankingKey? _,
+                int _,
+                CancellationToken cancellationToken) =>
+            {
+                searchStarted.TrySetResult(cancellationToken);
+                return searchCompletion.Task;
+            });
+
+        view
+            .SetupGet(x => x.SearchText)
+            .Returns("quiescence");
+
+        workspacePresentationManager
+            .Setup(x => x.QuiesceAsync())
+            .Returns(Task.CompletedTask);
+
+        workspacePresentationManager
+            .Setup(x => x.ResumeAfterQuiescence());
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            workspacePresentationManager: workspacePresentationManager);
+
+        // Arrange: begin a search and hold its persistence-backed query open.
+        view.Raise(
+            x => x.SearchRequested += null,
+            EventArgs.Empty);
+
+        CancellationToken searchToken =
+            await searchStarted.Task.WaitAsync(
+                TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        // Act: close operation admission and issue another event while the original search is draining.
+        Task quiescence = presenter.QuiesceAsync();
+
+        view.Raise(
+            x => x.SearchRequested += null,
+            EventArgs.Empty);
+
+        // Assert: search cancellation is requested, but workspace quiescence waits for its completion.
+        Assert.True(searchToken.IsCancellationRequested);
+
+        searchStore.Verify(
+            x => x.SearchAsync(
+                It.IsAny<SearchDocumentsQuery>(),
+                It.IsAny<SearchDocumentsRankingKey?>(),
+                It.IsAny<int>(),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        workspacePresentationManager.Verify(
+            x => x.QuiesceAsync(),
+            Times.Never);
+
+        searchCompletion.TrySetResult(
+            []);
+
+        await quiescence.WaitAsync(
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        workspacePresentationManager.Verify(
+            x => x.QuiesceAsync(),
+            Times.Once);
+
+        presenter.ResumeAfterQuiescence();
+    }
+
+    /// <summary>
+    /// Verifies quiescence waits for initialization and blocks new vault-facing operations until admission
+    /// resumes.
+    /// </summary>
+    [Fact]
+    public async Task QuiesceAsync_WaitsForInFlightInitializationAndBlocksNewOperationsUntilResumed()
+    {
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var repository = new Mock<IDocumentRepository>();
+        var workspacePresentationManager =
+            new Mock<IWorkspacePresentationManager>();
+
+        var firstDocumentQueryStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirstDocumentQuery =
+            new TaskCompletionSource<IReadOnlyList<Document>>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+        int documentQueryCount = 0;
+
+        repository
+            .Setup(x => x.GetAllAsync(It.IsAny<CancellationToken>()))
+            .Returns((CancellationToken _) =>
+            {
+                int currentQuery = Interlocked.Increment(
+                    ref documentQueryCount);
+
+                if (currentQuery == 1)
+                {
+                    firstDocumentQueryStarted.TrySetResult();
+                    return releaseFirstDocumentQuery.Task;
+                }
+
+                return Task.FromResult<IReadOnlyList<Document>>(
+                    []);
+            });
+
+        workspacePresentationManager
+            .Setup(x => x.QuiesceAsync())
+            .Returns(Task.CompletedTask);
+
+        workspacePresentationManager
+            .Setup(x => x.ResumeAfterQuiescence());
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            repository: repository,
+            workspacePresentationManager: workspacePresentationManager);
+
+        // Arrange: hold initialization inside the document repository so the barrier must wait for it.
+        Task initialization = presenter.InitializeAsync();
+
+        await firstDocumentQueryStarted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        // Act: close admission while the first operation is still awaiting persistence.
+        Task quiescence = presenter.QuiesceAsync();
+        Task repeatedQuiescence = presenter.QuiesceAsync();
+        Task rejectedInitialization = presenter.InitializeAsync();
+
+        // Assert: the barrier is stable and new initialization work is rejected while draining.
+        Assert.Same(quiescence, repeatedQuiescence);
+        Assert.False(quiescence.IsCompleted);
+        await rejectedInitialization;
+
+        Assert.Equal(
+            1,
+            Volatile.Read(ref documentQueryCount));
+
+        workspacePresentationManager.Verify(
+            x => x.QuiesceAsync(),
+            Times.Never);
+
+        // Release the admitted operation and verify workspace quiescence starts only afterward.
+        releaseFirstDocumentQuery.TrySetResult(
+            []);
+
+        await initialization.WaitAsync(
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        await quiescence.WaitAsync(
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        // Each initialization performs one main-list read and one workspace-summary document read.
+        Assert.Equal(
+            2,
+            Volatile.Read(ref documentQueryCount));
+
+
+
+        workspacePresentationManager.Verify(
+            x => x.QuiesceAsync(),
+            Times.Once);
+
+        // Resume child presentations before allowing another main-window operation.
+        presenter.ResumeAfterQuiescence();
+
+        workspacePresentationManager.Verify(
+            x => x.ResumeAfterQuiescence(),
+            Times.Once);
+
+        // Re-run initialization to prove admission is open after resume.
+        await presenter.InitializeAsync().WaitAsync(
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        // Each successful initialization reads documents for the main list and again for workspace summaries.
+        // The first initialization therefore performs two reads, and the resumed initialization performs two more.
+        Assert.Equal(
+            4,
+            Volatile.Read(ref documentQueryCount));
+    }
+    /// <summary>
+    /// Verifies that backup progress is forwarded, duplicate requests are rejected, and the validated result is presented safely.
+    /// </summary>
+    [Fact]
+    public async Task CreateVaultBackupAsync_WhenOperationIsActive_RejectsDuplicateAndForwardsProgressAndResult()
+    {
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var backupService = new Mock<IVaultBackupService>(MockBehavior.Strict);
+
+        var serviceStarted = new TaskCompletionSource<
+            (CancellationToken Token, IProgress<VaultBackupProgress> Progress)>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+        var completeBackup = new TaskCompletionSource<CreateVaultBackupResult>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var progressReceived = new TaskCompletionSource<VaultBackupProgress>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        const string destinationDirectory = @"C:\DeskVaultBackups";
+        using var cancellationSource = new CancellationTokenSource();
+
+        backupService
+            .Setup(service => service.CreateAsync(
+                destinationDirectory,
+                It.IsAny<CancellationToken>(),
+                It.IsAny<IProgress<VaultBackupProgress>>()))
+            .Returns((
+                string _,
+                CancellationToken cancellationToken,
+                IProgress<VaultBackupProgress> progress) =>
+            {
+                serviceStarted.TrySetResult((cancellationToken, progress));
+                return completeBackup.Task;
+            });
+
+        var progressObserver = new Mock<IProgress<VaultBackupProgress>>();
+        progressObserver
+            .Setup(observer => observer.Report(It.IsAny<VaultBackupProgress>()))
+            .Callback<VaultBackupProgress>(progress =>
+                progressReceived.TrySetResult(progress));
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            vaultBackupService: backupService);
+
+        // Arrange: hold the Application operation open after the handler has been invoked.
+        Task<CreateVaultBackupResult?> backupTask = presenter.CreateVaultBackupAsync(
+            destinationDirectory,
+            cancellationToken: cancellationSource.Token,
+            progress: progressObserver.Object);
+
+        (CancellationToken serviceToken, IProgress<VaultBackupProgress> serviceProgress) =
+            await serviceStarted.Task.WaitAsync(
+                TimeSpan.FromSeconds(5),
+                TestContext.Current.CancellationToken);
+
+        // Act: a second submission while the first operation is active must not invoke the service again.
+        CreateVaultBackupResult? duplicateResult = await presenter.CreateVaultBackupAsync(
+            destinationDirectory,
+            cancellationToken: cancellationSource.Token,
+            progress: progressObserver.Object);
+
+        serviceProgress.Report(
+            new VaultBackupProgress(
+                VaultBackupProgressStage.CapturingDocuments,
+                canCancel: true));
+
+        VaultBackupProgress reportedProgress = await progressReceived.Task.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        Guid backupId = Guid.NewGuid();
+        CreateVaultBackupResult expectedResult = CreateVaultBackupResult.Completed(
+            backupId,
+            Path.Combine(destinationDirectory, backupId.ToString("N")));
+        completeBackup.TrySetResult(expectedResult);
+
+        CreateVaultBackupResult? actualResult = await backupTask.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        // Assert: cancellation ownership, progress, duplicate prevention and safe completion are preserved.
+        Assert.Null(duplicateResult);
+        Assert.Equal(cancellationSource.Token, serviceToken);
+        Assert.Equal(VaultBackupProgressStage.CapturingDocuments, reportedProgress.Stage);
+        Assert.True(reportedProgress.CanCancel);
+        Assert.Equal(expectedResult, actualResult);
+
+        backupService.Verify(
+            service => service.CreateAsync(
+                destinationDirectory,
+                cancellationSource.Token,
+                It.IsAny<IProgress<VaultBackupProgress>>()),
+            Times.Once);
+
+        view.Verify(
+            target => target.UpdateVaultOperationProgress(
+                UiMessages.CapturingVaultBackupDocumentsStatus),
+            Times.Once);
+        view.Verify(
+            target => target.ShowInformation(
+                expectedResult.Message,
+                UiMessages.VaultBackupTitle,
+                0),
+            Times.Once);
+    }
+
+    /// <summary>
+    /// Verifies that a locked application security session cannot start a backup operation.
+    /// </summary>
+    [Fact]
+    public async Task CreateVaultBackupAsync_WhenSecuritySessionIsLocked_DoesNotInvokeApplicationHandler()
+    {
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var backupService = new Mock<IVaultBackupService>(MockBehavior.Strict);
+        var securitySession = new Mock<IApplicationSecuritySession>();
+
+        securitySession
+            .SetupGet(session => session.CurrentSnapshot)
+            .Returns(new ApplicationSecuritySessionSnapshot(
+                ApplicationSecuritySessionState.Locked,
+                1));
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            vaultBackupService: backupService,
+            applicationSecuritySession: securitySession);
+
+        // Act: request a backup while the authoritative session is locked.
+        CreateVaultBackupResult? result = await presenter.CreateVaultBackupAsync(
+            @"C:\DeskVaultBackups",
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        // Assert: the operation is not admitted and the Application service is never reached.
+        Assert.Null(result);
+        backupService.VerifyNoOtherCalls();
+        view.Verify(target => target.ShowInformation(
+            It.IsAny<string>(),
+            It.IsAny<string>(),
+            It.IsAny<long>()), Times.Never);
+    }
+    /// <summary>
     /// Constructs a main-form presenter and its handler dependencies using supplied mocks or test defaults.
     /// </summary>
     /// <param name="view">The mocked main-form view used by the presenter.</param>
@@ -7428,7 +7785,962 @@ public sealed class MainFormPresenterTests
     /// <param name="logger">The optional presenter logger; a null logger is used when omitted.</param>
     /// <param name="applicationSecuritySession">The optional security-session mock; an authenticated test session is created when omitted.</param>
     /// <param name="postToUi">The optional UI-dispatch callback; actions execute inline when omitted.</param>
+    /// <param name="vaultRestoreService">The optional Application restore service used by the presenter under test.</param>
+    /// <param name="startupCoordinator">The optional startup coordinator used to control test admission.</param>
+    /// <param name="vaultBackupService">The optional vault-backup service mock; a cancelled-result service is created when omitted.</param>
     /// <returns>A main-form presenter wired to the supplied or default test dependencies.</returns>
+    /// <summary>
+    /// Verifies that a completed restore drains ordinary work, disposes stale workspace presentations,
+    /// reacquires shared admission, reloads the restored vault and forwards safe progress.
+    /// </summary>
+    [Fact]
+    public async Task RestoreVaultAsync_WhenRestoreCompletes_QuiescesAndReinitializesRestoredVault()
+    {
+        // Arrange
+        const string backupDirectory = @"C:\DeskVaultBackups\published-backup";
+        Guid backupId = Guid.NewGuid();
+        RestoreVaultResult expectedResult = RestoreVaultResult.Completed(backupId);
+        RestoreVaultProgress expectedProgress = new(
+            RestoreVaultProgressStage.VerifyingRestoredVault,
+            canCancel: false);
+
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var workspaceManager = new Mock<IWorkspacePresentationManager>();
+        workspaceManager
+            .Setup(manager => manager.QuiesceAsync())
+            .Returns(Task.CompletedTask);
+
+        var restoreService = new Mock<IVaultRestoreService>(MockBehavior.Strict);
+        restoreService
+            .Setup(service => service.RestoreAsync(
+                backupDirectory,
+                It.IsAny<CancellationToken>(),
+                It.IsAny<IProgress<RestoreVaultProgress>>()))
+            .Returns((
+                string _,
+                CancellationToken _,
+                IProgress<RestoreVaultProgress> serviceProgress) =>
+            {
+                serviceProgress.Report(expectedProgress);
+                return Task.FromResult(expectedResult);
+            });
+
+        var progressReceived = new TaskCompletionSource<RestoreVaultProgress>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var progressObserver = new Mock<IProgress<RestoreVaultProgress>>();
+        progressObserver
+            .Setup(observer => observer.Report(It.IsAny<RestoreVaultProgress>()))
+            .Callback<RestoreVaultProgress>(notification =>
+                progressReceived.TrySetResult(notification));
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            workspacePresentationManager: workspaceManager,
+            vaultRestoreService: restoreService);
+
+        // Act
+        RestoreVaultResult? actualResult = await presenter.RestoreVaultAsync(
+            backupDirectory,
+            cancellationToken: TestContext.Current.CancellationToken,
+            progress: progressObserver.Object);
+
+        RestoreVaultProgress actualProgress = await progressReceived.Task.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.Equal(expectedResult, actualResult);
+        Assert.Equal(expectedProgress, actualProgress);
+        Assert.False(actualProgress.CanCancel);
+
+        workspaceManager.Verify(
+            manager => manager.QuiesceAsync(),
+            Times.Once);
+        workspaceManager.Verify(
+            manager => manager.CloseAll(),
+            Times.Once);
+        workspaceManager.Verify(
+            manager => manager.ResumeAfterQuiescence(),
+            Times.Once);
+
+        restoreService.Verify(
+            service => service.RestoreAsync(
+                backupDirectory,
+                TestContext.Current.CancellationToken,
+                It.IsAny<IProgress<RestoreVaultProgress>>()),
+            Times.Once);
+
+        view.Verify(
+            target => target.ShowInformation(
+                expectedResult.Message,
+                UiMessages.VaultRestoreTitle,
+                0),
+            Times.Once);
+    }
+
+    /// <summary>
+    /// Verifies that a recovery-required outcome keeps presenter and workspace admission closed.
+    /// </summary>
+    [Fact]
+    public async Task RestoreVaultAsync_WhenRecoveryIsRequired_KeepsVaultAdmissionClosed()
+    {
+        // Arrange
+        const string backupDirectory = @"C:\DeskVaultBackups\published-backup";
+        RestoreVaultResult expectedResult = RestoreVaultResult.RecoveryRequired();
+
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var workspaceManager = new Mock<IWorkspacePresentationManager>();
+        workspaceManager
+            .Setup(manager => manager.QuiesceAsync())
+            .Returns(Task.CompletedTask);
+
+        var restoreService = new Mock<IVaultRestoreService>(MockBehavior.Strict);
+        restoreService
+            .Setup(service => service.RestoreAsync(
+                backupDirectory,
+                It.IsAny<CancellationToken>(),
+                It.IsAny<IProgress<RestoreVaultProgress>>()))
+            .ReturnsAsync(expectedResult);
+
+        var progressObserver = new Mock<IProgress<RestoreVaultProgress>>();
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            workspacePresentationManager: workspaceManager,
+            vaultRestoreService: restoreService);
+
+        // Act
+        RestoreVaultResult? actualResult = await presenter.RestoreVaultAsync(
+            backupDirectory,
+            cancellationToken: TestContext.Current.CancellationToken,
+            progress: progressObserver.Object);
+
+        CreateVaultBackupResult? laterBackupAttempt = await presenter.CreateVaultBackupAsync(
+            @"C:\DeskVaultBackups",
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.Equal(expectedResult, actualResult);
+        Assert.Null(laterBackupAttempt);
+
+        workspaceManager.Verify(
+            manager => manager.QuiesceAsync(),
+            Times.Once);
+        workspaceManager.Verify(
+            manager => manager.CloseAll(),
+            Times.Never);
+        workspaceManager.Verify(
+            manager => manager.ResumeAfterQuiescence(),
+            Times.Never);
+
+        view.Verify(
+            target => target.ShowVaultAccessUnavailableState(
+                UiMessages.VaultRestoreRecoveryRequiredMessage),
+            Times.Once);
+
+        view.Verify(
+            target => target.SetStatus(
+                UiMessages.VaultRestoreRecoveryRequiredMessage),
+            Times.Once);
+
+        view.Verify(
+            target => target.SetVaultMaintenanceInProgress(true),
+            Times.Once);
+
+        view.Verify(
+            target => target.SetVaultMaintenanceInProgress(false),
+            Times.Never);
+
+        view.Verify(
+            target => target.ShowError(
+                UiMessages.VaultRestoreRecoveryRequiredMessage,
+                UiMessages.VaultRestoreTitle,
+                0),
+            Times.Once);
+    }
+
+    /// <summary>
+    /// Verifies that every terminal outcome which guarantees a known authoritative vault state
+    /// reacquires process-local admission before presenter admission is reopened.
+    /// </summary>
+    [Theory]
+    [InlineData(RestoreVaultResultStatus.Rejected)]
+    [InlineData(RestoreVaultResultStatus.ActiveSessionsRemain)]
+    [InlineData(RestoreVaultResultStatus.Cancelled)]
+    [InlineData(RestoreVaultResultStatus.Failed)]
+    [InlineData(RestoreVaultResultStatus.RolledBack)]
+    public async Task RestoreVaultAsync_WhenTerminalOutcomeIsSafe_ResumesPresenterAdmission(
+        RestoreVaultResultStatus status)
+    {
+        // Arrange
+        const string backupDirectory = @"C:\DeskVaultBackups\published-backup";
+        RestoreVaultResult expectedResult = status switch
+        {
+            RestoreVaultResultStatus.Rejected => RestoreVaultResult.Rejected(),
+            RestoreVaultResultStatus.ActiveSessionsRemain => RestoreVaultResult.ActiveSessionsRemain(),
+            RestoreVaultResultStatus.Cancelled => RestoreVaultResult.Cancelled(),
+            RestoreVaultResultStatus.Failed => RestoreVaultResult.Failed(),
+            RestoreVaultResultStatus.RolledBack => RestoreVaultResult.RolledBack(),
+            _ => throw new ArgumentOutOfRangeException(nameof(status), status, null)
+        };
+
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var workspaceManager = new Mock<IWorkspacePresentationManager>();
+        workspaceManager
+            .Setup(manager => manager.QuiesceAsync())
+            .Returns(Task.CompletedTask);
+
+        var restoreService = new Mock<IVaultRestoreService>(MockBehavior.Strict);
+        restoreService
+            .Setup(service => service.RestoreAsync(
+                backupDirectory,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(expectedResult);
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            workspacePresentationManager: workspaceManager,
+            vaultRestoreService: restoreService);
+
+        // Act
+        RestoreVaultResult? actualResult = await presenter.RestoreVaultAsync(
+            backupDirectory,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.Equal(expectedResult, actualResult);
+        workspaceManager.Verify(
+            manager => manager.QuiesceAsync(),
+            Times.Once);
+        workspaceManager.Verify(
+            manager => manager.CloseAll(),
+            Times.Never);
+        workspaceManager.Verify(
+            manager => manager.ResumeAfterQuiescence(),
+            Times.Once);
+    }
+
+    /// <summary>
+    /// Verifies that a locked security session prevents restore admission and handler invocation.
+    /// </summary>
+    [Fact]
+    public async Task RestoreVaultAsync_WhenSecuritySessionIsLocked_DoesNotInvokeRestoreHandler()
+    {
+        // Arrange
+        const string backupDirectory = @"C:\DeskVaultBackups\published-backup";
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var workspaceManager = new Mock<IWorkspacePresentationManager>();
+        var securitySession = new Mock<IApplicationSecuritySession>();
+        securitySession
+            .SetupGet(session => session.CurrentSnapshot)
+            .Returns(new ApplicationSecuritySessionSnapshot(
+                ApplicationSecuritySessionState.Locked,
+                7));
+
+        var restoreService = new Mock<IVaultRestoreService>(MockBehavior.Strict);
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            workspacePresentationManager: workspaceManager,
+            applicationSecuritySession: securitySession,
+            vaultRestoreService: restoreService);
+
+        // Act
+        RestoreVaultResult? actualResult = await presenter.RestoreVaultAsync(
+            backupDirectory,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.Null(actualResult);
+        workspaceManager.Verify(
+            manager => manager.QuiesceAsync(),
+            Times.Never);
+        restoreService.VerifyNoOtherCalls();
+    }
+
+    /// <summary>
+    /// Verifies that a second restore request is rejected while the first Application operation is active.
+    /// </summary>
+    [Fact]
+    public async Task RestoreVaultAsync_WhenOperationIsActive_RejectsDuplicateSubmission()
+    {
+        // Arrange
+        const string backupDirectory = @"C:\DeskVaultBackups\published-backup";
+        var restoreStarted = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var restoreCompletion = new TaskCompletionSource<RestoreVaultResult>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var workspaceManager = new Mock<IWorkspacePresentationManager>();
+        workspaceManager
+            .Setup(manager => manager.QuiesceAsync())
+            .Returns(Task.CompletedTask);
+
+        var restoreService = new Mock<IVaultRestoreService>(MockBehavior.Strict);
+        restoreService
+            .Setup(service => service.RestoreAsync(
+                backupDirectory,
+                It.IsAny<CancellationToken>()))
+            .Returns((string _, CancellationToken _) =>
+            {
+                restoreStarted.TrySetResult(true);
+                return restoreCompletion.Task;
+            });
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            workspacePresentationManager: workspaceManager,
+            vaultRestoreService: restoreService);
+
+        // Act
+        Task<RestoreVaultResult?> firstRestore = presenter.RestoreVaultAsync(
+            backupDirectory,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        await restoreStarted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        RestoreVaultResult? duplicateResult = await presenter.RestoreVaultAsync(
+            backupDirectory,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        restoreCompletion.TrySetResult(RestoreVaultResult.Cancelled());
+
+        RestoreVaultResult? firstResult = await firstRestore.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.Null(duplicateResult);
+        Assert.Equal(RestoreVaultResultStatus.Cancelled, firstResult?.Status);
+        restoreService.Verify(
+            service => service.RestoreAsync(
+                backupDirectory,
+                TestContext.Current.CancellationToken),
+            Times.Once);
+        workspaceManager.Verify(
+            manager => manager.ResumeAfterQuiescence(),
+            Times.Once);
+    }
+
+    /// <summary>
+    /// Verifies that failed shared-admission reacquisition keeps presenter admission closed.
+    /// </summary>
+    [Fact]
+    public async Task RestoreVaultAsync_WhenSharedAdmissionCannotResume_KeepsPresenterQuiesced()
+    {
+        // Arrange
+        const string backupDirectory = @"C:\DeskVaultBackups\published-backup";
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var workspaceManager = new Mock<IWorkspacePresentationManager>();
+        workspaceManager
+            .Setup(manager => manager.QuiesceAsync())
+            .Returns(Task.CompletedTask);
+
+        var securitySession = new Mock<IApplicationSecuritySession>();
+        securitySession
+            .SetupGet(session => session.CurrentSnapshot)
+            .Returns(new ApplicationSecuritySessionSnapshot(
+                ApplicationSecuritySessionState.Authenticated,
+                0));
+
+        var initialLease = new Mock<IAsyncDisposable>();
+        initialLease
+            .Setup(lease => lease.DisposeAsync())
+            .Returns(ValueTask.CompletedTask);
+
+        int admissionRequests = 0;
+        var admissionService = new Mock<IVaultActiveUseAdmissionService>(MockBehavior.Strict);
+        admissionService
+            .Setup(service => service.AcquireAsync(It.IsAny<CancellationToken>()))
+            .Returns((CancellationToken _) =>
+            {
+                admissionRequests++;
+                return admissionRequests == 1
+                    ? Task.FromResult<IAsyncDisposable>(initialLease.Object)
+                    : Task.FromException<IAsyncDisposable>(new IOException("Test-only admission failure."));
+            });
+
+        var startupCoordinator = new DeskVaultStartupCoordinator(
+            securitySession.Object,
+            _ => Task.CompletedTask,
+            _ => Task.CompletedTask,
+            admissionService.Object);
+
+        await startupCoordinator.InitializeDatabaseAsync(
+            TestContext.Current.CancellationToken);
+
+        var restoreService = new Mock<IVaultRestoreService>(MockBehavior.Strict);
+        restoreService
+            .Setup(service => service.RestoreAsync(
+                backupDirectory,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(RestoreVaultResult.Cancelled());
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            workspacePresentationManager: workspaceManager,
+            applicationSecuritySession: securitySession,
+            vaultRestoreService: restoreService,
+            startupCoordinator: startupCoordinator);
+
+        // Act
+        RestoreVaultResult? actualResult = await presenter.RestoreVaultAsync(
+            backupDirectory,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        CreateVaultBackupResult? laterBackupAttempt = await presenter.CreateVaultBackupAsync(
+            @"C:\DeskVaultBackups",
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.Equal(RestoreVaultResultStatus.Cancelled, actualResult?.Status);
+        Assert.Null(laterBackupAttempt);
+        Assert.Equal(2, admissionRequests);
+        workspaceManager.Verify(
+            manager => manager.ResumeAfterQuiescence(),
+            Times.Never);
+        view.Verify(
+            target => target.ShowError(
+                UiMessages.UnableToRestoreVault,
+                UiMessages.VaultRestoreTitle,
+                0),
+            Times.Once);
+    }
+    /// <summary>
+    /// Verifies that each typed rejection reason is presented with its own safe,
+    /// actionable message rather than the generic Application rejection text.
+    /// </summary>
+    [Theory]
+    [InlineData(
+        RestoreVaultFailureReason.InvalidOrIncompleteBackup,
+        UiMessages.InvalidOrIncompleteVaultBackupMessage)]
+    [InlineData(
+        RestoreVaultFailureReason.UnsupportedRecoveryTarget,
+        UiMessages.UnsupportedVaultBackupRecoveryTargetMessage)]
+    [InlineData(
+        RestoreVaultFailureReason.RecoveryPrerequisiteUnavailable,
+        UiMessages.VaultKeyRecoveryPrerequisiteUnavailableMessage)]
+    public async Task RestoreVaultAsync_WhenBackupIsRejected_PresentsTheTypedSafeReason(
+        RestoreVaultFailureReason failureReason,
+        string expectedMessage)
+    {
+        // Arrange
+        const string backupDirectory = @"C:\DeskVaultBackups\published-backup";
+
+        RestoreVaultResult expectedResult =
+            RestoreVaultResult.Rejected(failureReason);
+
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var workspaceManager = new Mock<IWorkspacePresentationManager>();
+
+        workspaceManager
+            .Setup(manager => manager.QuiesceAsync())
+            .Returns(Task.CompletedTask);
+
+        var restoreService =
+            new Mock<IVaultRestoreService>(MockBehavior.Strict);
+
+        restoreService
+            .Setup(service => service.RestoreAsync(
+                backupDirectory,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(expectedResult);
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            workspacePresentationManager: workspaceManager,
+            vaultRestoreService: restoreService);
+
+        // Act
+        RestoreVaultResult? actualResult =
+            await presenter.RestoreVaultAsync(
+                backupDirectory,
+                cancellationToken: TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.Equal(expectedResult, actualResult);
+        Assert.Equal(failureReason, actualResult?.FailureReason);
+
+        view.Verify(
+            target => target.SetStatus(expectedMessage),
+            Times.Once);
+
+        view.Verify(
+            target => target.ShowWarning(
+                expectedMessage,
+                UiMessages.VaultRestoreTitle,
+                0),
+            Times.Once);
+
+        restoreService.Verify(
+            service => service.RestoreAsync(
+                backupDirectory,
+                TestContext.Current.CancellationToken),
+            Times.Once);
+    }
+
+    /// <summary>
+    /// Verifies that a workspace-quiescence failure leaves the MainForm visibly
+    /// unavailable and never releases the process's shared active-use lease.
+    /// </summary>
+    [Fact]
+    public async Task RestoreVaultAsync_WhenWorkspaceQuiescenceFails_LeavesVaultUnavailableWithoutSuspendingSharedAdmission()
+    {
+        // Arrange
+        const string backupDirectory = @"C:\DeskVaultBackups\published-backup";
+
+        CancellationToken cancellationToken =
+            TestContext.Current.CancellationToken;
+
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var workspaceManager = new Mock<IWorkspacePresentationManager>();
+
+        workspaceManager
+            .Setup(manager => manager.QuiesceAsync())
+            .ThrowsAsync(new IOException("Test-only workspace quiescence failure."));
+
+        var securitySession = new Mock<IApplicationSecuritySession>();
+        securitySession
+            .SetupGet(session => session.CurrentSnapshot)
+            .Returns(new ApplicationSecuritySessionSnapshot(
+                ApplicationSecuritySessionState.Authenticated,
+                0));
+
+        var activeLease = new Mock<IAsyncDisposable>();
+        activeLease
+            .Setup(lease => lease.DisposeAsync())
+            .Returns(ValueTask.CompletedTask);
+
+        var admissionService =
+            new Mock<IVaultActiveUseAdmissionService>(MockBehavior.Strict);
+
+        admissionService
+            .Setup(service => service.AcquireAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(activeLease.Object);
+
+        var startupCoordinator =
+            new DeskVaultStartupCoordinator(
+                securitySession.Object,
+                _ => Task.CompletedTask,
+                _ => Task.CompletedTask,
+                admissionService.Object);
+
+        await startupCoordinator.InitializeDatabaseAsync(cancellationToken);
+
+        var restoreService =
+            new Mock<IVaultRestoreService>(MockBehavior.Strict);
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            workspacePresentationManager: workspaceManager,
+            applicationSecuritySession: securitySession,
+            vaultRestoreService: restoreService,
+            startupCoordinator: startupCoordinator);
+
+        // Act
+        RestoreVaultResult? actualResult =
+            await presenter.RestoreVaultAsync(
+                backupDirectory,
+                cancellationToken: cancellationToken);
+
+        CreateVaultBackupResult? subsequentBackup =
+            await presenter.CreateVaultBackupAsync(
+                @"C:\DeskVaultBackups",
+                cancellationToken: cancellationToken);
+
+        // Assert
+        Assert.Null(actualResult);
+        Assert.Null(subsequentBackup);
+
+        view.Verify(
+            target => target.SetVaultMaintenanceInProgress(true),
+            Times.Once);
+
+        view.Verify(
+            target => target.ShowVaultAccessUnavailableState(
+                UiMessages.VaultAccessUnavailableStatus),
+            Times.AtLeastOnce);
+
+        view.Verify(
+            target => target.SetVaultMaintenanceInProgress(false),
+            Times.Never);
+
+        view.Verify(
+            target => target.ShowError(
+                UiMessages.UnableToRestoreVault,
+                UiMessages.VaultRestoreTitle,
+                0),
+            Times.Once);
+
+        workspaceManager.Verify(
+            manager => manager.QuiesceAsync(),
+            Times.Once);
+
+        workspaceManager.Verify(
+            manager => manager.ResumeAfterQuiescence(),
+            Times.Never);
+
+        activeLease.Verify(
+            lease => lease.DisposeAsync(),
+            Times.Never);
+
+        admissionService.Verify(
+            service => service.AcquireAsync(It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        restoreService.VerifyNoOtherCalls();
+    }
+
+    /// <summary>
+    /// Verifies that the backup request event selects a destination and invokes
+    /// the Application backup workflow exactly once.
+    /// </summary>
+    [Fact]
+    public async Task VaultBackupRequested_WhenDestinationIsSelected_InvokesApplicationWorkflowOnce()
+    {
+        // Arrange
+        const string destinationDirectory = @"C:\DeskVaultBackups";
+
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var requestCompleted = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        view
+            .Setup(target => target.SelectVaultBackupDestinationDirectory())
+            .Returns(destinationDirectory);
+
+        ConfigureVaultRequestFlow(view, requestCompleted);
+
+        var backupService =
+            new Mock<IVaultBackupService>(MockBehavior.Strict);
+
+        backupService
+            .Setup(service => service.CreateAsync(
+                destinationDirectory,
+                It.IsAny<CancellationToken>(),
+                It.IsAny<IProgress<VaultBackupProgress>>()))
+            .ReturnsAsync(CreateVaultBackupResult.Cancelled());
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            vaultBackupService: backupService);
+
+        // Act
+        view.Raise(
+            target => target.VaultBackupRequested += null,
+            EventArgs.Empty);
+
+        await requestCompleted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        // Assert
+        view.Verify(
+            target => target.SelectVaultBackupDestinationDirectory(),
+            Times.Once);
+
+        backupService.Verify(
+            service => service.CreateAsync(
+                destinationDirectory,
+                It.IsAny<CancellationToken>(),
+                It.IsAny<IProgress<VaultBackupProgress>>()),
+            Times.Once);
+    }
+
+    /// <summary>
+    /// Verifies that cancelling the backup destination picker does not invoke
+    /// the Application backup workflow.
+    /// </summary>
+    [Fact]
+    public async Task VaultBackupRequested_WhenDestinationSelectionIsCancelled_DoesNotInvokeApplicationWorkflow()
+    {
+        // Arrange
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var requestCompleted = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        view
+            .Setup(target => target.SelectVaultBackupDestinationDirectory())
+            .Returns((string?)null);
+
+        ConfigureVaultRequestFlow(view, requestCompleted);
+
+        var backupService =
+            new Mock<IVaultBackupService>(MockBehavior.Strict);
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            vaultBackupService: backupService);
+
+        // Act
+        view.Raise(
+            target => target.VaultBackupRequested += null,
+            EventArgs.Empty);
+
+        await requestCompleted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        // Assert
+        backupService.VerifyNoOtherCalls();
+
+        view.Verify(
+            target => target.ShowVaultOperationProgressDialogAsync(
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<long>(),
+                It.IsAny<Func<Task>>()),
+            Times.Never);
+    }
+
+    /// <summary>
+    /// Verifies that selecting and confirming a restore backup invokes the
+    /// Application restore workflow exactly once.
+    /// </summary>
+    [Fact]
+    public async Task VaultRestoreRequested_WhenBackupIsSelectedAndConfirmed_InvokesApplicationWorkflowOnce()
+    {
+        // Arrange
+        const string backupDirectory = @"C:\DeskVaultBackups\published-backup";
+
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var requestCompleted = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        view
+            .Setup(target => target.SelectVaultRestoreBackupDirectory())
+            .Returns(backupDirectory);
+
+        view
+            .Setup(target => target.ConfirmVaultRestore(It.IsAny<long>()))
+            .Returns(true);
+
+        ConfigureVaultRequestFlow(view, requestCompleted);
+
+        var restoreService =
+            new Mock<IVaultRestoreService>(MockBehavior.Strict);
+
+        restoreService
+            .Setup(service => service.RestoreAsync(
+                backupDirectory,
+                It.IsAny<CancellationToken>(),
+                It.IsAny<IProgress<RestoreVaultProgress>>()))
+            .ReturnsAsync(RestoreVaultResult.Cancelled());
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            vaultRestoreService: restoreService);
+
+        // Act
+        view.Raise(
+            target => target.VaultRestoreRequested += null,
+            EventArgs.Empty);
+
+        await requestCompleted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        // Assert
+        view.Verify(
+            target => target.SelectVaultRestoreBackupDirectory(),
+            Times.Once);
+
+        view.Verify(
+            target => target.ConfirmVaultRestore(0),
+            Times.Once);
+
+        restoreService.Verify(
+            service => service.RestoreAsync(
+                backupDirectory,
+                It.IsAny<CancellationToken>(),
+                It.IsAny<IProgress<RestoreVaultProgress>>()),
+            Times.Once);
+    }
+
+    /// <summary>
+    /// Verifies that declining the restore confirmation does not invoke the
+    /// Application restore workflow.
+    /// </summary>
+    [Fact]
+    public async Task VaultRestoreRequested_WhenConfirmationIsDeclined_DoesNotInvokeApplicationWorkflow()
+    {
+        // Arrange
+        const string backupDirectory = @"C:\DeskVaultBackups\published-backup";
+
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var requestCompleted = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        view
+            .Setup(target => target.SelectVaultRestoreBackupDirectory())
+            .Returns(backupDirectory);
+
+        view
+            .Setup(target => target.ConfirmVaultRestore(It.IsAny<long>()))
+            .Returns(false);
+
+        ConfigureVaultRequestFlow(view, requestCompleted);
+
+        var restoreService =
+            new Mock<IVaultRestoreService>(MockBehavior.Strict);
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            vaultRestoreService: restoreService);
+
+        // Act
+        view.Raise(
+            target => target.VaultRestoreRequested += null,
+            EventArgs.Empty);
+
+        await requestCompleted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        // Assert
+        view.Verify(
+            target => target.SelectVaultRestoreBackupDirectory(),
+            Times.Once);
+
+        view.Verify(
+            target => target.ConfirmVaultRestore(0),
+            Times.Once);
+
+        restoreService.VerifyNoOtherCalls();
+    }
+
+    /// <summary>
+    /// Verifies that a security-session revision change during restore-folder
+    /// selection prevents confirmation and Application-handler invocation.
+    /// </summary>
+    [Fact]
+    public async Task VaultRestoreRequested_WhenSecuritySessionChangesDuringSelection_DoesNotInvokeApplicationWorkflow()
+    {
+        // Arrange
+        const string backupDirectory = @"C:\DeskVaultBackups\published-backup";
+
+        ApplicationSecuritySessionSnapshot currentSnapshot =
+            new(
+                ApplicationSecuritySessionState.Authenticated,
+                0);
+
+        var securitySession = new Mock<IApplicationSecuritySession>();
+
+        securitySession
+            .SetupGet(session => session.CurrentSnapshot)
+            .Returns(() => currentSnapshot);
+
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var requestCompleted = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        view
+            .Setup(target => target.SelectVaultRestoreBackupDirectory())
+            .Callback(() =>
+                currentSnapshot = new ApplicationSecuritySessionSnapshot(
+                    ApplicationSecuritySessionState.Locked,
+                    1))
+            .Returns(backupDirectory);
+
+        ConfigureVaultRequestFlow(view, requestCompleted);
+
+        var restoreService =
+            new Mock<IVaultRestoreService>(MockBehavior.Strict);
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            applicationSecuritySession: securitySession,
+            vaultRestoreService: restoreService);
+
+        // Act
+        view.Raise(
+            target => target.VaultRestoreRequested += null,
+            EventArgs.Empty);
+
+        await requestCompleted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        // Assert
+        view.Verify(
+            target => target.SelectVaultRestoreBackupDirectory(),
+            Times.Once);
+
+        view.Verify(
+            target => target.ConfirmVaultRestore(It.IsAny<long>()),
+            Times.Never);
+
+        restoreService.VerifyNoOtherCalls();
+    }
+
+    /// <summary>
+    /// Configures the mocked main view to execute the operation supplied to
+    /// its progress dialog and signal completion after the request has drained.
+    /// </summary>
+    /// <param name="view">The mocked view used by the presenter.</param>
+    /// <param name="requestCompleted">The signal completed by request cleanup.</param>
+    private static void ConfigureVaultRequestFlow(
+        Mock<IMainFormView> view,
+        TaskCompletionSource<bool> requestCompleted)
+    {
+        view.Setup(target => target.PostToUi(It.IsAny<Action>()))
+            .Callback<Action>(action => action());
+
+        view.Setup(target => target.ShowVaultOperationProgressDialogAsync(
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<long>(),
+                It.IsAny<Func<Task>>()))
+            .Returns((
+                string _,
+                string _,
+                string _,
+                string _,
+                long _,
+                Func<Task> operation) => operation());
+
+        view.Setup(target => target.SetVaultOperationCancellationState(
+                false,
+                false))
+            .Callback(() => requestCompleted.TrySetResult(true));
+    }
+
+    /// <summary>
+    /// Creates a MainFormPresenter using the supplied mocks and optional test-specific service overrides.
+    /// </summary>
     private static MainFormPresenter CreatePresenter(
         Mock<IMainFormView> view,
         Mock<IDocumentSearchStore> searchStore,
@@ -7444,8 +8756,49 @@ public sealed class MainFormPresenterTests
         Mock<IActiveWorkspaceRegistry>? activeWorkspaceRegistry = null,
         ILogger<MainFormPresenter>? logger = null,
         Mock<IApplicationSecuritySession>? applicationSecuritySession = null,
-        Action<Action>? postToUi = null)
+        Action<Action>? postToUi = null,
+        Mock<IVaultBackupService>? vaultBackupService = null,
+        Mock<IVaultRestoreService>? vaultRestoreService = null,
+        DeskVaultStartupCoordinator? startupCoordinator = null)
     {
+        // Preserve caller-configured mock behavior. Defaults apply only to a helper-created mock.
+        if (vaultBackupService is null)
+        {
+            vaultBackupService =
+                new Mock<IVaultBackupService>();
+
+            vaultBackupService
+                .Setup(service => service.CreateAsync(
+                    It.IsAny<string>(),
+                    It.IsAny<CancellationToken>()))
+                .ReturnsAsync(CreateVaultBackupResult.Cancelled());
+
+            vaultBackupService
+                .Setup(service => service.CreateAsync(
+                    It.IsAny<string>(),
+                    It.IsAny<CancellationToken>(),
+                    It.IsAny<IProgress<VaultBackupProgress>>()))
+                .ReturnsAsync(CreateVaultBackupResult.Cancelled());
+        }
+
+        if (vaultRestoreService is null)
+        {
+            vaultRestoreService =
+                new Mock<IVaultRestoreService>();
+
+            vaultRestoreService
+                .Setup(service => service.RestoreAsync(
+                    It.IsAny<string>(),
+                    It.IsAny<CancellationToken>()))
+                .ReturnsAsync(RestoreVaultResult.Cancelled());
+
+            vaultRestoreService
+                .Setup(service => service.RestoreAsync(
+                    It.IsAny<string>(),
+                    It.IsAny<CancellationToken>(),
+                    It.IsAny<IProgress<RestoreVaultProgress>>()))
+                .ReturnsAsync(RestoreVaultResult.Cancelled());
+        }
         repository ??=
             new Mock<IDocumentRepository>();
 
@@ -7572,8 +8925,14 @@ public sealed class MainFormPresenterTests
                 }
             });
 
+        startupCoordinator ??=
+            CreateStartupCoordinator(applicationSecuritySession.Object);
+
         return new MainFormPresenter(
             view.Object,
+            new CreateVaultBackupHandler(vaultBackupService.Object),
+            new RestoreVaultHandler(vaultRestoreService.Object),
+            startupCoordinator,
             importDocumentHandler,
             removeDocumentHandler,
             listDocumentsHandler,
@@ -7589,6 +8948,26 @@ public sealed class MainFormPresenterTests
             logger ?? NullLogger<MainFormPresenter>.Instance,
             searchOptions,
             applicationSecuritySession.Object);
+    }
+
+    /// <summary>
+    /// Creates a startup coordinator with an isolated active-use admission service for presenter tests.
+    /// </summary>
+    /// <param name="securitySession">The security session observed by the presenter under test.</param>
+    /// <returns>A coordinator whose shared admission can be reacquired deterministically.</returns>
+    private static DeskVaultStartupCoordinator CreateStartupCoordinator(
+        IApplicationSecuritySession securitySession)
+    {
+        var admissionService = new Mock<IVaultActiveUseAdmissionService>();
+        admissionService
+            .Setup(service => service.AcquireAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Mock.Of<IAsyncDisposable>());
+
+        return new DeskVaultStartupCoordinator(
+            securitySession,
+            _ => Task.CompletedTask,
+            _ => Task.CompletedTask,
+            admissionService.Object);
     }
 
     /// <summary>
@@ -7633,9 +9012,14 @@ public sealed class MainFormPresenterTests
     /// <summary>
     /// Supplies supported file extensions for formats that do not provide text extraction.
     /// </summary>
-    /// <returns>One theory data row for each supported extension without text-extraction capability.</returns>
-    public static IEnumerable<object[]> ImportableFormatsWithoutExtractors()
+    /// <returns>
+    /// Strongly typed theory data containing one row for each supported extension
+    /// without text-extraction capability.
+    /// </returns>
+    public static TheoryData<string> ImportableFormatsWithoutExtractors()
     {
+        var theoryData = new TheoryData<string>();
+
         foreach (string extension in SupportedFileTypes.GetAll())
         {
             DocumentFormatCapability capability =
@@ -7646,8 +9030,10 @@ public sealed class MainFormPresenterTests
             if (capability.TextExtraction
                 == DocumentTextExtractionKind.None)
             {
-                yield return new object[] { extension };
+                theoryData.Add(extension);
             }
         }
+
+        return theoryData;
     }
 }

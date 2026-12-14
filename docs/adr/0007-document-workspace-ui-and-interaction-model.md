@@ -1473,6 +1473,103 @@ process memory. The implementation minimizes retained in-app presentation
 state and disposes resources it owns within the established ownership
 boundaries.
 
+### Whole-Vault Restore Maintenance Quiescence
+
+Destructive whole-vault restore requires a temporary presentation-maintenance
+barrier that is distinct from application security-session locking. The
+barrier prevents new UI-originated vault work and drains already admitted
+presentation operations before the process relinquishes its shared active-use
+admission and requests exclusive whole-vault maintenance through the existing
+startup and Application/Infrastructure contracts.
+
+This is a restore-only presentation lifecycle. It does not make ordinary
+backup or normal document/workspace use globally exclusive. Backup capture
+continues to use the existing Application/Infrastructure backup contract and
+resource-scoped document coordination. The UI must not treat its own
+presentation barrier as a substitute for the authoritative shared/exclusive
+vault-admission mechanism, restore journal, or authority-transition protocol.
+
+`MainFormPresenter` coordinates the presentation side of the transition:
+
+1. It captures and validates the current authenticated security-session
+   revision before beginning restore orchestration.
+2. It closes admission to new MainForm vault-facing operations and drains
+   operations that were admitted before the barrier was established. Search
+   work that can delay the transition is invalidated through its existing
+   operation lifecycle; operation-owned cancellation sources remain owned by
+   their operations until completion.
+3. It asks `WorkspacePresentationManager` to stop admitting workspace
+   presentation operations and to quiesce the currently managed workspace
+   presentations. Each `WorkspacePresentation` drains its admitted workspace
+   operations and active-document persistence before quiescing its child
+   `WorkspaceDocumentPresentation` instances. Each child delegates to its
+   `DocumentWorkspacePresenter`, which must complete its admitted document
+   operations and release any active source-stream borrow through the
+   operation's normal completion path before the maintenance transition
+   proceeds.
+4. It verifies that the same authenticated security-session revision remains
+   current after the quiescence boundary completes. A stale or revoked
+   session cannot authorize the subsequent restore request.
+5. Only after presentation quiescence succeeds does the presenter ask the
+   startup coordinator to relinquish this process's shared active-use
+   admission. The UI does not itself implement or simulate the exclusive
+   maintenance lease.
+6. It invokes the Application restore use case and reflects only the progress,
+   safe cancellation boundaries, and terminal result exposed by that use
+   case. The view disables ordinary vault interaction while maintenance is
+   active; it does not perform persistence, key recovery, backup validation,
+   component promotion, rollback, or authoritative-state decisions.
+
+The manager, workspace, and document-presentation quiescence operations are
+awaitable admission barriers. They do not dispose a live presentation merely
+to make the barrier complete. Existing ownership of workspace identity,
+workspace membership, child presenter/view pairs, renderer resources, and
+caller-owned document streams remains unchanged. The barrier prevents new
+state-changing presentation operations and waits for in-flight work to finish
+before the vault components can be replaced.
+
+After the Application restore workflow returns a terminal outcome that
+establishes a safe usable vault state, the startup coordinator must reacquire
+shared active-use admission before UI admission is reopened. The presenter
+then resumes workspace and MainForm operation admission in the defined order.
+When the restored vault is authoritative, presentations associated with the
+previous vault state are detached and disposed while the maintenance barrier
+is still held; document and workspace lists are then reloaded through their
+existing Application query boundaries. The UI must not reuse stale
+presentation objects or treat a successful user confirmation as proof that
+restoration completed.
+
+If the Application layer reports unresolved recovery, if quiescence cannot
+be established, or if the shared active-use suspension/re-admission
+transition leaves ownership uncertain, normal vault presentation admission
+remains closed. If the authenticated session revision becomes stale before
+shared active-use suspension is attempted, the presenter may safely abandon
+a successfully established quiescence barrier and resume because the
+original shared lease is still retained; that stale session does not
+authorize restore. Once shared admission has been relinquished or its
+suspension has been attempted, a stale session revision keeps the
+presentation barrier closed and cannot be used to reopen normal access.
+
+An authenticated or re-authenticated session does not override the unresolved
+restore-maintenance condition. The view must not expose normal unlock or
+vault actions as a route around that condition. Recovery and admission must
+be re-established through their owning startup and Application/Infrastructure
+boundaries before presentation access can resume.
+
+User cancellation is propagated only at boundaries that the Application
+progress contract marks safe to cancel. The presentation layer must not
+advertise cancellation during an unsafe promotion, rollback, or other
+non-cancellable phase. Cancellation does not itself prove that the previous
+vault is usable; reopening UI admission depends on the terminal Application
+outcome and successful shared-admission reacquisition.
+
+This maintenance barrier is an in-memory UI admission and drain protocol.
+It does not modify persisted workspace membership or workspace checkpoints,
+change the authoritative application security-session state, add a second
+vault lock, or change the three-form WinForms Passive View MVP architecture.
+The process-level shared/exclusive admission and durable restore lifecycle
+remain governed by ADR-0016 and ADR-0017 respectively.
+
 ### Presentation Lifetime and Event Subscription Ownership
 
 `MainForm` owns the `MainFormPresenter`, search-debounce timer, and
@@ -2248,6 +2345,9 @@ The architecture will support multiple workspaces, but the first implementation 
 - The workspace presentation manager exposes only live, non-disposed presentations and removes registry entries before disposal.
 - Workspace cancellation callback failures do not prevent remaining presentation cleanup or the attempt to schedule session-revocation cleanup.
 - Search cancellation sources remain owned by their individual operations and are released only after those operations complete.
+- Whole-vault restore has a distinct, awaitable UI quiescence barrier that drains admitted MainForm, workspace, and document-presentation work before the process relinquishes shared active-use admission.
+- UI presentation admission resumes only after a terminal Application outcome establishes a safe usable vault and the startup coordinator successfully reacquires shared active-use admission.
+- An unresolved recovery state or failed re-admission keeps ordinary presentation access closed rather than treating authentication or a completed user confirmation as proof that the vault is safe.
 - External document materialization remains owned by `IDocumentViewer`, separate from workspace and document presentation ownership.
 - The explicit external-open workflow uses the protected per-user artifact namespace and ownership contract defined by ADR-0006.
 - Artifact cleanup failures are reported without silently relinquishing ownership, and a later owner cleanup attempt can retry deletion.
@@ -2282,6 +2382,8 @@ The architecture will support multiple workspaces, but the first implementation 
 - Session-revision checks add lifecycle coordination to asynchronous presentation operations.
 - Lock-time teardown requires coordinated cleanup across the main application view, workspace presentations, document presentations, and their owned streams.
 - Best-effort disposal must preserve failure diagnostics while ensuring that one cleanup failure does not prevent attempts to release other owned resources.
+- Whole-vault restore temporarily blocks ordinary MainForm, workspace, and document interaction while admitted work drains; long-running in-flight operations can delay the restore transition.
+- An unresolved restore or failure to reacquire shared active-use admission leaves the current UI unavailable until the owning recovery and admission boundaries establish a safe state; availability is sacrificed rather than exposing an unverified vault.
 - Temporary plaintext artifacts can remain on disk when external-consumer
   completion is unobservable, deletion fails, or DeskVault terminates before
   cleanup; deletion is not cryptographic erasure. External browser tabs
@@ -2351,6 +2453,8 @@ AI / search processing
 
 The existing Application and Infrastructure boundaries remain responsible
 for document retrieval, decryption, persistence, and storage.
+
+Before destructive whole-vault restore, the MainForm and managed workspace/document presentations enter an awaitable quiescence barrier. Normal presentation admission resumes only after the Application restore result establishes a safe usable vault and shared active-use admission has been reacquired. This maintenance lifecycle remains separate from authentication state and from the durable restore protocol.
 
 Markdown and imported HTML remain separate format-specific presentation
 security boundaries. Imported HTML uses its dedicated WebView2 policy and

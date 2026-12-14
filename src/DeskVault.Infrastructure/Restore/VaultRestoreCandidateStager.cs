@@ -1,3 +1,4 @@
+using DeskVault.Application.Vaults.Commands.RestoreVault;
 using DeskVault.Infrastructure.Backup;
 using DeskVault.Infrastructure.Persistence;
 using DeskVault.Infrastructure.Persistence.Context;
@@ -8,6 +9,7 @@ using Microsoft.Win32.SafeHandles;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace DeskVault.Infrastructure.Restore;
 
@@ -308,10 +310,62 @@ public sealed partial class VaultRestoreCandidateStager
     /// <exception cref="OperationCanceledException">
     /// Thrown when cancellation prevents successful staging.
     /// </exception>
-    public async Task<VaultRestoreCandidate> StageAsync(
+    public Task<VaultRestoreCandidate> StageAsync(
         string backupDirectory,
         Guid candidateDirectoryId,
         CancellationToken cancellationToken = default)
+    {
+        return StageAsync(
+            backupDirectory,
+            candidateDirectoryId,
+            cancellationToken,
+            progress: null);
+    }
+
+    /// <summary>
+    /// Validates a backup set and stages a complete, migrated and verified
+    /// candidate vault without modifying canonical vault components, while
+    /// reporting meaningful restore-stage progress.
+    /// </summary>
+    /// <param name="backupDirectory">
+    /// The directory containing the backup manifest and declared components.
+    /// </param>
+    /// <param name="candidateDirectoryId">
+    /// The non-empty identity used to derive the candidate directory.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// The token used to cancel validation, copying, migration or verification.
+    /// </param>
+    /// <param name="progress">
+    /// The optional observer receiving safe restore-stage notifications.
+    /// </param>
+    /// <returns>
+    /// A non-authoritative candidate whose database, protected keys and
+    /// encrypted document artifacts have passed staging verification.
+    /// </returns>
+    /// <exception cref="ArgumentException">
+    /// Thrown when the backup directory or candidate identity is invalid.
+    /// </exception>
+    /// <exception cref="InvalidDataException">
+    /// Thrown when the backup set or candidate contents are invalid.
+    /// </exception>
+    /// <exception cref="UnsupportedVaultBackupRecoveryTargetException">
+    /// Thrown when the backup declares an unsupported recovery target.
+    /// </exception>
+    /// <exception cref="CryptographicException">
+    /// Thrown when key recovery or encrypted document authentication fails.
+    /// </exception>
+    /// <exception cref="IOException">
+    /// Thrown when a required filesystem operation fails.
+    /// </exception>
+    /// <exception cref="OperationCanceledException">
+    /// Thrown when cancellation prevents successful staging.
+    /// </exception>
+    public async Task<VaultRestoreCandidate> StageAsync(
+        string backupDirectory,
+        Guid candidateDirectoryId,
+        CancellationToken cancellationToken,
+        IProgress<RestoreVaultProgress>? progress)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(
             backupDirectory);
@@ -338,11 +392,23 @@ public sealed partial class VaultRestoreCandidateStager
                 sourceBackupDirectory,
                 VaultBackupStagedSetValidator.ManifestFileName);
 
+        VaultOperationProgressReporter.ReportSafely(
+            progress,
+            new RestoreVaultProgress(
+                RestoreVaultProgressStage.ValidatingBackup,
+                canCancel: true),
+            _logger,
+            operationName: "Vault restore",
+            stageName: nameof(RestoreVaultProgressStage.ValidatingBackup));
+
         byte[] serializedManifest =
             await ReadBoundedFileAsync(
                 sourceManifestPath,
                 MaximumManifestBytes,
                 cancellationToken).ConfigureAwait(false);
+
+        EnsureSupportedRecoveryTarget(
+            serializedManifest);
 
         // This validates the source manifest, exact directory inventory,
         // component sizes, SHA-256 digests and reparse-point boundary.
@@ -527,6 +593,15 @@ public sealed partial class VaultRestoreCandidateStager
 
                 cancellationToken.ThrowIfCancellationRequested();
 
+                VaultOperationProgressReporter.ReportSafely(
+                    progress,
+                    new RestoreVaultProgress(
+                        RestoreVaultProgressStage.RecoveringKeys,
+                        canCancel: true),
+                    _logger,
+                    operationName: "Vault restore",
+                    stageName: nameof(RestoreVaultProgressStage.RecoveringKeys));
+
                 // Recovery is the only permitted source of the existing keys.
                 // No provisioning or canonical key retrieval fallback is used.
                 recoveredKeys =
@@ -554,6 +629,17 @@ public sealed partial class VaultRestoreCandidateStager
             using (recoveredKeys)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+
+                // Key recovery has completed. Candidate database initialization,
+                // migrated-inventory validation and encrypted-document verification follow.
+                VaultOperationProgressReporter.ReportSafely(
+                    progress,
+                    new RestoreVaultProgress(
+                        RestoreVaultProgressStage.ValidatingBackup,
+                        canCancel: true),
+                    _logger,
+                    operationName: "Vault restore",
+                    stageName: nameof(RestoreVaultProgressStage.ValidatingBackup));
 
                 // Reuse the supported database initializer so candidate
                 // restores receive the same migrations and lifecycle backfills
@@ -589,7 +675,8 @@ public sealed partial class VaultRestoreCandidateStager
                     manifest,
                     candidateDocumentHashes,
                     recoveredKeys.DocumentKey,
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken,
+                    progress).ConfigureAwait(false);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -647,6 +734,74 @@ public sealed partial class VaultRestoreCandidateStager
                     _logger.LogWarning(
                         "The operation-owned empty restore staging directory could not be safely removed.");
                 }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Detects a readable recovery-target declaration that is not supported
+    /// by the current restore implementation.
+    /// </summary>
+    /// <param name="serializedManifest">
+    /// The bounded UTF-8 manifest bytes read from the selected backup.
+    /// </param>
+    /// <exception cref="InvalidDataException">
+    /// Thrown when the manifest JSON itself is malformed.
+    /// </exception>
+    /// <exception cref="UnsupportedVaultBackupRecoveryTargetException">
+    /// Thrown when a string recovery-target declaration is not supported.
+    /// </exception>
+    private static void EnsureSupportedRecoveryTarget(
+        ReadOnlyMemory<byte> serializedManifest)
+    {
+        JsonDocument manifestDocument;
+
+        try
+        {
+            manifestDocument =
+                JsonDocument.Parse(
+                    serializedManifest,
+                    new JsonDocumentOptions
+                    {
+                        AllowTrailingCommas = false,
+                        CommentHandling = JsonCommentHandling.Disallow,
+                        MaxDepth = 64
+                    });
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidDataException(
+                "The vault backup manifest is invalid.",
+                exception);
+        }
+
+        using (manifestDocument)
+        {
+            JsonElement root =
+                manifestDocument.RootElement;
+
+            // Let the strict manifest deserializer classify an invalid root,
+            // missing property or invalid property type as malformed backup data.
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty(
+                    "recoveryTarget",
+                    out JsonElement recoveryTarget) ||
+                recoveryTarget.ValueKind != JsonValueKind.String)
+            {
+                return;
+            }
+
+            string supportedRecoveryTarget =
+                JsonNamingPolicy.CamelCase.ConvertName(
+                    nameof(
+                        VaultBackupRecoveryTargetKind.OriginalWindowsDpapiCurrentUser));
+
+            if (!string.Equals(
+                    recoveryTarget.GetString(),
+                    supportedRecoveryTarget,
+                    StringComparison.Ordinal))
+            {
+                throw new UnsupportedVaultBackupRecoveryTargetException();
             }
         }
     }
@@ -1572,7 +1727,8 @@ public sealed partial class VaultRestoreCandidateStager
         VaultBackupManifest manifest,
         Dictionary<Guid, string> candidateDocumentHashes,
         EncryptionKeyMaterial documentKey,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IProgress<RestoreVaultProgress>? progress = null)
     {
         var documentKeyService =
             new RecoveredDocumentEncryptionKeyService(
@@ -1586,10 +1742,25 @@ public sealed partial class VaultRestoreCandidateStager
                 documentKeyService,
                 _documentEncryptionLogger);
 
-        foreach (VaultBackupComponentDescriptor component
-                 in manifest.Components.Where(
-                     component =>
-                         component.Kind == VaultBackupComponentKind.DocumentArtifact))
+        VaultBackupComponentDescriptor[] documentComponents =
+            [.. manifest.Components.Where(
+                component =>
+                    component.Kind == VaultBackupComponentKind.DocumentArtifact)];
+
+        VaultOperationProgressReporter.ReportSafely(
+            progress,
+            new RestoreVaultProgress(
+                RestoreVaultProgressStage.ValidatingBackup,
+                canCancel: true,
+                completedDocuments: 0,
+                totalDocuments: documentComponents.Length),
+            _logger,
+            operationName: "Vault restore",
+            stageName: "document-artifact.verify");
+
+        int completedDocuments = 0;
+
+        foreach (VaultBackupComponentDescriptor component in documentComponents)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -1699,6 +1870,20 @@ public sealed partial class VaultRestoreCandidateStager
                 CryptographicOperations.ZeroMemory(
                     expectedPlaintextHashBytes);
             }
+
+            // Report only after both digest buffers have been cleared and the
+            // candidate database hash has been matched successfully.
+            completedDocuments++;
+            VaultOperationProgressReporter.ReportSafely(
+                progress,
+                new RestoreVaultProgress(
+                    RestoreVaultProgressStage.ValidatingBackup,
+                    canCancel: true,
+                    completedDocuments: completedDocuments,
+                    totalDocuments: documentComponents.Length),
+                _logger,
+                operationName: "Vault restore",
+                stageName: "document-artifact.verify");
         }
     }
 
@@ -2302,6 +2487,30 @@ public sealed partial class VaultRestoreCandidateStager
         }
     }
 
+    /// <summary>
+    /// Opens a Windows file handle using the requested access, sharing, creation, and file attributes.
+    /// </summary>
+    /// <param name="fileName">
+    /// The path of the file or directory to open.
+    /// </param>
+    /// <param name="desiredAccess">
+    /// The requested access rights.
+    /// </param>
+    /// <param name="shareMode">
+    /// The permitted sharing modes.
+    /// </param>
+    /// <param name="securityAttributes">
+    /// The optional native security-attributes pointer.
+    /// </param>
+    /// <param name="creationDisposition">
+    /// The requested creation or open behavior.
+    /// </param>
+    /// <param name="flagsAndAttributes">
+    /// The file attributes and handle flags.
+    /// </param>
+    /// <param name="templateFile">
+    /// An optional template-file handle.
+    /// </param>
     [LibraryImport(
         "kernel32.dll",
         EntryPoint = "CreateFileW",
@@ -2316,6 +2525,24 @@ public sealed partial class VaultRestoreCandidateStager
         uint flagsAndAttributes,
         nint templateFile);
 
+    /// <summary>
+    /// Retrieves the requested metadata for an already-open Windows file handle.
+    /// </summary>
+    /// <param name="fileHandle">
+    /// The handle identifying the file or directory.
+    /// </param>
+    /// <param name="fileInformationClass">
+    /// The Win32 information class to retrieve.
+    /// </param>
+    /// <param name="fileInformation">
+    /// Receives the requested file-attribute and reparse-tag information.
+    /// </param>
+    /// <param name="bufferSize">
+    /// The size of the output structure in bytes.
+    /// </param>
+    /// <returns>
+    /// true when the metadata query succeeds; otherwise false.
+    /// </returns>
     [LibraryImport(
         "kernel32.dll",
         EntryPoint = "GetFileInformationByHandleEx",
@@ -2327,6 +2554,18 @@ public sealed partial class VaultRestoreCandidateStager
         out FileAttributeTagInformation fileInformation,
         uint bufferSize);
 
+    /// <summary>
+    /// Creates a directory using the supplied Win32 security attributes.
+    /// </summary>
+    /// <param name="directoryPath">
+    /// The full path of the directory to create.
+    /// </param>
+    /// <param name="securityAttributes">
+    /// The optional native security-attributes pointer.
+    /// </param>
+    /// <returns>
+    /// true when the directory is created; otherwise false.
+    /// </returns>
     [LibraryImport(
         "kernel32.dll",
         EntryPoint = "CreateDirectoryW",

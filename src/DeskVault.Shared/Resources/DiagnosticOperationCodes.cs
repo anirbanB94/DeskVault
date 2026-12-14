@@ -14,6 +14,9 @@ public static class DiagnosticOperationCodes
     public const string VaultKeyRecoveryFailure =
         "vault-key-recovery.operation-failure";
 
+    public const string VaultRestoreOperationFailure =
+        "vault-restore.operation-failure";
+
     public const string VaultBackupInvalidSourceState =
         "vault-backup.invalid-source-state";
 

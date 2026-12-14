@@ -41,8 +41,23 @@ partial class MainForm
     private ToolStripStatusLabel documentsCountLabel;
     private ToolStripStatusLabel workspaceCountSeparatorLabel;
     private ToolStripStatusLabel workspacesCountLabel;
+    /// <summary>Hosts the application's top-level main-menu commands.</summary>
+    private MenuStrip mainMenuStrip;
+    /// <summary>Groups vault operations and provides an extension point for future operations.</summary>
+    private ToolStripMenuItem operationsMenuItem;
+    /// <summary>Starts creation of a complete encrypted vault backup.</summary>
+    private ToolStripMenuItem backupVaultMenuItem;
+    /// <summary>Starts restoration from a selected complete vault backup.</summary>
+    private ToolStripMenuItem restoreVaultMenuItem;
+
     private ToolStripButton unlockButton;
 
+    /// <summary>
+    /// Releases the resources owned by the main form.
+    /// </summary>
+    /// <param name="disposing">
+    /// true to dispose managed resources; otherwise false.
+    /// </param>
     protected override void Dispose(bool disposing)
     {
         if (disposing && components != null)
@@ -55,6 +70,9 @@ partial class MainForm
 
     #region Windows Form Designer generated code
 
+    /// <summary>
+    /// Creates and configures the main form controls and their designer-owned layout.
+    /// </summary>
     private void InitializeComponent()
     {
         var dataGridViewCellStyle1 = new DataGridViewCellStyle();
@@ -108,6 +126,11 @@ partial class MainForm
         documentsCountLabel = new ToolStripStatusLabel();
         workspaceCountSeparatorLabel = new ToolStripStatusLabel();
         workspacesCountLabel = new ToolStripStatusLabel();
+        mainMenuStrip = new MenuStrip();
+        operationsMenuItem = new ToolStripMenuItem();
+        backupVaultMenuItem = new ToolStripMenuItem();
+        restoreVaultMenuItem = new ToolStripMenuItem();
+
         unlockButton = new ToolStripButton();
         headerPanel.SuspendLayout();
         searchPanel.SuspendLayout();
@@ -122,6 +145,7 @@ partial class MainForm
         ((System.ComponentModel.ISupportInitialize)workspaceGridView).BeginInit();
         workspacesHeaderPanel.SuspendLayout();
         workspaceActionPanel.SuspendLayout();
+        mainMenuStrip.SuspendLayout();
         statusStrip.SuspendLayout();
         SuspendLayout();
         //
@@ -575,6 +599,39 @@ partial class MainForm
         workspacesTitleLabel.Text = UiMessages.Workspaces;
         workspacesTitleLabel.TextAlign = ContentAlignment.MiddleLeft;
         //
+        // mainMenuStrip
+        //
+        mainMenuStrip.Dock = DockStyle.Top;
+        mainMenuStrip.Font = new Font("Segoe UI", 9F);
+        mainMenuStrip.GripStyle = ToolStripGripStyle.Hidden;
+        mainMenuStrip.Items.AddRange(new ToolStripItem[] { operationsMenuItem });
+        mainMenuStrip.Location = new Point(0, 0);
+        mainMenuStrip.Name = "mainMenuStrip";
+        mainMenuStrip.Padding = new Padding(6, 2, 0, 2);
+        mainMenuStrip.TabIndex = 2;
+        //
+        // operationsMenuItem
+        //
+        // Keep the two vault commands together as sibling menu items. Future
+        // application operations can be appended without changing this grouping.
+        operationsMenuItem.DropDownItems.AddRange(new ToolStripItem[] { backupVaultMenuItem, restoreVaultMenuItem });
+        operationsMenuItem.Name = "operationsMenuItem";
+        operationsMenuItem.Text = UiMessages.OperationsMenu;
+        //
+        // backupVaultMenuItem
+        //
+        backupVaultMenuItem.Enabled = false;
+        backupVaultMenuItem.Name = "backupVaultMenuItem";
+        backupVaultMenuItem.Text = UiMessages.CreateVaultBackupButton;
+        backupVaultMenuItem.ToolTipText = UiMessages.VaultBackupButtonToolTip;
+        //
+        // restoreVaultMenuItem
+        //
+        restoreVaultMenuItem.Enabled = false;
+        restoreVaultMenuItem.Name = "restoreVaultMenuItem";
+        restoreVaultMenuItem.Text = UiMessages.RestoreVaultButton;
+        restoreVaultMenuItem.ToolTipText = UiMessages.VaultRestoreButtonToolTip;
+        //
         // statusStrip
         //
         statusStrip.ImageScalingSize = new Size(20, 20);
@@ -584,7 +641,7 @@ partial class MainForm
         statusStrip.Padding = new Padding(10, 0, 10, 0);
         statusStrip.Size = new Size(1950, 42);
         statusStrip.SizingGrip = false;
-        statusStrip.TabIndex = 2;
+        statusStrip.TabIndex = 3;
         //
         // statusLabel
         //
@@ -614,6 +671,9 @@ partial class MainForm
         workspacesCountLabel.Size = new Size(0, 32);
         workspacesCountLabel.Text = string.Format(UiMessages.WorkspacesCount, 0);
         workspacesCountLabel.TextAlign = ContentAlignment.MiddleRight;
+
+
+
         //
         // unlockButton
         //
@@ -637,8 +697,10 @@ partial class MainForm
         AutoScaleMode = AutoScaleMode.Font;
         BackColor = SystemColors.Control;
         ClientSize = new Size(1950, 1257);
+        MainMenuStrip = mainMenuStrip;
         Controls.Add(contentPanel);
         Controls.Add(headerPanel);
+        Controls.Add(mainMenuStrip);
         Controls.Add(statusStrip);
         Margin = new Padding(4);
         MinimumSize = new Size(1422, 876);
@@ -660,6 +722,8 @@ partial class MainForm
         workspacesHeaderPanel.ResumeLayout(false);
         workspacesHeaderPanel.PerformLayout();
         workspaceActionPanel.ResumeLayout(false);
+        mainMenuStrip.ResumeLayout(false);
+        mainMenuStrip.PerformLayout();
         statusStrip.ResumeLayout(false);
         statusStrip.PerformLayout();
         ResumeLayout(false);

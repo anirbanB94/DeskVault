@@ -7,13 +7,19 @@ namespace DeskVault.Application.Tests;
 
 /// <summary>
 /// Verifies the Application vault-backup command, service delegation,
-/// cancellation handling and dependency-injection registration.
+/// progress forwarding, cancellation handling and dependency-injection registration.
 /// </summary>
 public sealed class CreateVaultBackupHandlerTests
 {
+    /// <summary>
+    /// Identifies the parent directory used by the backup-handler tests.
+    /// </summary>
     private const string DestinationDirectory =
         @"C:\DeskVaultBackups";
 
+    /// <summary>
+    /// Identifies the representative published backup directory used by tests.
+    /// </summary>
     private const string PublishedBackupDirectory =
         @"C:\DeskVaultBackups\DeskVaultBackup-Test";
 
@@ -71,6 +77,61 @@ public sealed class CreateVaultBackupHandlerTests
             service => service.CreateAsync(
                 DestinationDirectory,
                 cancellationToken),
+            Times.Once);
+    }
+
+    /// <summary>
+    /// Verifies that a supplied progress observer is forwarded to
+    /// the progress-aware backup-service overload.
+    /// </summary>
+    [Fact]
+    public async Task HandleAsync_WhenProgressIsSupplied_ForwardsProgressToBackupService()
+    {
+        // Arrange
+        var serviceMock =
+            new Mock<IVaultBackupService>(
+                MockBehavior.Strict);
+
+        var progressMock =
+            new Mock<IProgress<VaultBackupProgress>>(
+                MockBehavior.Strict);
+
+        CreateVaultBackupResult expectedResult =
+            CreateResult(
+                CreateVaultBackupResultStatus.Completed);
+
+        CancellationToken cancellationToken =
+            TestContext.Current.CancellationToken;
+
+        serviceMock
+            .Setup(service => service.CreateAsync(
+                DestinationDirectory,
+                cancellationToken,
+                progressMock.Object))
+            .ReturnsAsync(expectedResult);
+
+        CreateVaultBackupHandler handler =
+            CreateHandler(serviceMock);
+
+        var command =
+            new CreateVaultBackupCommand(
+                DestinationDirectory);
+
+        // Act
+        CreateVaultBackupResult result =
+            await handler.HandleAsync(
+                command,
+                cancellationToken,
+                progressMock.Object);
+
+        // Assert
+        Assert.Same(expectedResult, result);
+
+        serviceMock.Verify(
+            service => service.CreateAsync(
+                DestinationDirectory,
+                cancellationToken,
+                progressMock.Object),
             Times.Once);
     }
 
@@ -336,6 +397,12 @@ public sealed class CreateVaultBackupHandlerTests
     /// <summary>
     /// Creates a handler using the supplied mocked backup service.
     /// </summary>
+    /// <param name="serviceMock">
+    /// The strict mock representing the backup-service boundary.
+    /// </param>
+    /// <returns>
+    /// A handler using the mocked service.
+    /// </returns>
     private static CreateVaultBackupHandler CreateHandler(
         Mock<IVaultBackupService> serviceMock)
     {
@@ -346,6 +413,12 @@ public sealed class CreateVaultBackupHandlerTests
     /// <summary>
     /// Creates a representative result for each supported service outcome.
     /// </summary>
+    /// <param name="status">
+    /// The result status to construct.
+    /// </param>
+    /// <returns>
+    /// A result representing the requested status.
+    /// </returns>
     private static CreateVaultBackupResult CreateResult(
         CreateVaultBackupResultStatus status)
     {

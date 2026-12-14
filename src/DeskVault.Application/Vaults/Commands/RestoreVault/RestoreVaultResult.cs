@@ -8,20 +8,29 @@ namespace DeskVault.Application.Vaults.Commands.RestoreVault;
 /// the identity of the backup involved in a completed restoration,
 /// rollback or recovery-required outcome.
 ///
-/// Failure descriptions are deliberately generic and must not expose
-/// raw exceptions, document content, protected key material, journal
-/// contents or unnecessary local filesystem paths.
+/// Failure descriptions and failure reasons are deliberately generic
+/// and must not expose raw exceptions, document content, protected key
+/// material, journal contents or unnecessary local filesystem paths.
 /// </remarks>
 public sealed record RestoreVaultResult
 {
+    /// <summary>
+    /// Initializes an immutable restore result.
+    /// </summary>
+    /// <param name="status">The outcome of the restore operation.</param>
+    /// <param name="backupId">The established backup identity, when available.</param>
+    /// <param name="message">The safe outcome description.</param>
+    /// <param name="failureReason">The safe reason for a rejected request.</param>
     private RestoreVaultResult(
         RestoreVaultResultStatus status,
         Guid? backupId,
-        string message)
+        string message,
+        RestoreVaultFailureReason failureReason)
     {
         Status = status;
         BackupId = backupId;
         Message = message;
+        FailureReason = failureReason;
     }
 
     /// <summary>
@@ -39,6 +48,15 @@ public sealed record RestoreVaultResult
     /// Gets a safe description of the restore operation outcome.
     /// </summary>
     public string Message { get; }
+
+    /// <summary>
+    /// Gets the safe reason associated with a rejected restore request.
+    /// </summary>
+    /// <remarks>
+    /// This property is <see cref="RestoreVaultFailureReason.None"/>
+    /// for every result other than <see cref="RestoreVaultResultStatus.Rejected"/>.
+    /// </remarks>
+    public RestoreVaultFailureReason FailureReason { get; }
 
     /// <summary>
     /// Creates a successful result for a fully validated and promoted vault.
@@ -65,21 +83,43 @@ public sealed record RestoreVaultResult
         return new RestoreVaultResult(
             RestoreVaultResultStatus.Completed,
             backupId,
-            "Vault restoration completed and the restored state was verified.");
+            "Vault restoration completed and the restored state was verified.",
+            RestoreVaultFailureReason.None);
     }
 
     /// <summary>
     /// Creates a result representing a rejected backup or recovery prerequisite.
     /// </summary>
+    /// <param name="failureReason">
+    /// The safe reason why the selected backup or its recovery prerequisites
+    /// were rejected. The default preserves the existing generic rejection
+    /// behavior for callers that do not yet provide a more specific reason.
+    /// </param>
     /// <returns>
     /// The rejected restore result.
     /// </returns>
-    public static RestoreVaultResult Rejected()
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when <paramref name="failureReason"/> is not a supported
+    /// rejection reason.
+    /// </exception>
+    public static RestoreVaultResult Rejected(
+        RestoreVaultFailureReason failureReason =
+            RestoreVaultFailureReason.InvalidOrIncompleteBackup)
     {
+        if (!Enum.IsDefined(failureReason) ||
+            failureReason == RestoreVaultFailureReason.None)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(failureReason),
+                failureReason,
+                "A rejected restore result requires a supported failure reason.");
+        }
+
         return new RestoreVaultResult(
             RestoreVaultResultStatus.Rejected,
             null,
-            "The selected backup or its recovery prerequisites are not supported.");
+            "The selected backup or its recovery prerequisites are not supported.",
+            failureReason);
     }
 
     /// <summary>
@@ -93,7 +133,8 @@ public sealed record RestoreVaultResult
         return new RestoreVaultResult(
             RestoreVaultResultStatus.ActiveSessionsRemain,
             null,
-            "Vault restoration cannot proceed while active DeskVault sessions remain.");
+            "Vault restoration cannot proceed while active DeskVault sessions remain.",
+            RestoreVaultFailureReason.None);
     }
 
     /// <summary>
@@ -107,7 +148,8 @@ public sealed record RestoreVaultResult
         return new RestoreVaultResult(
             RestoreVaultResultStatus.Cancelled,
             null,
-            "Vault restoration was cancelled.");
+            "Vault restoration was cancelled.",
+            RestoreVaultFailureReason.None);
     }
 
     /// <summary>
@@ -121,7 +163,8 @@ public sealed record RestoreVaultResult
         return new RestoreVaultResult(
             RestoreVaultResultStatus.Failed,
             null,
-            "A required operation prevented successful vault restoration.");
+            "A required operation prevented successful vault restoration.",
+            RestoreVaultFailureReason.None);
     }
 
     /// <summary>
@@ -140,7 +183,8 @@ public sealed record RestoreVaultResult
         return new RestoreVaultResult(
             RestoreVaultResultStatus.RolledBack,
             backupId,
-            "Vault restoration failed, but the previous vault was successfully restored and verified.");
+            "Vault restoration failed, but the previous vault was successfully restored and verified.",
+            RestoreVaultFailureReason.None);
     }
 
     /// <summary>
@@ -158,6 +202,7 @@ public sealed record RestoreVaultResult
         return new RestoreVaultResult(
             RestoreVaultResultStatus.RecoveryRequired,
             backupId,
-            "Vault recovery is required before normal vault access can resume.");
+            "Vault recovery is required before normal vault access can resume.",
+            RestoreVaultFailureReason.None);
     }
 }

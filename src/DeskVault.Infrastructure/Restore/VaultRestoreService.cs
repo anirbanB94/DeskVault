@@ -1,5 +1,7 @@
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Vaults.Commands.RestoreVault;
+using DeskVault.Infrastructure.Services;
+using DeskVault.Shared.Resources;
 using Microsoft.Extensions.Logging;
 using System.ComponentModel;
 using System.Runtime.ExceptionServices;
@@ -91,9 +93,21 @@ internal sealed class VaultRestoreService : IVaultRestoreService
     }
 
     /// <inheritdoc />
-    public async Task<RestoreVaultResult> RestoreAsync(
+    public Task<RestoreVaultResult> RestoreAsync(
         string backupDirectory,
         CancellationToken cancellationToken = default)
+    {
+        return RestoreAsync(
+            backupDirectory,
+            cancellationToken,
+            progress: null);
+    }
+
+    /// <inheritdoc />
+    public async Task<RestoreVaultResult> RestoreAsync(
+        string backupDirectory,
+        CancellationToken cancellationToken,
+        IProgress<RestoreVaultProgress>? progress)
     {
         if (string.IsNullOrWhiteSpace(backupDirectory))
         {
@@ -111,7 +125,8 @@ internal sealed class VaultRestoreService : IVaultRestoreService
             preparedOperation =
                 await _operationPreparer.PrepareAsync(
                     backupDirectory,
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken,
+                    progress).ConfigureAwait(false);
 
             if (preparedOperation is null)
             {
@@ -120,7 +135,8 @@ internal sealed class VaultRestoreService : IVaultRestoreService
 
             return await ExecutePreparedRestoreAsync(
                 preparedOperation,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                progress).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -129,12 +145,13 @@ internal sealed class VaultRestoreService : IVaultRestoreService
             // cleaning any candidate directories it created.
             if (preparedOperation is null)
             {
-                return MapPreparationFailure(exception);
+                return MapPreparationFailureAndLog(exception);
             }
 
             return await ResolvePreparedOperationFailureAsync(
                 preparedOperation,
-                exception).ConfigureAwait(false);
+                exception,
+                progress).ConfigureAwait(false);
         }
         finally
         {
@@ -143,7 +160,19 @@ internal sealed class VaultRestoreService : IVaultRestoreService
                 // The prepared operation owns the exclusive maintenance
                 // lease. Release it only after a terminal journal state has
                 // been established or recovery has been required.
-                await preparedOperation.DisposeAsync().ConfigureAwait(false);
+                try
+                {
+                    await preparedOperation.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    LogRestoreFailure(
+                        LogLevel.Error,
+                        exception,
+                        "restore.release-maintenance-lease");
+
+                    throw;
+                }
             }
         }
     }
@@ -169,8 +198,18 @@ internal sealed class VaultRestoreService : IVaultRestoreService
     /// </exception>
     private async Task<RestoreVaultResult> ExecutePreparedRestoreAsync(
         VaultRestorePreparedOperation preparedOperation,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IProgress<RestoreVaultProgress>? progress)
     {
+        VaultOperationProgressReporter.ReportSafely(
+            progress,
+            new RestoreVaultProgress(
+                RestoreVaultProgressStage.PromotingComponents,
+                canCancel: true),
+            _logger,
+            operationName: "Vault restore",
+            stageName: nameof(RestoreVaultProgressStage.PromotingComponents));
+
         VaultRestoreJournal currentJournal =
             await _promotionCoordinator.PromoteAsync(
                 preparedOperation.Journal,
@@ -191,6 +230,15 @@ internal sealed class VaultRestoreService : IVaultRestoreService
                 VaultRestoreJournalPhase.PostPromotionVerificationStarted,
                 cancellationToken).ConfigureAwait(false);
 
+        VaultOperationProgressReporter.ReportSafely(
+            progress,
+            new RestoreVaultProgress(
+                RestoreVaultProgressStage.VerifyingRestoredVault,
+                canCancel: true),
+            _logger,
+            operationName: "Vault restore",
+            stageName: nameof(RestoreVaultProgressStage.VerifyingRestoredVault));
+
         await _postPromotionVerifier.VerifyAsync(
             currentJournal,
             preparedOperation.RequestedCandidate,
@@ -208,6 +256,15 @@ internal sealed class VaultRestoreService : IVaultRestoreService
         // Once post-promotion verification has passed and its result is
         // durable, commit must not be abandoned because a late cancellation
         // arrived between verification and the terminal journal write.
+        VaultOperationProgressReporter.ReportSafely(
+            progress,
+            new RestoreVaultProgress(
+                RestoreVaultProgressStage.CommittingRestore,
+                canCancel: false),
+            _logger,
+            operationName: "Vault restore",
+            stageName: nameof(RestoreVaultProgressStage.CommittingRestore));
+
         currentJournal =
             await AdvanceJournalAsync(
                 currentJournal,
@@ -244,10 +301,12 @@ internal sealed class VaultRestoreService : IVaultRestoreService
     /// </returns>
     private async Task<RestoreVaultResult> ResolvePreparedOperationFailureAsync(
         VaultRestorePreparedOperation preparedOperation,
-        Exception originalFailure)
+        Exception originalFailure,
+        IProgress<RestoreVaultProgress>? progress)
     {
         Guid requestedBackupId =
             preparedOperation.Journal.RequestedBackupId;
+
 
         VaultRestoreJournal? currentJournal;
 
@@ -259,8 +318,18 @@ internal sealed class VaultRestoreService : IVaultRestoreService
                 await _journalStore.ReadAsync(
                     CancellationToken.None).ConfigureAwait(false);
         }
-        catch
+        catch (Exception journalReadException)
         {
+            LogOriginalRestoreFailure(
+                originalFailure,
+                LogLevel.Error,
+                "restore.execute");
+
+            LogRestoreFailure(
+                LogLevel.Error,
+                journalReadException,
+                "restore.recovery.read-journal");
+
             return RestoreVaultResult.RecoveryRequired(
                 requestedBackupId);
         }
@@ -269,6 +338,16 @@ internal sealed class VaultRestoreService : IVaultRestoreService
             currentJournal.OperationId !=
                 preparedOperation.Journal.OperationId)
         {
+            LogOriginalRestoreFailure(
+                originalFailure,
+                LogLevel.Error,
+                "restore.execute");
+
+            LogRestoreFailure(
+                LogLevel.Error,
+                "InvalidOrMismatchedJournal",
+                "restore.recovery.validate-journal");
+
             return RestoreVaultResult.RecoveryRequired(
                 requestedBackupId);
         }
@@ -276,6 +355,11 @@ internal sealed class VaultRestoreService : IVaultRestoreService
         if (currentJournal.Phase ==
             VaultRestoreJournalPhase.Committed)
         {
+            LogOriginalRestoreFailure(
+                originalFailure,
+                LogLevel.Warning,
+                "restore.recovery.confirm-committed");
+
             await TryExecuteTerminalCleanupAsync(
                 currentJournal).ConfigureAwait(false);
 
@@ -286,6 +370,11 @@ internal sealed class VaultRestoreService : IVaultRestoreService
         if (currentJournal.Phase ==
             VaultRestoreJournalPhase.RolledBack)
         {
+            LogOriginalRestoreFailure(
+                originalFailure,
+                LogLevel.Error,
+                "restore.execute");
+
             await TryExecuteTerminalCleanupAsync(
                 currentJournal).ConfigureAwait(false);
 
@@ -298,6 +387,18 @@ internal sealed class VaultRestoreService : IVaultRestoreService
             currentJournal.Phase !=
             VaultRestoreJournalPhase.Prepared;
 
+        if (promotionHadStarted)
+        {
+            VaultOperationProgressReporter.ReportSafely(
+                progress,
+                new RestoreVaultProgress(
+                    RestoreVaultProgressStage.RollingBack,
+                    canCancel: false),
+                _logger,
+                operationName: "Vault restore",
+                stageName: nameof(RestoreVaultProgressStage.RollingBack));
+        }
+
         try
         {
             // Rollback is a safety operation. It must not be interrupted
@@ -308,8 +409,18 @@ internal sealed class VaultRestoreService : IVaultRestoreService
                 preparedOperation.PreviousCandidate,
                 CancellationToken.None).ConfigureAwait(false);
         }
-        catch
+        catch (Exception rollbackException)
         {
+            LogOriginalRestoreFailure(
+                originalFailure,
+                LogLevel.Error,
+                "restore.execute");
+
+            LogRestoreFailure(
+                LogLevel.Error,
+                rollbackException,
+                "restore.rollback");
+
             // A failed rollback cannot establish that the previous vault
             // remains authoritative. Keep the caller on the recovery-required
             // path without exposing internal rollback diagnostics.
@@ -325,8 +436,18 @@ internal sealed class VaultRestoreService : IVaultRestoreService
                 await _journalStore.ReadAsync(
                     CancellationToken.None).ConfigureAwait(false);
         }
-        catch
+        catch (Exception terminalJournalReadException)
         {
+            LogOriginalRestoreFailure(
+                originalFailure,
+                LogLevel.Error,
+                "restore.execute");
+
+            LogRestoreFailure(
+                LogLevel.Error,
+                terminalJournalReadException,
+                "restore.recovery.read-terminal-journal");
+
             return RestoreVaultResult.RecoveryRequired(
                 requestedBackupId);
         }
@@ -335,6 +456,16 @@ internal sealed class VaultRestoreService : IVaultRestoreService
             terminalJournal.OperationId !=
                 preparedOperation.Journal.OperationId)
         {
+            LogOriginalRestoreFailure(
+                originalFailure,
+                LogLevel.Error,
+                "restore.execute");
+
+            LogRestoreFailure(
+                LogLevel.Error,
+                "InvalidOrMismatchedTerminalJournal",
+                "restore.recovery.validate-terminal-journal");
+
             return RestoreVaultResult.RecoveryRequired(
                 requestedBackupId);
         }
@@ -342,6 +473,11 @@ internal sealed class VaultRestoreService : IVaultRestoreService
         if (terminalJournal.Phase ==
             VaultRestoreJournalPhase.Committed)
         {
+            LogOriginalRestoreFailure(
+                originalFailure,
+                LogLevel.Warning,
+                "restore.recovery.confirm-committed");
+
             await TryExecuteTerminalCleanupAsync(
                 terminalJournal).ConfigureAwait(false);
 
@@ -352,9 +488,24 @@ internal sealed class VaultRestoreService : IVaultRestoreService
         if (terminalJournal.Phase !=
             VaultRestoreJournalPhase.RolledBack)
         {
+            LogOriginalRestoreFailure(
+                originalFailure,
+                LogLevel.Error,
+                "restore.execute");
+
+            LogRestoreFailure(
+                LogLevel.Error,
+                "UnexpectedTerminalJournalPhase",
+                "restore.recovery.validate-terminal-journal");
+
             return RestoreVaultResult.RecoveryRequired(
                 requestedBackupId);
         }
+
+        LogOriginalRestoreFailure(
+            originalFailure,
+            LogLevel.Error,
+            "restore.execute");
 
         await TryExecuteTerminalCleanupAsync(
             terminalJournal).ConfigureAwait(false);
@@ -445,6 +596,90 @@ internal sealed class VaultRestoreService : IVaultRestoreService
     }
 
     /// <summary>
+    /// Maps and logs a failure raised before the restore operation transfers
+    /// exclusive maintenance ownership to this service.
+    /// </summary>
+    private RestoreVaultResult MapPreparationFailureAndLog(
+        Exception exception)
+    {
+        RestoreVaultResult result =
+            MapPreparationFailure(exception);
+
+        if (result.Status == RestoreVaultResultStatus.Cancelled)
+        {
+            return result;
+        }
+
+        LogRestoreFailure(
+            result.Status == RestoreVaultResultStatus.Rejected
+                ? LogLevel.Warning
+                : LogLevel.Error,
+            exception,
+            "restore.prepare");
+
+        return result;
+    }
+
+    /// <summary>
+    /// Logs an original restore execution failure after its durable outcome
+    /// has been established. Expected cancellation is not an error.
+    /// </summary>
+    private void LogOriginalRestoreFailure(
+        Exception originalFailure,
+        LogLevel level,
+        string restoreStage)
+    {
+        if (originalFailure is OperationCanceledException)
+        {
+            return;
+        }
+
+        LogRestoreFailure(
+            level,
+            originalFailure,
+            restoreStage);
+    }
+
+    /// <summary>
+    /// Logs a restore failure using only controlled diagnostic metadata.
+    /// </summary>
+    private void LogRestoreFailure(
+        LogLevel level,
+        Exception exception,
+        string restoreStage)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+
+        LogRestoreFailure(
+            level,
+            exception.GetType().Name,
+            restoreStage,
+            exception.HResult);
+    }
+
+    /// <summary>
+    /// Logs a restore failure without attaching exception messages or paths.
+    /// </summary>
+    private void LogRestoreFailure(
+        LogLevel level,
+        string failureType,
+        string restoreStage,
+        int? failureHResult = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(failureType);
+        ArgumentException.ThrowIfNullOrWhiteSpace(restoreStage);
+
+        _logger.Log(
+            level,
+            "{SafeMessage} OperationCode={OperationCode} FailureType={FailureType} RestoreStage={RestoreStage} FailureHResult={FailureHResult}.",
+            LogMessages.VaultRestoreOperationFailed,
+            DiagnosticOperationCodes.VaultRestoreOperationFailure,
+            failureType,
+            restoreStage,
+            failureHResult);
+    }
+
+    /// <summary>
     /// Converts failures that occur before a prepared operation is returned
     /// into safe Application-facing result statuses.
     /// </summary>
@@ -461,6 +696,14 @@ internal sealed class VaultRestoreService : IVaultRestoreService
         {
             VaultRestorePreparationRecoveryRequiredException =>
                 RestoreVaultResult.RecoveryRequired(),
+
+            UnsupportedVaultBackupRecoveryTargetException =>
+                RestoreVaultResult.Rejected(
+                    RestoreVaultFailureReason.UnsupportedRecoveryTarget),
+
+            VaultKeyRecoveryPrerequisiteUnavailableException =>
+                RestoreVaultResult.Rejected(
+                    RestoreVaultFailureReason.RecoveryPrerequisiteUnavailable),
 
             OperationCanceledException =>
                 RestoreVaultResult.Cancelled(),

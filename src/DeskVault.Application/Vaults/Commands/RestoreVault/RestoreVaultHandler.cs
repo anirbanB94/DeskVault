@@ -52,9 +52,70 @@ public sealed class RestoreVaultHandler
     /// <exception cref="ArgumentNullException">
     /// Thrown when the supplied command is null.
     /// </exception>
-    public async Task<RestoreVaultResult> HandleAsync(
+    public Task<RestoreVaultResult> HandleAsync(
         RestoreVaultCommand command,
         CancellationToken cancellationToken = default)
+    {
+        return HandleCoreAsync(
+            command,
+            cancellationToken,
+            progress: null);
+    }
+
+    /// <summary>
+    /// Executes a request to restore the current DeskVault vault while
+    /// forwarding operation-stage progress to the restore service.
+    /// </summary>
+    /// <param name="command">
+    /// The restore request containing the published backup directory.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// The token used to cancel the restore operation.
+    /// </param>
+    /// <param name="progress">
+    /// The optional observer receiving safe restore-stage notifications.
+    /// </param>
+    /// <returns>
+    /// The outcome returned by the restore service or the corresponding
+    /// Application-level validation or cancellation result.
+    /// </returns>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when the supplied command is null.
+    /// </exception>
+    public Task<RestoreVaultResult> HandleAsync(
+        RestoreVaultCommand command,
+        CancellationToken cancellationToken,
+        IProgress<RestoreVaultProgress>? progress)
+    {
+        return HandleCoreAsync(
+            command,
+            cancellationToken,
+            progress);
+    }
+
+    /// <summary>
+    /// Performs shared restore-command validation and delegates to the
+    /// appropriate service overload based on progress availability.
+    /// </summary>
+    /// <param name="command">
+    /// The restore request containing the published backup directory.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// The token used to cancel the restore operation.
+    /// </param>
+    /// <param name="progress">
+    /// The optional observer receiving safe restore-stage notifications.
+    /// </param>
+    /// <returns>
+    /// The validated outcome of the restore request.
+    /// </returns>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when the supplied command is null.
+    /// </exception>
+    private async Task<RestoreVaultResult> HandleCoreAsync(
+        RestoreVaultCommand command,
+        CancellationToken cancellationToken,
+        IProgress<RestoreVaultProgress>? progress)
     {
         ArgumentNullException.ThrowIfNull(command);
 
@@ -73,9 +134,19 @@ public sealed class RestoreVaultHandler
 
         try
         {
+            // Preserve the original service call for existing callers.
+            // Only use the progress-aware overload when an observer exists.
+            if (progress is null)
+            {
+                return await _vaultRestoreService.RestoreAsync(
+                    command.BackupDirectory,
+                    cancellationToken);
+            }
+
             return await _vaultRestoreService.RestoreAsync(
                 command.BackupDirectory,
-                cancellationToken);
+                cancellationToken,
+                progress);
         }
         catch (OperationCanceledException)
         {

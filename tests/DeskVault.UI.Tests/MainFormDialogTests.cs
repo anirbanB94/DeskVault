@@ -5,12 +5,15 @@ using DeskVault.Application.Documents.Queries.ListDocuments;
 using DeskVault.Application.Documents.Queries.SearchDocuments;
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Security.Sessions;
+using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
+using DeskVault.Application.Vaults.Commands.RestoreVault;
 using DeskVault.Application.Workspaces.Commands.CloseWorkspace;
 using DeskVault.Application.Workspaces.Commands.CreateWorkspace;
 using DeskVault.Application.Workspaces.Commands.DeleteWorkspace;
 using DeskVault.Application.Workspaces.Commands.OpenWorkspace;
 using DeskVault.Application.Workspaces.Queries.GetWorkspaces;
 using DeskVault.UI.Forms;
+using DeskVault.UI.Hosting;
 using DeskVault.UI.Presenters;
 using DeskVault.UI.Resources;
 using DeskVault.UI.Services.Interfaces;
@@ -21,8 +24,16 @@ using Moq;
 
 namespace DeskVault.UI.Tests;
 
+/// <summary>
+/// Verifies main-window dialog routing is bound to the originating security session and locked-state
+/// presentation.
+/// </summary>
 public sealed class MainFormDialogTests
 {
+    /// <summary>
+    /// Verifies informational, warning, error, and confirmation dialogs use the session-bound dialog
+    /// coordinator.
+    /// </summary>
     [Fact]
     public void ProtectedMessagesAndConfirmations_UseSessionBoundCoordinator()
     {
@@ -94,6 +105,10 @@ public sealed class MainFormDialogTests
         form.Close();
     }
 
+    /// <summary>
+    /// Verifies locked-state presentation exposes reauthentication and a cancelled attempt leaves the
+    /// application locked.
+    /// </summary>
     [Fact]
     public void LockedState_ShowsUnlockAction_AndInvokesReauthenticationDialog()
     {
@@ -116,7 +131,9 @@ public sealed class MainFormDialogTests
             Assert.Single(form.Controls.OfType<StatusStrip>());
 
         ToolStripButton unlockButton =
-            Assert.Single(statusStrip.Items.OfType<ToolStripButton>());
+            Assert.Single(
+                statusStrip.Items.OfType<ToolStripButton>(),
+                item => item.Name == "unlockButton");
 
         Assert.Equal(
             "unlockButton",
@@ -152,6 +169,22 @@ public sealed class MainFormDialogTests
         Assert.False(unlockButton.Available);
     }
 
+    /// <summary>
+    /// Creates a MainForm with the supplied dialog coordinator and optional authentication and workspace
+    /// services.
+    /// </summary>
+    /// <param name="dialogCoordinator">
+    /// The session-bound coordinator used for modal dialogs.
+    /// </param>
+    /// <param name="reauthenticationDialogService">
+    /// The optional service used by the unlock action.
+    /// </param>
+    /// <param name="workspacePresentationManager">
+    /// The optional manager used for workspace presentation.
+    /// </param>
+    /// <returns>
+    /// A configured MainForm instance with isolated test dependencies.
+    /// </returns>
     internal static MainForm CreateMainForm(
         ISessionBoundDialogCoordinator dialogCoordinator,
         IStartupAuthenticationDialogService? reauthenticationDialogService = null,
@@ -290,6 +323,15 @@ public sealed class MainFormDialogTests
 
         var presenterFactory =
             new MainFormPresenterFactory(
+                new CreateVaultBackupHandler(
+                    new Mock<IVaultBackupService>().Object),
+                new RestoreVaultHandler(
+                    new Mock<IVaultRestoreService>().Object),
+                new DeskVaultStartupCoordinator(
+                    securitySession.Object,
+                    _ => Task.CompletedTask,
+                    _ => Task.CompletedTask,
+                    Mock.Of<IVaultActiveUseAdmissionService>()),
                 importDocumentHandler,
                 removeDocumentHandler,
                 listDocumentsHandler,

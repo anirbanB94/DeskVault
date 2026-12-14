@@ -126,9 +126,9 @@ public sealed class WindowsVaultKeyRecoveryService : IVaultKeyRecoveryService
             cancellationToken.ThrowIfCancellationRequested();
 
             documentPayload =
-                _unprotect(documentArtifactCopy)
-                ?? throw new CryptographicException(
-                    "The document encryption key could not be unprotected.");
+                UnprotectProtectedKeyArtifact(
+                    documentArtifactCopy,
+                    keyPurpose: "document");
 
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -145,9 +145,9 @@ public sealed class WindowsVaultKeyRecoveryService : IVaultKeyRecoveryService
             cancellationToken.ThrowIfCancellationRequested();
 
             databasePayload =
-                _unprotect(databaseArtifactCopy)
-                ?? throw new CryptographicException(
-                    "The database encryption key could not be unprotected.");
+                UnprotectProtectedKeyArtifact(
+                    databaseArtifactCopy,
+                    keyPurpose: "database");
 
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -236,6 +236,49 @@ public sealed class WindowsVaultKeyRecoveryService : IVaultKeyRecoveryService
                 ClearBuffer(
                     databaseKey.KeyBytes);
             }
+        }
+    }
+
+    /// <summary>
+    /// Unprotects one protected key artifact and classifies failures raised
+    /// by the unprotection boundary separately from later key-payload validation.
+    /// </summary>
+    /// <param name="protectedArtifact">
+    /// The validated protected artifact bytes.
+    /// </param>
+    /// <param name="keyPurpose">
+    /// The controlled key-purpose label used in the safe exception message.
+    /// </param>
+    /// <returns>
+    /// The unprotected key payload, owned by the calling recovery operation.
+    /// </returns>
+    /// <exception cref="VaultKeyRecoveryPrerequisiteUnavailableException">
+    /// Thrown when the supported unprotection operation fails or returns no payload.
+    /// </exception>
+    private byte[] UnprotectProtectedKeyArtifact(
+        byte[] protectedArtifact,
+        string keyPurpose)
+    {
+        ArgumentNullException.ThrowIfNull(
+            protectedArtifact);
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(
+            keyPurpose);
+
+        try
+        {
+            return _unprotect(protectedArtifact)
+                ?? throw new CryptographicException(
+                    $"The protected {keyPurpose} encryption key could not be unprotected.");
+        }
+        catch (CryptographicException exception)
+        {
+            // Only failures from the actual unprotection delegate receive this
+            // classification. Decode, metadata and vault-identity failures remain
+            // ordinary CryptographicException failures.
+            throw new VaultKeyRecoveryPrerequisiteUnavailableException(
+                $"The protected {keyPurpose} encryption key could not be recovered under the current Windows user context.",
+                exception);
         }
     }
 

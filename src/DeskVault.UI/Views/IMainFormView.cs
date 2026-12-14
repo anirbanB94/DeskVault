@@ -62,6 +62,21 @@ public interface IMainFormView
     event EventHandler DeleteWorkspaceRequested;
 
     /// <summary>
+    /// Occurs when the user requests creation of a vault backup.
+    /// </summary>
+    event EventHandler VaultBackupRequested;
+
+    /// <summary>
+    /// Occurs when the user requests restoration from a published vault backup.
+    /// </summary>
+    event EventHandler VaultRestoreRequested;
+
+    /// <summary>
+    /// Occurs when the user requests cancellation at a supported safe boundary.
+    /// </summary>
+    event EventHandler CancelVaultOperationRequested;
+
+    /// <summary>
     /// Gets the identifier of the currently selected document.
     /// </summary>
     Guid? SelectedDocumentId { get; }
@@ -78,6 +93,23 @@ public interface IMainFormView
     /// The selected file path, or <see langword="null"/> when no file is selected.
     /// </returns>
     string? SelectFileToImport();
+
+    /// <summary>
+    /// Displays a native folder picker for the parent directory in which a
+    /// complete validated backup will be published.
+    /// </summary>
+    /// <returns>
+    /// The selected existing parent directory, or <see langword="null"/> when cancelled.
+    /// </returns>
+    string? SelectVaultBackupDestinationDirectory();
+
+    /// <summary>
+    /// Displays a native folder picker for a complete published vault backup directory.
+    /// </summary>
+    /// <returns>
+    /// The selected backup directory, or <see langword="null"/> when cancelled.
+    /// </returns>
+    string? SelectVaultRestoreBackupDirectory();
 
     /// <summary>
     /// Gets the current search text.
@@ -194,6 +226,74 @@ public interface IMainFormView
     void SetStatus(string message);
 
     /// <summary>
+    /// Enables or disables the authenticated-user backup and restore entry points.
+    /// </summary>
+    /// <param name="enabled">
+    /// <see langword="true"/> when a new operation may be submitted; otherwise,
+    /// <see langword="false"/>.
+    /// </param>
+    void SetVaultOperationControlsEnabled(bool enabled);
+
+    /// <summary>
+    /// Updates the visibility and enabled state of the safe-boundary cancellation action.
+    /// </summary>
+    /// <param name="operationInProgress">
+    /// <see langword="true"/> while a backup or restore is running.
+    /// </param>
+    /// <param name="canCancel">
+    /// <see langword="true"/> only when the Application progress contract permits cancellation.
+    /// </param>
+    void SetVaultOperationCancellationState(
+        bool operationInProgress,
+        bool canCancel);
+
+    /// <summary>
+    /// Displays a session-bound modal progress dialog and runs the supplied
+    /// vault operation after the dialog has been shown.
+    /// </summary>
+    /// <param name="windowTitle">The progress-window title.</param>
+    /// <param name="heading">The prominent operation heading.</param>
+    /// <param name="description">The operation description.</param>
+    /// <param name="initialStage">The initial safe stage description.</param>
+    /// <param name="expectedSessionRevision">The authenticated session revision that owns the operation.</param>
+    /// <param name="operation">The asynchronous operation run while the dialog is active.</param>
+    /// <returns>A task representing the progress dialog and operation lifetime.</returns>
+    Task ShowVaultOperationProgressDialogAsync(
+        string windowTitle,
+        string heading,
+        string description,
+        string initialStage,
+        long expectedSessionRevision,
+        Func<Task> operation);
+
+    /// <summary>
+    /// Updates the safe stage description shown in the active vault-operation dialog.
+    /// </summary>
+    /// <param name="message">The stage description reported by the Application progress contract.</param>
+    /// <param name="completedDocuments">The number of completely captured or verified documents, or null for an indeterminate stage.</param>
+    /// <param name="totalDocuments">The total number of documents, or null for an indeterminate stage.</param>
+    void UpdateVaultOperationProgress(
+        string message,
+        int? completedDocuments = null,
+        int? totalDocuments = null);
+
+    /// <summary>
+    /// Enables or disables ordinary vault-facing main-form interaction while
+    /// the whole-vault maintenance boundary is held.
+    /// </summary>
+    /// <param name="inProgress">
+    /// <see langword="true"/> while restore maintenance is active.
+    /// </param>
+    void SetVaultMaintenanceInProgress(bool inProgress);
+
+    /// <summary>
+    /// Clears protected presentation and keeps normal vault access unavailable
+    /// while restore recovery has not reached a safe, verified state.
+    /// </summary>
+    /// <param name="message">The safe status message displayed by the main form.</param>
+    void ShowVaultAccessUnavailableState(string message);
+
+    /// <summary>
     /// Updates the displayed document count.
     /// </summary>
     /// <param name="count">The number of documents to display.</param>
@@ -276,6 +376,18 @@ public interface IMainFormView
     bool ConfirmWorkspaceRefresh(
         string workspaceName,
         long expectedSessionRevision = 0);
+
+    /// <summary>
+    /// Asks the user to confirm replacement of the current vault by the selected backup.
+    /// </summary>
+    /// <param name="expectedSessionRevision">
+    /// The authenticated security-session revision that owns the confirmation.
+    /// </param>
+    /// <returns>
+    /// <see langword="true"/> when the user confirms restoration; otherwise,
+    /// <see langword="false"/>.
+    /// </returns>
+    bool ConfirmVaultRestore(long expectedSessionRevision = 0);
 
     /// <summary>
     /// Displays an error message.

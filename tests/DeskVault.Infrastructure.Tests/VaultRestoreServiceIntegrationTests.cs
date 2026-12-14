@@ -56,6 +56,16 @@ public sealed class VaultRestoreServiceIntegrationTests
     private const string LaterDocumentContent =
         "A later document that must be removed by a successful restore.";
 
+    /// <summary>
+    /// Asserts that a preparation exception maps to the expected safe restore status without assigning a
+    /// backup identity.
+    /// </summary>
+    /// <param name="exception">
+    /// The preparation exception to classify.
+    /// </param>
+    /// <param name="expectedStatus">
+    /// The restore status expected from the exception classification.
+    /// </param>
     private static void AssertPreparationFailureStatus(
         Exception exception,
         RestoreVaultResultStatus expectedStatus)
@@ -67,6 +77,101 @@ public sealed class VaultRestoreServiceIntegrationTests
         Assert.Null(result.BackupId);
     }
 
+    /// <summary>
+    /// Records restore progress notifications synchronously for deterministic
+    /// end-to-end stage-order assertions.
+    /// </summary>
+    private sealed class RecordingRestoreProgress : IProgress<RestoreVaultProgress>
+    {
+        private readonly List<RestoreVaultProgress> _notifications = [];
+
+        /// <summary>
+        /// Gets the notifications in their original reporting order.
+        /// </summary>
+        public IReadOnlyList<RestoreVaultProgress> Notifications =>
+            _notifications;
+
+        /// <summary>
+        /// Records one restore progress notification.
+        /// </summary>
+        /// <param name="value">
+        /// The notification supplied by the restore operation.
+        /// </param>
+        public void Report(RestoreVaultProgress value)
+        {
+            _notifications.Add(value);
+        }
+    }
+
+    /// <summary>
+    /// Captures one formatted restore log entry for deterministic diagnostic assertions.
+    /// </summary>
+    /// <param name="Level">The severity recorded by the logger.</param>
+    /// <param name="Message">The formatted, safe diagnostic message.</param>
+    /// <param name="Exception">The exception supplied to the logging API, when present.</param>
+    private sealed record RestoreTestLogEntry(
+        LogLevel Level,
+        string Message,
+        Exception? Exception);
+
+    /// <summary>
+    /// Records restore-service diagnostics without forwarding them to an external logging provider.
+    /// </summary>
+    /// <typeparam name="TCategory">The logger category under test.</typeparam>
+    private sealed class RestoreRecordingLogger<TCategory> : ILogger<TCategory>
+    {
+        private readonly List<RestoreTestLogEntry> _entries = [];
+
+        /// <summary>
+        /// Gets the restore log entries in the order in which they were emitted.
+        /// </summary>
+        public IReadOnlyList<RestoreTestLogEntry> Entries => _entries;
+
+        /// <inheritdoc />
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull =>
+            NoOpScope.Instance;
+
+        /// <inheritdoc />
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        /// <inheritdoc />
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            ArgumentNullException.ThrowIfNull(formatter);
+
+            _entries.Add(
+                new RestoreTestLogEntry(
+                    logLevel,
+                    formatter(state, exception),
+                    exception));
+        }
+
+        /// <summary>
+        /// Represents the inert logging scope used by the restore integration-test logger.
+        /// </summary>
+        private sealed class NoOpScope : IDisposable
+        {
+            /// <summary>
+            /// Gets the shared no-op scope instance.
+            /// </summary>
+            public static NoOpScope Instance { get; } = new();
+
+            /// <inheritdoc />
+            public void Dispose()
+            {
+            }
+        }
+    }
+
+    /// <summary>
+    /// Verifies an I/O preparation failure is classified as a failed restore operation.
+    /// </summary>
     [Fact]
     public void MapPreparationFailure_WhenIOExceptionOccurs_ReturnsFailed()
     {
@@ -76,6 +181,9 @@ public sealed class VaultRestoreServiceIntegrationTests
             RestoreVaultResultStatus.Failed);
     }
 
+    /// <summary>
+    /// Verifies an access-denied preparation failure is classified as a failed restore operation.
+    /// </summary>
     [Fact]
     public void MapPreparationFailure_WhenAccessIsDenied_ReturnsFailed()
     {
@@ -85,6 +193,9 @@ public sealed class VaultRestoreServiceIntegrationTests
             RestoreVaultResultStatus.Failed);
     }
 
+    /// <summary>
+    /// Verifies a security-operation failure is classified as a failed restore operation.
+    /// </summary>
     [Fact]
     public void MapPreparationFailure_WhenSecurityOperationFails_ReturnsFailed()
     {
@@ -94,6 +205,9 @@ public sealed class VaultRestoreServiceIntegrationTests
             RestoreVaultResultStatus.Failed);
     }
 
+    /// <summary>
+    /// Verifies a Win32 preparation failure is classified as a failed restore operation.
+    /// </summary>
     [Fact]
     public void MapPreparationFailure_WhenWin32OperationFails_ReturnsFailed()
     {
@@ -103,6 +217,9 @@ public sealed class VaultRestoreServiceIntegrationTests
             RestoreVaultResultStatus.Failed);
     }
 
+    /// <summary>
+    /// Verifies a missing backup source remains a rejected request rather than an operational failure.
+    /// </summary>
     [Fact]
     public void MapPreparationFailure_WhenBackupSourceIsMissing_RemainsRejected()
     {
@@ -116,6 +233,94 @@ public sealed class VaultRestoreServiceIntegrationTests
             RestoreVaultResultStatus.Rejected);
     }
 
+    /// <summary>
+    /// Verifies that an unsupported recovery target is returned as a rejected
+    /// result with its dedicated Application failure reason.
+    /// </summary>
+    [Fact]
+    public void MapPreparationFailure_WhenRecoveryTargetIsUnsupported_ReturnsTypedRejectedReason()
+    {
+        // Arrange
+        var exception =
+            new UnsupportedVaultBackupRecoveryTargetException();
+
+        // Act
+        RestoreVaultResult result =
+            VaultRestoreService.MapPreparationFailure(exception);
+
+        // Assert
+        Assert.Equal(
+            RestoreVaultResultStatus.Rejected,
+            result.Status);
+
+        Assert.Equal(
+            RestoreVaultFailureReason.UnsupportedRecoveryTarget,
+            result.FailureReason);
+
+        Assert.Null(result.BackupId);
+    }
+
+    /// <summary>
+    /// Verifies that failure of the supported protected-key recovery context
+    /// is distinct from invalid backup or recovered-key metadata.
+    /// </summary>
+    [Fact]
+    public void MapPreparationFailure_WhenKeyRecoveryPrerequisiteIsUnavailable_ReturnsTypedRejectedReason()
+    {
+        // Arrange
+        var exception =
+            new VaultKeyRecoveryPrerequisiteUnavailableException(
+                "The current Windows user context cannot recover the protected key.",
+                new CryptographicException(
+                    "Simulated DPAPI unprotection failure."));
+
+        // Act
+        RestoreVaultResult result =
+            VaultRestoreService.MapPreparationFailure(exception);
+
+        // Assert
+        Assert.Equal(
+            RestoreVaultResultStatus.Rejected,
+            result.Status);
+
+        Assert.Equal(
+            RestoreVaultFailureReason.RecoveryPrerequisiteUnavailable,
+            result.FailureReason);
+
+        Assert.Null(result.BackupId);
+    }
+
+    /// <summary>
+    /// Verifies that an unrelated cryptographic validation failure remains
+    /// classified as an invalid or incomplete backup.
+    /// </summary>
+    [Fact]
+    public void MapPreparationFailure_WhenCryptographicValidationFails_KeepsInvalidBackupReason()
+    {
+        // Arrange
+        var exception =
+            new CryptographicException(
+                "The recovered key metadata is inconsistent.");
+
+        // Act
+        RestoreVaultResult result =
+            VaultRestoreService.MapPreparationFailure(exception);
+
+        // Assert
+        Assert.Equal(
+            RestoreVaultResultStatus.Rejected,
+            result.Status);
+
+        Assert.Equal(
+            RestoreVaultFailureReason.InvalidOrIncompleteBackup,
+            result.FailureReason);
+
+        Assert.Null(result.BackupId);
+    }
+
+    /// <summary>
+    /// Verifies a durable unresolved cleanup intent produces a recovery-required outcome.
+    /// </summary>
     [Fact]
     public void MapPreparationFailure_WhenDurableCleanupIntentRemains_ReturnsRecoveryRequired()
     {
@@ -186,13 +391,17 @@ public sealed class VaultRestoreServiceIntegrationTests
                 .OrderBy(documentId => documentId),
             documentIdsBeforeRestore);
 
+        var progress =
+            new RecordingRestoreProgress();
+
         // Act
         RestoreVaultResult restoreResult =
             await fixture.Services
                 .GetRequiredService<IVaultRestoreService>()
                 .RestoreAsync(
                     requestedBackup.BackupDirectoryPath,
-                    cancellationToken);
+                    cancellationToken,
+                    progress);
 
         // Assert: the restore must complete only after the requested
         // candidate has been promoted and verified.
@@ -203,6 +412,36 @@ public sealed class VaultRestoreServiceIntegrationTests
         Assert.Equal(
             requestedBackup.BackupId,
             restoreResult.BackupId);
+
+                RestoreVaultProgress[] stageNotifications =
+            [.. progress.Notifications.Where(
+                notification => !notification.CompletedDocuments.HasValue)];
+
+        Assert.Equal(
+            [
+                RestoreVaultProgressStage.ValidatingBackup,
+                RestoreVaultProgressStage.RecoveringKeys,
+                RestoreVaultProgressStage.ValidatingBackup,
+                RestoreVaultProgressStage.PreparingRollback,
+                RestoreVaultProgressStage.PromotingComponents,
+                RestoreVaultProgressStage.VerifyingRestoredVault,
+                RestoreVaultProgressStage.CommittingRestore
+            ],
+            stageNotifications.Select(notification => notification.Stage));
+
+        RestoreVaultProgress[] documentProgress =
+            [.. progress.Notifications.Where(
+                notification => notification.CompletedDocuments.HasValue)];
+
+        Assert.NotEmpty(documentProgress);
+        Assert.True(documentProgress[0].TotalDocuments.HasValue);
+        int totalDocuments = documentProgress[0].TotalDocuments!.Value;
+        Assert.All(
+            documentProgress,
+            notification => Assert.Equal(totalDocuments, notification.TotalDocuments));
+        Assert.Equal(
+            Enumerable.Range(0, totalDocuments + 1),
+            documentProgress.Select(notification => notification.CompletedDocuments!.Value));
 
         var restoredDocument =
             await fixture.Services
@@ -537,6 +776,20 @@ public sealed class VaultRestoreServiceIntegrationTests
             RestoreVaultResultStatus.RolledBack,
             restoreResult.Status);
 
+        Assert.Contains(
+            fixture.RestoreLogEntries,
+            entry =>
+                entry.Level == LogLevel.Error &&
+                entry.Message.Contains(
+                    "RestoreStage=restore.execute",
+                    StringComparison.Ordinal));
+
+        Assert.DoesNotContain(
+            fixture.RestoreLogEntries,
+            entry => entry.Message.Contains(
+                "The integration test deliberately failed post-promotion key verification.",
+                StringComparison.Ordinal));
+
         Assert.Equal(
             requestedBackup.BackupId,
             restoreResult.BackupId);
@@ -695,6 +948,22 @@ public sealed class VaultRestoreServiceIntegrationTests
         Assert.Equal(
             RestoreVaultResultStatus.RecoveryRequired,
             restoreResult.Status);
+
+        Assert.Contains(
+            fixture.RestoreLogEntries,
+            entry =>
+                entry.Level == LogLevel.Error &&
+                entry.Message.Contains(
+                    "RestoreStage=restore.execute",
+                    StringComparison.Ordinal));
+
+        Assert.Contains(
+            fixture.RestoreLogEntries,
+            entry =>
+                entry.Level == LogLevel.Error &&
+                entry.Message.Contains(
+                    "RestoreStage=restore.rollback",
+                    StringComparison.Ordinal));
 
         Assert.Equal(
             requestedBackup.BackupId,
@@ -1565,6 +1834,151 @@ public sealed class VaultRestoreServiceIntegrationTests
     }
 
     /// <summary>
+    /// Verifies that a checkpoint failure after durable commit publication
+    /// is resolved from the committed journal and logged as a safe warning.
+    /// </summary>
+    /// <remarks>
+    /// The injected checkpoint throws only after the journal store has
+    /// completed its write-through rename. The restore service must therefore
+    /// inspect the durable journal, report completion, and avoid an execution
+    /// error diagnostic for an operation that is already committed.
+    /// </remarks>
+    [Fact]
+    public async Task RestoreAsync_WhenCommittedJournalPublicationCheckpointThrows_ReturnsCompletedAndLogsSafeWarning()
+    {
+        // Arrange
+        var checkpoint =
+            new FailAfterCommittedJournalPublicationCheckpoint();
+
+        await using var fixture =
+            new RestoreServiceTestFixture(checkpoint);
+
+        CancellationToken cancellationToken =
+            TestContext.Current.CancellationToken;
+
+        Guid originalDocumentId =
+            await fixture.ImportDocumentAsync(
+                OriginalDocumentFileName,
+                OriginalDocumentContent,
+                cancellationToken);
+
+        CreatedVaultBackup requestedBackup =
+            await fixture.CreateBackupAsync(
+                cancellationToken);
+
+        Guid laterDocumentId =
+            await fixture.ImportDocumentAsync(
+                LaterDocumentFileName,
+                LaterDocumentContent,
+                cancellationToken);
+
+        // Act
+        RestoreVaultResult restoreResult =
+            await fixture.Services
+                .GetRequiredService<IVaultRestoreService>()
+                .RestoreAsync(
+                    requestedBackup.BackupDirectoryPath,
+                    cancellationToken);
+
+        // Assert: the checkpoint must have failed after the Committed
+        // journal was durably published, not before publication.
+        Assert.True(checkpoint.FailureInjected);
+
+        Assert.Equal(
+            RestoreVaultResultStatus.Completed,
+            restoreResult.Status);
+
+        Assert.Equal(
+            requestedBackup.BackupId,
+            restoreResult.BackupId);
+
+        RestoreTestLogEntry committedWarning =
+            Assert.Single(
+                fixture.RestoreLogEntries,
+                entry =>
+                    entry.Level == LogLevel.Warning &&
+                    entry.Message.Contains(
+                        "RestoreStage=restore.recovery.confirm-committed",
+                        StringComparison.Ordinal));
+
+        Assert.Contains(
+            "FailureType=InvalidOperationException",
+            committedWarning.Message,
+            StringComparison.Ordinal);
+
+        Assert.DoesNotContain(
+            fixture.RestoreLogEntries,
+            entry =>
+                entry.Level == LogLevel.Error &&
+                entry.Message.Contains(
+                    "RestoreStage=restore.execute",
+                    StringComparison.Ordinal));
+
+        Assert.DoesNotContain(
+            fixture.RestoreLogEntries,
+            entry => entry.Message.Contains(
+                FailAfterCommittedJournalPublicationCheckpoint.SensitiveFailureMessage,
+                StringComparison.Ordinal));
+
+        // The requested backup must be authoritative despite the injected
+        // post-publication checkpoint exception.
+        Guid[] restoredDocumentIds =
+            await fixture.ReadCanonicalDocumentIdsAsync(
+                cancellationToken);
+
+        Assert.Contains(
+            originalDocumentId,
+            restoredDocumentIds);
+
+        Assert.DoesNotContain(
+            laterDocumentId,
+            restoredDocumentIds);
+    }
+
+    /// <summary>
+    /// Injects one failure after the Committed journal phase has been
+    /// durably published by the restore journal store.
+    /// </summary>
+    private sealed class FailAfterCommittedJournalPublicationCheckpoint
+        : DeskVault.Infrastructure.Restore.IVaultRestoreCheckpoint
+    {
+        /// <summary>
+        /// Test-only exception detail that must never be included in diagnostics.
+        /// </summary>
+        public const string SensitiveFailureMessage =
+            "Sensitive post-publication checkpoint detail.";
+
+        private int _failureInjected;
+
+        /// <summary>
+        /// Gets whether the post-publication failure was injected.
+        /// </summary>
+        public bool FailureInjected =>
+            Volatile.Read(ref _failureInjected) == 1;
+
+        /// <inheritdoc />
+        public ValueTask ReachAsync(
+            DeskVault.Infrastructure.Restore.VaultRestoreCheckpoint checkpoint,
+            CancellationToken cancellationToken = default)
+        {
+            if (checkpoint.Kind ==
+                    DeskVault.Infrastructure.Restore.VaultRestoreCheckpointKind.JournalPhasePublished &&
+                checkpoint.JournalPhase ==
+                    VaultRestoreJournalPhase.Committed &&
+                Interlocked.CompareExchange(
+                    ref _failureInjected,
+                    1,
+                    0) == 0)
+            {
+                throw new InvalidOperationException(
+                    SensitiveFailureMessage);
+            }
+
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    /// <summary>
     /// Owns an isolated canonical vault, source-document directory, backup
     /// destination and production dependency-injection provider for one test.
     /// </summary>
@@ -1572,6 +1986,7 @@ public sealed class VaultRestoreServiceIntegrationTests
     {
         private readonly string _temporaryRoot;
         private readonly ServiceProvider _serviceProvider;
+        private readonly RestoreRecordingLogger<VaultRestoreService> _restoreLogger = new();
 
         // Retains an exclusive handle so rollback and startup recovery cannot read
         // the previous candidate database until the test releases the blocker.
@@ -1584,10 +1999,17 @@ public sealed class VaultRestoreServiceIntegrationTests
         private bool _canonicalVaultInitialized;
 
         /// <summary>
+    /// Gets the restore-service diagnostic entries captured by the integration-test logger.
+    /// </summary>
+    public IReadOnlyList<RestoreTestLogEntry> RestoreLogEntries =>
+            _restoreLogger.Entries;
+
+        /// <summary>
         /// Initializes the isolated test filesystem and production services,
         /// including the session-authorized key-recovery capability.
         /// </summary>
-        public RestoreServiceTestFixture()
+        public RestoreServiceTestFixture(
+            DeskVault.Infrastructure.Restore.IVaultRestoreCheckpoint? restoreCheckpoint = null)
         {
             _temporaryRoot =
                 Path.Combine(
@@ -1637,8 +2059,18 @@ public sealed class VaultRestoreServiceIntegrationTests
 
             services.AddApplication();
 
+            if (restoreCheckpoint is not null)
+            {
+                services.AddSingleton<
+                    DeskVault.Infrastructure.Restore.IVaultRestoreCheckpoint>(
+                        restoreCheckpoint);
+            }
+
             services.AddInfrastructure(
                 configuration);
+
+            services.AddSingleton<ILogger<VaultRestoreService>>(
+                _restoreLogger);
 
             // Replace the production key-recovery registration with a
             // test decorator that continues to use the real Windows DPAPI

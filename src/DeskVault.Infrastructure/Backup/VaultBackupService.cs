@@ -97,6 +97,40 @@ public sealed partial class VaultBackupService : IVaultBackupService
     }
 
     /// <summary>
+    /// Creates a complete encrypted vault backup while reporting
+    /// meaningful operation-stage progress.
+    /// </summary>
+    /// <param name="destinationDirectory">
+    /// The existing parent directory under which a uniquely named
+    /// completed backup directory will be published.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// The token used to cancel backup creation at supported safe
+    /// operation boundaries.
+    /// </param>
+    /// <param name="progress">
+    /// The optional observer receiving safe backup-stage notifications.
+    /// </param>
+    /// <returns>
+    /// The validated outcome of the backup operation.
+    /// </returns>
+    /// <exception cref="OperationCanceledException">
+    /// Thrown when cancellation prevents a completed backup from
+    /// being published.
+    /// </exception>
+    public Task<CreateVaultBackupResult> CreateAsync(
+        string destinationDirectory,
+        CancellationToken cancellationToken,
+        IProgress<VaultBackupProgress>? progress)
+    {
+        return CreateWithIdAsync(
+            destinationDirectory,
+            Guid.NewGuid(),
+            cancellationToken,
+            progress);
+    }
+
+    /// <summary>
     /// Creates and publishes a complete backup using the supplied stable identity.
     /// </summary>
     /// <param name="destinationDirectory">
@@ -111,10 +145,48 @@ public sealed partial class VaultBackupService : IVaultBackupService
     /// <returns>
     /// The validated outcome of the backup operation.
     /// </returns>
-    public async Task<CreateVaultBackupResult> CreateWithIdAsync(
+    public Task<CreateVaultBackupResult> CreateWithIdAsync(
         string destinationDirectory,
         Guid backupId,
         CancellationToken cancellationToken = default)
+    {
+        return CreateWithIdAsync(
+            destinationDirectory,
+            backupId,
+            cancellationToken,
+            progress: null);
+    }
+
+    /// <summary>
+    /// Creates and publishes a complete backup using the supplied stable identity
+    /// while reporting meaningful operation-stage progress.
+    /// </summary>
+    /// <param name="destinationDirectory">
+    /// The existing parent directory under which the backup is published.
+    /// </param>
+    /// <param name="backupId">
+    /// The identity used to derive both staging and completed backup directory names.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// The token used to cancel backup creation at supported safe boundaries.
+    /// </param>
+    /// <param name="progress">
+    /// The optional observer receiving safe backup-stage notifications.
+    /// </param>
+    /// <returns>
+    /// The validated outcome of the backup operation.
+    /// </returns>
+    /// <exception cref="ArgumentException">
+    /// Thrown when the supplied backup identity is empty.
+    /// </exception>
+    /// <exception cref="OperationCanceledException">
+    /// Thrown when cancellation prevents a completed backup from being published.
+    /// </exception>
+    public async Task<CreateVaultBackupResult> CreateWithIdAsync(
+        string destinationDirectory,
+        Guid backupId,
+        CancellationToken cancellationToken,
+        IProgress<VaultBackupProgress>? progress)
     {
         if (backupId == Guid.Empty)
         {
@@ -209,6 +281,15 @@ public sealed partial class VaultBackupService : IVaultBackupService
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+            VaultOperationProgressReporter.ReportSafely(
+                progress,
+                new VaultBackupProgress(
+                    VaultBackupProgressStage.Preparing,
+                    canCancel: true),
+                _logger,
+                operationName: "Vault backup",
+                stageName: nameof(VaultBackupProgressStage.Preparing));
+
             backupStage = "destination.check-generated-names";
             EnsureDestinationNamesAreAvailable(
                 stagingDirectory,
@@ -279,6 +360,16 @@ public sealed partial class VaultBackupService : IVaultBackupService
             // The encrypted snapshot, not the live database file or a
             // directory scan, determines the required document identities.
             backupStage = "database.create-snapshot";
+
+            VaultOperationProgressReporter.ReportSafely(
+                progress,
+                new VaultBackupProgress(
+                    VaultBackupProgressStage.CapturingDatabase,
+                    canCancel: true),
+                _logger,
+                operationName: "Vault backup",
+                stageName: nameof(VaultBackupProgressStage.CapturingDatabase));
+
             IReadOnlyList<EncryptedSqliteDocumentSnapshot> snapshotDocuments =
                 await _databaseSnapshotService.CreateSnapshotAsync(
                     snapshotDatabasePath,
@@ -316,11 +407,22 @@ public sealed partial class VaultBackupService : IVaultBackupService
 
             cancellationToken.ThrowIfCancellationRequested();
             backupStage = "documents.capture-snapshots";
+
+            VaultOperationProgressReporter.ReportSafely(
+                progress,
+                new VaultBackupProgress(
+                    VaultBackupProgressStage.CapturingDocuments,
+                    canCancel: true),
+                _logger,
+                operationName: "Vault backup",
+                stageName: nameof(VaultBackupProgressStage.CapturingDocuments));
+
             IReadOnlyList<EncryptedDocumentArtifactSnapshot>
                 documentArtifacts =
                     await _documentArtifactSnapshotService.CaptureAsync(
                         snapshotDocuments,
                         documentsDirectory,
+                        progress,
                         cancellationToken).ConfigureAwait(false);
 
             // CaptureAsync cleans artifacts it created if it fails. Once it
@@ -398,6 +500,16 @@ public sealed partial class VaultBackupService : IVaultBackupService
             cancellationToken.ThrowIfCancellationRequested();
 
             backupStage = "staging.validate-complete-set";
+
+            VaultOperationProgressReporter.ReportSafely(
+                progress,
+                new VaultBackupProgress(
+                    VaultBackupProgressStage.ValidatingBackup,
+                    canCancel: true),
+                _logger,
+                operationName: "Vault backup",
+                stageName: nameof(VaultBackupProgressStage.ValidatingBackup));
+
             VaultBackupManifest validatedManifest =
                 await VaultBackupStagedSetValidator.ValidateAsync(
                     stagingDirectory,
@@ -435,9 +547,23 @@ public sealed partial class VaultBackupService : IVaultBackupService
                     "The backup destination changed during backup creation.");
             }
 
+            // The destination has been revalidated. Cancellation remains supported
+            // until this final atomic publication boundary begins.
+            cancellationToken.ThrowIfCancellationRequested();
+
+            backupStage = "backup.publish-directory";
+
+            VaultOperationProgressReporter.ReportSafely(
+                progress,
+                new VaultBackupProgress(
+                    VaultBackupProgressStage.PublishingBackup,
+                    canCancel: false),
+                _logger,
+                operationName: "Vault backup",
+                stageName: nameof(VaultBackupProgressStage.PublishingBackup));
+
             // Directory.Move does not replace an existing target directory.
             // A collision therefore fails closed and preserves that target.
-            backupStage = "backup.publish-directory";
             Directory.Move(
                 stagingDirectory,
                 completedBackupDirectory);
@@ -548,7 +674,7 @@ public sealed partial class VaultBackupService : IVaultBackupService
         ArgumentNullException.ThrowIfNull(exception);
         ArgumentException.ThrowIfNullOrWhiteSpace(backupStage);
 
-        (string? SnapshotOperation, int? SqliteResultCode) snapshotFailureMetadata =
+        (string? SnapshotOperation, int? SqliteResultCode) =
             FindSnapshotFailureMetadata(exception);
 
         Win32Exception? nativeException =
@@ -566,8 +692,8 @@ public sealed partial class VaultBackupService : IVaultBackupService
             backupStage,
             exception.HResult,
             nativeException?.NativeErrorCode,
-            snapshotFailureMetadata.SnapshotOperation,
-            snapshotFailureMetadata.SqliteResultCode);
+            SnapshotOperation,
+            SqliteResultCode);
 
         return CreateVaultBackupResult.IoOrSecurityFailure();
     }

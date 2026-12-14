@@ -43,6 +43,35 @@ public interface IVaultBackupService
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Creates a complete encrypted vault backup while reporting
+    /// meaningful operation-stage progress.
+    /// </summary>
+    /// <param name="destinationDirectory">
+    /// The existing parent directory under which a uniquely named
+    /// completed backup directory will be published.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// The token used to cancel backup creation at supported safe
+    /// operation boundaries.
+    /// </param>
+    /// <param name="progress">
+    /// The optional observer receiving safe backup-stage notifications.
+    /// Notifications must not expose document content, key material,
+    /// manifests or filesystem paths.
+    /// </param>
+    /// <returns>
+    /// The validated outcome of the backup operation.
+    /// </returns>
+    /// <exception cref="OperationCanceledException">
+    /// Thrown when cancellation prevents a completed backup from
+    /// being published.
+    /// </exception>
+    Task<CreateVaultBackupResult> CreateAsync(
+        string destinationDirectory,
+        CancellationToken cancellationToken,
+        IProgress<VaultBackupProgress>? progress);
+
+    /// <summary>
     /// Creates a complete encrypted vault backup using a caller-reserved
     /// backup identity. This is used when a durable operation must know the
     /// identity before backup filesystem artifacts are created.
@@ -63,4 +92,31 @@ public interface IVaultBackupService
         string destinationDirectory,
         Guid backupId,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Creates a complete encrypted vault backup using a caller-reserved
+    /// backup identity while reporting meaningful operation-stage progress.
+    /// </summary>
+    /// <param name="destinationDirectory">
+    /// The existing parent directory under which the completed backup is published.
+    /// </param>
+    /// <param name="backupId">
+    /// The non-empty identity used for both staging and published backup names.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// The token used to cancel backup creation at supported safe boundaries.
+    /// </param>
+    /// <param name="progress">
+    /// The optional observer receiving safe backup-stage notifications.
+    /// Notifications must not expose document content, key material,
+    /// manifests or filesystem paths.
+    /// </param>
+    /// <returns>
+    /// The validated outcome of the backup operation.
+    /// </returns>
+    Task<CreateVaultBackupResult> CreateWithIdAsync(
+        string destinationDirectory,
+        Guid backupId,
+        CancellationToken cancellationToken,
+        IProgress<VaultBackupProgress>? progress);
 }

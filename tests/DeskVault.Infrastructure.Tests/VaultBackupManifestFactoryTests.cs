@@ -433,14 +433,19 @@ public sealed class VaultBackupManifestFactoryTests
                 databaseKeyServiceMock.Object);
 
         // Act
-        await Assert.ThrowsAsync<CryptographicException>(
-            () => factory.CreateAsync(
-                Guid.NewGuid(),
-                DateTimeOffset.UtcNow,
-                fixture.SnapshotDatabasePath,
-                [documentId],
-                [ManifestFactoryTestFixture.CreateDocumentArtifactSnapshot(documentId)],
-                cancellationToken));
+        VaultKeyRecoveryPrerequisiteUnavailableException exception =
+            await Assert.ThrowsAsync<VaultKeyRecoveryPrerequisiteUnavailableException>(
+                () => factory.CreateAsync(
+                    Guid.NewGuid(),
+                    DateTimeOffset.UtcNow,
+                    fixture.SnapshotDatabasePath,
+                    [documentId],
+                    [ManifestFactoryTestFixture.CreateDocumentArtifactSnapshot(documentId)],
+                    cancellationToken));
+
+        // The typed failure must retain the original DPAPI cryptographic cause.
+        Assert.IsType<CryptographicException>(
+            exception.InnerException);
 
         // Assert
         Assert.NotNull(retrievedDocumentKey);
@@ -642,6 +647,9 @@ public sealed class VaultBackupManifestFactoryTests
         /// </summary>
         public int DatabaseKeyVersion { get; private set; }
 
+        /// <summary>
+        /// Initializes the temporary vault and deterministic key metadata used by manifest-factory tests.
+        /// </summary>
         private ManifestFactoryTestFixture()
         {
             _temporaryDirectory =

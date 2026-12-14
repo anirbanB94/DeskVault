@@ -16,8 +16,15 @@ using Moq;
 
 namespace DeskVault.UI.Tests;
 
+/// <summary>
+/// Verifies the workspace document-presentation facade preserves document identity, hosting, and
+/// disposal contracts.
+/// </summary>
 public sealed class WorkspaceDocumentPresentationTests
 {
+    /// <summary>
+    /// Verifies the facade retains the supplied document identity, presenter, and view.
+    /// </summary>
     [Fact]
     public void Constructor_StoresDocumentIdPresenterAndView()
     {
@@ -54,6 +61,9 @@ public sealed class WorkspaceDocumentPresentationTests
             presentation.FileName);
     }
 
+    /// <summary>
+    /// Verifies construction rejects a null document presenter.
+    /// </summary>
     [Fact]
     public void Constructor_ThrowsWhenPresenterIsNull()
     {
@@ -67,6 +77,9 @@ public sealed class WorkspaceDocumentPresentationTests
                 view.Object));
     }
 
+    /// <summary>
+    /// Verifies construction rejects a null document view.
+    /// </summary>
     [Fact]
     public void Constructor_ThrowsWhenViewIsNull()
     {
@@ -80,6 +93,9 @@ public sealed class WorkspaceDocumentPresentationTests
                 null!));
     }
 
+    /// <summary>
+    /// Verifies the hosted form is the same WinForms instance exposed by the document view.
+    /// </summary>
     [Fact]
     public void HostedForm_ReturnsSameInstanceAsDocumentView()
     {
@@ -108,6 +124,9 @@ public sealed class WorkspaceDocumentPresentationTests
                 .PropertyType);
     }
 
+    /// <summary>
+    /// Verifies a view without a WinForms hosting surface is rejected when the hosted form is requested.
+    /// </summary>
     [Fact]
     public void HostedForm_ThrowsWhenDocumentViewDoesNotProvideFormHostingSurface()
     {
@@ -131,6 +150,57 @@ public sealed class WorkspaceDocumentPresentationTests
             exception.Message);
     }
 
+    /// <summary>
+    /// Verifies that the workspace-document facade exposes its presenter's
+    /// quiescence fence and explicit operation-admission resume boundary.
+    /// </summary>
+    [Fact]
+    public async Task QuiesceAsync_StopsNewDocumentOperationsUntilAdmissionIsResumed()
+    {
+        // Arrange
+        var view = new Mock<IDocumentView>();
+        DocumentWorkspacePresenter presenter = CreatePresenter(view.Object);
+        var presentation = new WorkspaceDocumentPresentation(
+            Guid.NewGuid(),
+            presenter,
+            view.Object);
+
+        CancellationToken cancellationToken =
+            TestContext.Current.CancellationToken;
+
+        // Act: stop operation admission through the owning presentation.
+        await presentation.QuiesceAsync();
+
+        var blockedStream = new MemoryStream([1, 2, 3]);
+
+        // Assert: the child presenter rejects new work while quiesced and
+        // disposes a stream supplied by a rejected operation.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => presenter.OpenAsync(
+                Guid.NewGuid(),
+                blockedStream,
+                "blocked.csv",
+                cancellationToken));
+
+        Assert.False(blockedStream.CanRead);
+
+        // Resume is available when the restore attempt is safely abandoned.
+        presentation.ResumeAfterQuiescence();
+
+        var resumedStream = new MemoryStream([4, 5, 6]);
+        await presenter.OpenAsync(
+            Guid.NewGuid(),
+            resumedStream,
+            "resumed.csv",
+            cancellationToken);
+
+        Assert.False(resumedStream.CanRead);
+
+        presentation.Dispose();
+    }
+    /// <summary>
+    /// Verifies disposing the facade disposes both its presenter and a disposable hosted view.
+    /// </summary>
     [Fact]
     public async Task Dispose_DisposesPresenterAndDisposableView()
     {
@@ -159,6 +229,9 @@ public sealed class WorkspaceDocumentPresentationTests
         Assert.True(view.IsDisposed);
     }
 
+    /// <summary>
+    /// Verifies repeated facade disposal does not dispose owned resources more than once.
+    /// </summary>
     [Fact]
     public async Task Dispose_IsIdempotent()
     {
@@ -187,6 +260,9 @@ public sealed class WorkspaceDocumentPresentationTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies repeated disposal releases the presenter and view exactly once.
+    /// </summary>
     [Fact]
     public void Dispose_WhenRepeated_DisposesPresenterThenDisposableViewExactlyOnce()
     {
@@ -235,6 +311,9 @@ public sealed class WorkspaceDocumentPresentationTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies the hosted view is still disposed when presenter disposal throws.
+    /// </summary>
     [Fact]
     public void Dispose_WhenPresenterDisposalThrows_StillDisposesViewExactlyOnce()
     {
@@ -297,6 +376,9 @@ public sealed class WorkspaceDocumentPresentationTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies the facade reads the current display name from its presenter.
+    /// </summary>
     [Fact]
     public void DisplayName_DelegatesToPresenter()
     {
@@ -313,6 +395,9 @@ public sealed class WorkspaceDocumentPresentationTests
             presentation.DisplayName);
     }
 
+    /// <summary>
+    /// Verifies the facade reads the current file name from its presenter.
+    /// </summary>
     [Fact]
     public void FileName_DelegatesToPresenter()
     {
@@ -329,38 +414,52 @@ public sealed class WorkspaceDocumentPresentationTests
             presentation.FileName);
     }
 
+    /// <summary>
+    /// Provides a controllable document-view implementation for presentation and disposal tests.
+    /// </summary>
     private sealed class DisposableDocumentView :
         IDocumentView,
         IDisposable
     {
+        /// <summary>
+        /// Gets whether the test view has received a presentation-clear request.
+        /// </summary>
         public bool IsPresentationCleared { get; private set; }
 
+        /// <inheritdoc />
         public event EventHandler OpenExternallyRequested
         {
             add { }
             remove { }
         }
 
+        /// <inheritdoc />
         public event EventHandler DocumentInformationRequested
         {
             add { }
             remove { }
         }
 
+        /// <inheritdoc />
         public event EventHandler RemoveDocumentRequested
         {
             add { }
             remove { }
         }
 
+        /// <inheritdoc />
         public static event EventHandler CloseWorkspaceRequested
         {
             add { }
             remove { }
         }
 
+        /// <summary>
+        /// Gets whether the test view has been disposed.
+        /// </summary>
         public bool IsDisposed { get; private set; }
 
+        /// <inheritdoc />
         public Task ShowDocumentAsync(
             Stream documentStream,
             string fileName,
@@ -369,14 +468,17 @@ public sealed class WorkspaceDocumentPresentationTests
             return Task.CompletedTask;
         }
 
+        /// <inheritdoc />
         public void ShowUnsupportedPreview(string message)
         {
         }
 
+        /// <inheritdoc />
         public void SetDocumentChromeVisible(bool visible)
         {
         }
 
+        /// <inheritdoc />
         public void ShowDocumentInformation(
             string displayName,
             string fileName,
@@ -388,6 +490,7 @@ public sealed class WorkspaceDocumentPresentationTests
         {
         }
 
+        /// <inheritdoc />
         public bool ConfirmRemoval(
             string fileName,
             long expectedSessionRevision = 0)
@@ -395,11 +498,13 @@ public sealed class WorkspaceDocumentPresentationTests
             return false;
         }
 
+        /// <inheritdoc />
         public void ClearPresentation()
         {
             IsPresentationCleared = true;
         }
 
+        /// <inheritdoc />
         public void ShowError(
             string message,
             string title,
@@ -407,18 +512,29 @@ public sealed class WorkspaceDocumentPresentationTests
         {
         }
 
+        /// <inheritdoc />
         public void PostToUi(Action action)
         {
             ArgumentNullException.ThrowIfNull(action);
             action();
         }
 
+        /// <inheritdoc />
         public void Dispose()
         {
             IsDisposed = true;
         }
     }
 
+    /// <summary>
+    /// Creates a document presenter with mocked Application dependencies and an authenticated test session.
+    /// </summary>
+    /// <param name="view">
+    /// The document view supplied to the presenter.
+    /// </param>
+    /// <returns>
+    /// A presenter configured for isolated workspace-document tests.
+    /// </returns>
     private static DocumentWorkspacePresenter CreatePresenter(
         IDocumentView view)
     {
@@ -456,6 +572,12 @@ public sealed class WorkspaceDocumentPresentationTests
             CreateAuthenticatedApplicationSecuritySession());
     }
 
+    /// <summary>
+    /// Creates an application security-session mock whose current snapshot is authenticated.
+    /// </summary>
+    /// <returns>
+    /// An authenticated application security-session dependency.
+    /// </returns>
     private static IApplicationSecuritySession CreateAuthenticatedApplicationSecuritySession()
     {
         var applicationSecuritySession =
@@ -471,6 +593,15 @@ public sealed class WorkspaceDocumentPresentationTests
         return applicationSecuritySession.Object;
     }
 
+    /// <summary>
+    /// Creates a document presenter using an optional mocked view and isolated Application dependencies.
+    /// </summary>
+    /// <param name="view">
+    /// The optional document-view mock; a new mock is created when omitted.
+    /// </param>
+    /// <returns>
+    /// A presenter configured for isolated workspace-document tests.
+    /// </returns>
     private static DocumentWorkspacePresenter CreatePresenter(
     Mock<IDocumentView>? view = null)
     {

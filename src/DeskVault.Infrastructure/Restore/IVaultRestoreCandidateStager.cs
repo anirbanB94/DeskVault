@@ -1,3 +1,5 @@
+using DeskVault.Application.Vaults.Commands.RestoreVault;
+
 namespace DeskVault.Infrastructure.Restore;
 
 /// <summary>
@@ -13,6 +15,31 @@ public interface IVaultRestoreCandidateStager
         string backupDirectory,
         Guid candidateDirectoryId,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Stages a backup using the supplied deterministic candidate identity
+    /// while reporting meaningful restore-stage progress.
+    /// </summary>
+    /// <param name="backupDirectory">
+    /// The directory containing the published backup set.
+    /// </param>
+    /// <param name="candidateDirectoryId">
+    /// The non-empty identity used to derive the isolated candidate directory.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// The token used to cancel supported candidate-staging operations.
+    /// </param>
+    /// <param name="progress">
+    /// The optional observer receiving safe restore-stage notifications.
+    /// </param>
+    /// <returns>
+    /// A verified, non-authoritative restore candidate.
+    /// </returns>
+    Task<VaultRestoreCandidate> StageAsync(
+        string backupDirectory,
+        Guid candidateDirectoryId,
+        CancellationToken cancellationToken,
+        IProgress<RestoreVaultProgress>? progress);
 
     /// <summary>
     /// Attempts to remove a candidate whose staging ownership was transferred
