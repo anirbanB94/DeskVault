@@ -6,6 +6,7 @@ using DeskVault.Application.Documents.Queries.SearchDocuments;
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Security.Sessions;
 using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
+using DeskVault.Application.Vaults.Commands.CreateVaultBackupPackage;
 using DeskVault.Application.Vaults.Commands.RestoreVault;
 using DeskVault.Application.Workspaces.Commands.CloseWorkspace;
 using DeskVault.Application.Workspaces.Commands.CreateWorkspace;
@@ -159,7 +160,7 @@ public sealed class MainFormPresenter : IDisposable
     /// <summary>
     /// Handles the Application use case for creating a validated encrypted vault backup.
     /// </summary>
-    private readonly CreateVaultBackupHandler _createVaultBackupHandler;
+    private readonly CreateVaultBackupPackageHandler _createVaultBackupPackageHandler;
     /// <summary>
     /// Handles Application-level vault restoration requests.
     /// </summary>
@@ -195,7 +196,7 @@ public sealed class MainFormPresenter : IDisposable
     /// <param name="view">The main-window view controlled by this presenter.</param>
     /// <param name="restoreVaultHandler">Handles Application-level vault restoration requests.</param>
     /// <param name="startupCoordinator">Coordinates process-local vault admission around exclusive maintenance.</param>
-    /// <param name="createVaultBackupHandler">Creates and validates encrypted vault backups through the Application boundary.</param>
+    /// <param name="createVaultBackupPackageHandler">Creates and validates encrypted vault backups through the Application boundary.</param>
     /// <param name="importDocumentHandler">Handles document imports.</param>
     /// <param name="removeDocumentHandler">Handles document removals.</param>
     /// <param name="listDocumentsHandler">Retrieves document metadata.</param>
@@ -217,7 +218,7 @@ public sealed class MainFormPresenter : IDisposable
     /// </remarks>
     public MainFormPresenter(
         IMainFormView view,
-        CreateVaultBackupHandler createVaultBackupHandler,
+        CreateVaultBackupPackageHandler createVaultBackupPackageHandler,
         RestoreVaultHandler restoreVaultHandler,
         DeskVaultStartupCoordinator startupCoordinator,
         ImportDocumentHandler importDocumentHandler,
@@ -237,7 +238,7 @@ public sealed class MainFormPresenter : IDisposable
         IApplicationSecuritySession applicationSecuritySession)
     {
         ArgumentNullException.ThrowIfNull(view);
-        ArgumentNullException.ThrowIfNull(createVaultBackupHandler);
+        ArgumentNullException.ThrowIfNull(createVaultBackupPackageHandler);
         ArgumentNullException.ThrowIfNull(restoreVaultHandler);
         ArgumentNullException.ThrowIfNull(startupCoordinator);
         ArgumentNullException.ThrowIfNull(importDocumentHandler);
@@ -257,7 +258,7 @@ public sealed class MainFormPresenter : IDisposable
         ArgumentNullException.ThrowIfNull(applicationSecuritySession);
 
         _view = view;
-        _createVaultBackupHandler = createVaultBackupHandler;
+        _createVaultBackupPackageHandler = createVaultBackupPackageHandler;
         _restoreVaultHandler = restoreVaultHandler;
         _startupCoordinator = startupCoordinator;
         _importDocumentHandler = importDocumentHandler;
@@ -1123,11 +1124,11 @@ public sealed class MainFormPresenter : IDisposable
     /// <summary>
     /// Creates a validated encrypted backup through the Application use case.
     /// </summary>
-    /// <param name="destinationDirectory">The existing parent directory selected for backup publication.</param>
+    /// <param name="destinationFilePath">The selected destination package path, including its .dvaultbackup filename.</param>
     /// <param name="progress">An optional observer for safe backup-stage progress notifications.</param>
     /// <param name="cancellationToken">The token used to request cancellation at a supported safe boundary.</param>
     /// <returns>
-    /// The Application outcome, or <see langword="null"/> when the request is not admitted
+    /// The package-operation outcome, or <see langword="null"/> when the request is not admitted
     /// because another vault operation is active, the presenter is quiescing, or protected access is unavailable.
     /// </returns>
     /// <remarks>
@@ -1135,12 +1136,12 @@ public sealed class MainFormPresenter : IDisposable
     /// drained before restore can release normal active-use admission. The UI observer receives
     /// only the safe stage metadata defined by <see cref="VaultBackupProgress"/>.
     /// </remarks>
-    public async Task<CreateVaultBackupResult?> CreateVaultBackupAsync(
-        string destinationDirectory,
+    public async Task<CreateVaultBackupPackageResult?> CreateVaultBackupAsync(
+        string destinationFilePath,
         IProgress<VaultBackupProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
-        CreateVaultBackupResult? result = null;
+        CreateVaultBackupPackageResult? result = null;
 
         await TrackOperationAsync(async () =>
         {
@@ -1212,8 +1213,8 @@ public sealed class MainFormPresenter : IDisposable
                             }
                         });
 
-                result = await _createVaultBackupHandler.HandleAsync(
-                    new CreateVaultBackupCommand(destinationDirectory),
+                result = await _createVaultBackupPackageHandler.HandleAsync(
+                    new CreateVaultBackupPackageCommand(destinationFilePath),
                     cancellationToken,
                     operationProgress);
 
@@ -1227,26 +1228,35 @@ public sealed class MainFormPresenter : IDisposable
 
                 switch (result.Status)
                 {
-                    case CreateVaultBackupResultStatus.Completed:
+                    case CreateVaultBackupPackageResultStatus.Completed:
+                    {
+                        string packageFilePath = result.PackageFilePath
+                            ?? throw new InvalidOperationException(
+                                "A completed backup package must provide its published file path.");
+
+                        string completedMessage =
+                            $"{result.Message}{Environment.NewLine}{packageFilePath}";
+
                         _view.ShowInformation(
-                            result.Message,
+                            completedMessage,
                             UiMessages.VaultBackupTitle,
                             expectedSessionRevision);
                         break;
+                    }
 
-                    case CreateVaultBackupResultStatus.Cancelled:
+                    case CreateVaultBackupPackageResultStatus.Cancelled:
                         // Cancellation is an expected terminal result, not an error dialog.
                         break;
 
-                    case CreateVaultBackupResultStatus.InvalidSourceState:
-                    case CreateVaultBackupResultStatus.UnsupportedDestination:
+                    case CreateVaultBackupPackageResultStatus.InvalidSourceState:
+                    case CreateVaultBackupPackageResultStatus.UnsupportedDestination:
                         _view.ShowWarning(
                             result.Message,
                             UiMessages.VaultBackupTitle,
                             expectedSessionRevision);
                         break;
 
-                    case CreateVaultBackupResultStatus.IoOrSecurityFailure:
+                    case CreateVaultBackupPackageResultStatus.IoOrSecurityFailure:
                         _view.ShowError(
                             UiMessages.UnableToCreateVaultBackup,
                             UiMessages.VaultBackupTitle,
@@ -1264,7 +1274,7 @@ public sealed class MainFormPresenter : IDisposable
                 // normally converts supported cancellation to an explicit Cancelled result.
                 if (IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
                 {
-                    _view.SetStatus(CreateVaultBackupResult.Cancelled().Message);
+                    _view.SetStatus(CreateVaultBackupPackageResult.Cancelled().Message);
                 }
             }
             catch (Exception exception)
@@ -1273,7 +1283,7 @@ public sealed class MainFormPresenter : IDisposable
                     "Vault-backup presentation failed. FailureType={FailureType}.",
                     exception.GetType().Name);
 
-                result = CreateVaultBackupResult.IoOrSecurityFailure();
+                result = CreateVaultBackupPackageResult.IoOrSecurityFailure();
 
                 if (IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
                 {
@@ -1811,12 +1821,20 @@ public sealed class MainFormPresenter : IDisposable
             // repeated clicks cannot open competing native dialogs.
             _view.SetVaultOperationControlsEnabled(false);
 
-            string? destinationDirectory =
-                _view.SelectVaultBackupDestinationDirectory();
+            string? destinationFilePath =
+                _view.SelectVaultBackupDestinationFilePath();
 
             // Native modal dialogs can outlive the session that opened them.
             // Revalidate before passing any selection to the Application layer.
-            if (string.IsNullOrWhiteSpace(destinationDirectory) ||
+            if (string.IsNullOrWhiteSpace(destinationFilePath) ||
+                !IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+            {
+                return;
+            }
+
+            // The selected destination does not start backup creation.
+            // Require explicit confirmation from the authenticated session.
+            if (!_view.ConfirmVaultBackup(expectedSessionRevision) ||
                 !IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
             {
                 return;
@@ -1856,7 +1874,7 @@ public sealed class MainFormPresenter : IDisposable
                 UiMessages.CreatingVaultBackupStatus,
                 expectedSessionRevision,
                 () => CreateVaultBackupAsync(
-                    destinationDirectory,
+                    destinationFilePath,
                     operationProgress,
                     cancellationSource.Token));
         }
@@ -1913,7 +1931,7 @@ public sealed class MainFormPresenter : IDisposable
             _view.SetVaultOperationControlsEnabled(false);
 
             string? backupDirectory =
-                _view.SelectVaultRestoreBackupDirectory();
+                _view.SelectVaultRestoreBackupPath();
 
             if (string.IsNullOrWhiteSpace(backupDirectory) ||
                 !IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))

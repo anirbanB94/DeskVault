@@ -21,7 +21,7 @@ public interface IVaultRestoreCandidateStager
     /// while reporting meaningful restore-stage progress.
     /// </summary>
     /// <param name="backupDirectory">
-    /// The directory containing the published backup set.
+    /// The path to a legacy directory-backed backup set or a .dvaultbackup package file.
     /// </param>
     /// <param name="candidateDirectoryId">
     /// The non-empty identity used to derive the isolated candidate directory.

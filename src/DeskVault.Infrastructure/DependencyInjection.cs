@@ -82,7 +82,13 @@ public static class DependencyInjection
 
         services.AddSingleton<VaultBackupManifestFactory>();
 
-        services.AddSingleton<IVaultBackupService, VaultBackupService>();
+        services.AddSingleton<VaultBackupService>();
+
+        services.AddSingleton<IVaultBackupService>(
+            serviceProvider => serviceProvider.GetRequiredService<VaultBackupService>());
+
+        services.AddSingleton<IVaultBackupPackageService>(
+            serviceProvider => serviceProvider.GetRequiredService<VaultBackupService>());
 
         // The concrete encrypted context factory and its application-facing
         // factory contract share one singleton instance. Restore candidate

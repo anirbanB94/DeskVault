@@ -10,6 +10,7 @@ using DeskVault.Application.Documents.Queries.SearchDocuments;
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Security.Sessions;
 using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
+using DeskVault.Application.Vaults.Commands.CreateVaultBackupPackage;
 using DeskVault.Application.Vaults.Commands.RestoreVault;
 using DeskVault.Application.Workspaces.Commands.AddDocumentToWorkspace;
 using DeskVault.Application.Workspaces.Commands.CloseWorkspace;
@@ -7631,21 +7632,21 @@ public sealed class MainFormPresenterTests
     {
         var view = new Mock<IMainFormView>();
         var searchStore = new Mock<IDocumentSearchStore>();
-        var backupService = new Mock<IVaultBackupService>(MockBehavior.Strict);
+        var backupService = new Mock<IVaultBackupPackageService>(MockBehavior.Strict);
 
         var serviceStarted = new TaskCompletionSource<
             (CancellationToken Token, IProgress<VaultBackupProgress> Progress)>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
-        var completeBackup = new TaskCompletionSource<CreateVaultBackupResult>(
+        var completeBackup = new TaskCompletionSource<CreateVaultBackupPackageResult>(
             TaskCreationOptions.RunContinuationsAsynchronously);
         var progressReceived = new TaskCompletionSource<VaultBackupProgress>(
             TaskCreationOptions.RunContinuationsAsynchronously);
 
-        const string destinationDirectory = @"C:\DeskVaultBackups";
+        const string destinationDirectory = @"C:\DeskVaultBackups\DeskVault-Backup-Test.dvaultbackup";
         using var cancellationSource = new CancellationTokenSource();
 
         backupService
-            .Setup(service => service.CreateAsync(
+            .Setup(service => service.CreatePackageAsync(
                 destinationDirectory,
                 It.IsAny<CancellationToken>(),
                 It.IsAny<IProgress<VaultBackupProgress>>()))
@@ -7667,10 +7668,10 @@ public sealed class MainFormPresenterTests
         using MainFormPresenter presenter = CreatePresenter(
             view,
             searchStore,
-            vaultBackupService: backupService);
+            vaultBackupPackageService: backupService);
 
         // Arrange: hold the Application operation open after the handler has been invoked.
-        Task<CreateVaultBackupResult?> backupTask = presenter.CreateVaultBackupAsync(
+        Task<CreateVaultBackupPackageResult?> backupTask = presenter.CreateVaultBackupAsync(
             destinationDirectory,
             cancellationToken: cancellationSource.Token,
             progress: progressObserver.Object);
@@ -7681,7 +7682,7 @@ public sealed class MainFormPresenterTests
                 TestContext.Current.CancellationToken);
 
         // Act: a second submission while the first operation is active must not invoke the service again.
-        CreateVaultBackupResult? duplicateResult = await presenter.CreateVaultBackupAsync(
+        CreateVaultBackupPackageResult? duplicateResult = await presenter.CreateVaultBackupAsync(
             destinationDirectory,
             cancellationToken: cancellationSource.Token,
             progress: progressObserver.Object);
@@ -7696,12 +7697,20 @@ public sealed class MainFormPresenterTests
             TestContext.Current.CancellationToken);
 
         Guid backupId = Guid.NewGuid();
-        CreateVaultBackupResult expectedResult = CreateVaultBackupResult.Completed(
+        string packageFilePath = Path.Combine(
+            destinationDirectory,
+            $"{backupId:N}.dvaultbackup");
+
+        CreateVaultBackupPackageResult expectedResult = CreateVaultBackupPackageResult.Completed(
             backupId,
-            Path.Combine(destinationDirectory, backupId.ToString("N")));
+            packageFilePath,
+            packageFileLength: 4096);
+
+        string expectedInformationMessage =
+            $"{expectedResult.Message}{Environment.NewLine}{expectedResult.PackageFilePath}";
         completeBackup.TrySetResult(expectedResult);
 
-        CreateVaultBackupResult? actualResult = await backupTask.WaitAsync(
+        CreateVaultBackupPackageResult? actualResult = await backupTask.WaitAsync(
             TimeSpan.FromSeconds(5),
             TestContext.Current.CancellationToken);
 
@@ -7713,7 +7722,7 @@ public sealed class MainFormPresenterTests
         Assert.Equal(expectedResult, actualResult);
 
         backupService.Verify(
-            service => service.CreateAsync(
+            service => service.CreatePackageAsync(
                 destinationDirectory,
                 cancellationSource.Token,
                 It.IsAny<IProgress<VaultBackupProgress>>()),
@@ -7725,7 +7734,7 @@ public sealed class MainFormPresenterTests
             Times.Once);
         view.Verify(
             target => target.ShowInformation(
-                expectedResult.Message,
+                expectedInformationMessage,
                 UiMessages.VaultBackupTitle,
                 0),
             Times.Once);
@@ -7739,7 +7748,7 @@ public sealed class MainFormPresenterTests
     {
         var view = new Mock<IMainFormView>();
         var searchStore = new Mock<IDocumentSearchStore>();
-        var backupService = new Mock<IVaultBackupService>(MockBehavior.Strict);
+        var backupService = new Mock<IVaultBackupPackageService>(MockBehavior.Strict);
         var securitySession = new Mock<IApplicationSecuritySession>();
 
         securitySession
@@ -7751,12 +7760,12 @@ public sealed class MainFormPresenterTests
         using MainFormPresenter presenter = CreatePresenter(
             view,
             searchStore,
-            vaultBackupService: backupService,
+            vaultBackupPackageService: backupService,
             applicationSecuritySession: securitySession);
 
         // Act: request a backup while the authoritative session is locked.
-        CreateVaultBackupResult? result = await presenter.CreateVaultBackupAsync(
-            @"C:\DeskVaultBackups",
+        CreateVaultBackupPackageResult? result = await presenter.CreateVaultBackupAsync(
+            @"C:\DeskVaultBackups\DeskVault-Backup-Test.dvaultbackup",
             cancellationToken: TestContext.Current.CancellationToken);
 
         // Assert: the operation is not admitted and the Application service is never reached.
@@ -7787,7 +7796,7 @@ public sealed class MainFormPresenterTests
     /// <param name="postToUi">The optional UI-dispatch callback; actions execute inline when omitted.</param>
     /// <param name="vaultRestoreService">The optional Application restore service used by the presenter under test.</param>
     /// <param name="startupCoordinator">The optional startup coordinator used to control test admission.</param>
-    /// <param name="vaultBackupService">The optional vault-backup service mock; a cancelled-result service is created when omitted.</param>
+    /// <param name="vaultBackupPackageService">The optional vault-backup service mock; a cancelled-result service is created when omitted.</param>
     /// <returns>A main-form presenter wired to the supplied or default test dependencies.</returns>
     /// <summary>
     /// Verifies that a completed restore drains ordinary work, disposes stale workspace presentations,
@@ -7919,8 +7928,8 @@ public sealed class MainFormPresenterTests
             cancellationToken: TestContext.Current.CancellationToken,
             progress: progressObserver.Object);
 
-        CreateVaultBackupResult? laterBackupAttempt = await presenter.CreateVaultBackupAsync(
-            @"C:\DeskVaultBackups",
+        CreateVaultBackupPackageResult? laterBackupAttempt = await presenter.CreateVaultBackupAsync(
+            @"C:\DeskVaultBackups\DeskVault-Backup-Test.dvaultbackup",
             cancellationToken: TestContext.Current.CancellationToken);
 
         // Assert
@@ -8203,8 +8212,8 @@ public sealed class MainFormPresenterTests
             backupDirectory,
             cancellationToken: TestContext.Current.CancellationToken);
 
-        CreateVaultBackupResult? laterBackupAttempt = await presenter.CreateVaultBackupAsync(
-            @"C:\DeskVaultBackups",
+        CreateVaultBackupPackageResult? laterBackupAttempt = await presenter.CreateVaultBackupAsync(
+            @"C:\DeskVaultBackups\DeskVault-Backup-Test.dvaultbackup",
             cancellationToken: TestContext.Current.CancellationToken);
 
         // Assert
@@ -8362,9 +8371,9 @@ public sealed class MainFormPresenterTests
                 backupDirectory,
                 cancellationToken: cancellationToken);
 
-        CreateVaultBackupResult? subsequentBackup =
+        CreateVaultBackupPackageResult? subsequentBackup =
             await presenter.CreateVaultBackupAsync(
-                @"C:\DeskVaultBackups",
+                @"C:\DeskVaultBackups\DeskVault-Backup-Test.dvaultbackup",
                 cancellationToken: cancellationToken);
 
         // Assert
@@ -8418,7 +8427,7 @@ public sealed class MainFormPresenterTests
     public async Task VaultBackupRequested_WhenDestinationIsSelected_InvokesApplicationWorkflowOnce()
     {
         // Arrange
-        const string destinationDirectory = @"C:\DeskVaultBackups";
+        const string destinationDirectory = @"C:\DeskVaultBackups\DeskVault-Backup-Test.dvaultbackup";
 
         var view = new Mock<IMainFormView>();
         var searchStore = new Mock<IDocumentSearchStore>();
@@ -8426,25 +8435,29 @@ public sealed class MainFormPresenterTests
             TaskCreationOptions.RunContinuationsAsynchronously);
 
         view
-            .Setup(target => target.SelectVaultBackupDestinationDirectory())
+            .Setup(target => target.SelectVaultBackupDestinationFilePath())
             .Returns(destinationDirectory);
+
+        view
+            .Setup(target => target.ConfirmVaultBackup(It.IsAny<long>()))
+            .Returns(true);
 
         ConfigureVaultRequestFlow(view, requestCompleted);
 
         var backupService =
-            new Mock<IVaultBackupService>(MockBehavior.Strict);
+            new Mock<IVaultBackupPackageService>(MockBehavior.Strict);
 
         backupService
-            .Setup(service => service.CreateAsync(
+            .Setup(service => service.CreatePackageAsync(
                 destinationDirectory,
                 It.IsAny<CancellationToken>(),
                 It.IsAny<IProgress<VaultBackupProgress>>()))
-            .ReturnsAsync(CreateVaultBackupResult.Cancelled());
+            .ReturnsAsync(CreateVaultBackupPackageResult.Cancelled());
 
         using MainFormPresenter presenter = CreatePresenter(
             view,
             searchStore,
-            vaultBackupService: backupService);
+            vaultBackupPackageService: backupService);
 
         // Act
         view.Raise(
@@ -8457,17 +8470,84 @@ public sealed class MainFormPresenterTests
 
         // Assert
         view.Verify(
-            target => target.SelectVaultBackupDestinationDirectory(),
+            target => target.SelectVaultBackupDestinationFilePath(),
+            Times.Once);
+
+        view.Verify(
+            target => target.ConfirmVaultBackup(0),
             Times.Once);
 
         backupService.Verify(
-            service => service.CreateAsync(
+            service => service.CreatePackageAsync(
                 destinationDirectory,
                 It.IsAny<CancellationToken>(),
                 It.IsAny<IProgress<VaultBackupProgress>>()),
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies that declining backup confirmation prevents the
+    /// Application package-creation workflow from starting.
+    /// </summary>
+    [Fact]
+    public async Task VaultBackupRequested_WhenConfirmationIsDeclined_DoesNotInvokeApplicationWorkflow()
+    {
+        // Arrange
+        const string destinationDirectory = @"C:\DeskVaultBackups\DeskVault-Backup-Test.dvaultbackup";
+
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var requestCompleted = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        view
+            .Setup(target => target.SelectVaultBackupDestinationFilePath())
+            .Returns(destinationDirectory);
+
+        view
+            .Setup(target => target.ConfirmVaultBackup(It.IsAny<long>()))
+            .Returns(false);
+
+        ConfigureVaultRequestFlow(view, requestCompleted);
+
+        var backupService =
+            new Mock<IVaultBackupPackageService>(MockBehavior.Strict);
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            vaultBackupPackageService: backupService);
+
+        // Act
+        view.Raise(
+            target => target.VaultBackupRequested += null,
+            EventArgs.Empty);
+
+        await requestCompleted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        // Assert
+        view.Verify(
+            target => target.SelectVaultBackupDestinationFilePath(),
+            Times.Once);
+
+        view.Verify(
+            target => target.ConfirmVaultBackup(0),
+            Times.Once);
+
+        view.Verify(
+            target => target.ShowVaultOperationProgressDialogAsync(
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<long>(),
+                It.IsAny<Func<Task>>()),
+            Times.Never);
+
+        backupService.VerifyNoOtherCalls();
+    }
     /// <summary>
     /// Verifies that cancelling the backup destination picker does not invoke
     /// the Application backup workflow.
@@ -8482,18 +8562,18 @@ public sealed class MainFormPresenterTests
             TaskCreationOptions.RunContinuationsAsynchronously);
 
         view
-            .Setup(target => target.SelectVaultBackupDestinationDirectory())
+            .Setup(target => target.SelectVaultBackupDestinationFilePath())
             .Returns((string?)null);
 
         ConfigureVaultRequestFlow(view, requestCompleted);
 
         var backupService =
-            new Mock<IVaultBackupService>(MockBehavior.Strict);
+            new Mock<IVaultBackupPackageService>(MockBehavior.Strict);
 
         using MainFormPresenter presenter = CreatePresenter(
             view,
             searchStore,
-            vaultBackupService: backupService);
+            vaultBackupPackageService: backupService);
 
         // Act
         view.Raise(
@@ -8534,7 +8614,7 @@ public sealed class MainFormPresenterTests
             TaskCreationOptions.RunContinuationsAsynchronously);
 
         view
-            .Setup(target => target.SelectVaultRestoreBackupDirectory())
+            .Setup(target => target.SelectVaultRestoreBackupPath())
             .Returns(backupDirectory);
 
         view
@@ -8569,7 +8649,7 @@ public sealed class MainFormPresenterTests
 
         // Assert
         view.Verify(
-            target => target.SelectVaultRestoreBackupDirectory(),
+            target => target.SelectVaultRestoreBackupPath(),
             Times.Once);
 
         view.Verify(
@@ -8600,7 +8680,7 @@ public sealed class MainFormPresenterTests
             TaskCreationOptions.RunContinuationsAsynchronously);
 
         view
-            .Setup(target => target.SelectVaultRestoreBackupDirectory())
+            .Setup(target => target.SelectVaultRestoreBackupPath())
             .Returns(backupDirectory);
 
         view
@@ -8628,7 +8708,7 @@ public sealed class MainFormPresenterTests
 
         // Assert
         view.Verify(
-            target => target.SelectVaultRestoreBackupDirectory(),
+            target => target.SelectVaultRestoreBackupPath(),
             Times.Once);
 
         view.Verify(
@@ -8665,7 +8745,7 @@ public sealed class MainFormPresenterTests
             TaskCreationOptions.RunContinuationsAsynchronously);
 
         view
-            .Setup(target => target.SelectVaultRestoreBackupDirectory())
+            .Setup(target => target.SelectVaultRestoreBackupPath())
             .Callback(() =>
                 currentSnapshot = new ApplicationSecuritySessionSnapshot(
                     ApplicationSecuritySessionState.Locked,
@@ -8694,7 +8774,7 @@ public sealed class MainFormPresenterTests
 
         // Assert
         view.Verify(
-            target => target.SelectVaultRestoreBackupDirectory(),
+            target => target.SelectVaultRestoreBackupPath(),
             Times.Once);
 
         view.Verify(
@@ -8710,6 +8790,72 @@ public sealed class MainFormPresenterTests
     /// </summary>
     /// <param name="view">The mocked view used by the presenter.</param>
     /// <param name="requestCompleted">The signal completed by request cleanup.</param>
+    /// <summary>
+    /// Verifies that package files and legacy manifest selections are forwarded
+    /// unchanged through the authenticated restore request flow.
+    /// </summary>
+    [Theory]
+    [InlineData(@"C:\DeskVaultBackups\published-backup.dvaultbackup")]
+    [InlineData(@"C:\DeskVaultBackups\legacy-backup\manifest.json")]
+    public async Task VaultRestoreRequested_WhenSupportedFileIsSelectedAndConfirmed_ForwardsPathToApplicationWorkflow(
+        string backupPath)
+    {
+        // Arrange
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var requestCompleted = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        view
+            .Setup(target => target.SelectVaultRestoreBackupPath())
+            .Returns(backupPath);
+
+        view
+            .Setup(target => target.ConfirmVaultRestore(It.IsAny<long>()))
+            .Returns(true);
+
+        ConfigureVaultRequestFlow(view, requestCompleted);
+
+        var restoreService =
+            new Mock<IVaultRestoreService>(MockBehavior.Strict);
+
+        restoreService
+            .Setup(service => service.RestoreAsync(
+                backupPath,
+                It.IsAny<CancellationToken>(),
+                It.IsAny<IProgress<RestoreVaultProgress>>()))
+            .ReturnsAsync(RestoreVaultResult.Cancelled());
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            vaultRestoreService: restoreService);
+
+        // Act
+        view.Raise(
+            target => target.VaultRestoreRequested += null,
+            EventArgs.Empty);
+
+        await requestCompleted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        // Assert
+        view.Verify(
+            target => target.SelectVaultRestoreBackupPath(),
+            Times.Once);
+
+        view.Verify(
+            target => target.ConfirmVaultRestore(0),
+            Times.Once);
+
+        restoreService.Verify(
+            service => service.RestoreAsync(
+                backupPath,
+                It.IsAny<CancellationToken>(),
+                It.IsAny<IProgress<RestoreVaultProgress>>()),
+            Times.Once);
+    }
     private static void ConfigureVaultRequestFlow(
         Mock<IMainFormView> view,
         TaskCompletionSource<bool> requestCompleted)
@@ -8757,28 +8903,28 @@ public sealed class MainFormPresenterTests
         ILogger<MainFormPresenter>? logger = null,
         Mock<IApplicationSecuritySession>? applicationSecuritySession = null,
         Action<Action>? postToUi = null,
-        Mock<IVaultBackupService>? vaultBackupService = null,
+        Mock<IVaultBackupPackageService>? vaultBackupPackageService = null,
         Mock<IVaultRestoreService>? vaultRestoreService = null,
         DeskVaultStartupCoordinator? startupCoordinator = null)
     {
         // Preserve caller-configured mock behavior. Defaults apply only to a helper-created mock.
-        if (vaultBackupService is null)
+        if (vaultBackupPackageService is null)
         {
-            vaultBackupService =
-                new Mock<IVaultBackupService>();
+            vaultBackupPackageService =
+                new Mock<IVaultBackupPackageService>();
 
-            vaultBackupService
-                .Setup(service => service.CreateAsync(
+            vaultBackupPackageService
+                .Setup(service => service.CreatePackageAsync(
                     It.IsAny<string>(),
                     It.IsAny<CancellationToken>()))
-                .ReturnsAsync(CreateVaultBackupResult.Cancelled());
+                .ReturnsAsync(CreateVaultBackupPackageResult.Cancelled());
 
-            vaultBackupService
-                .Setup(service => service.CreateAsync(
+            vaultBackupPackageService
+                .Setup(service => service.CreatePackageAsync(
                     It.IsAny<string>(),
                     It.IsAny<CancellationToken>(),
                     It.IsAny<IProgress<VaultBackupProgress>>()))
-                .ReturnsAsync(CreateVaultBackupResult.Cancelled());
+                .ReturnsAsync(CreateVaultBackupPackageResult.Cancelled());
         }
 
         if (vaultRestoreService is null)
@@ -8930,7 +9076,7 @@ public sealed class MainFormPresenterTests
 
         return new MainFormPresenter(
             view.Object,
-            new CreateVaultBackupHandler(vaultBackupService.Object),
+            new CreateVaultBackupPackageHandler(vaultBackupPackageService.Object),
             new RestoreVaultHandler(vaultRestoreService.Object),
             startupCoordinator,
             importDocumentHandler,

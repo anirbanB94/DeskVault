@@ -95,21 +95,22 @@ public interface IMainFormView
     string? SelectFileToImport();
 
     /// <summary>
-    /// Displays a native folder picker for the parent directory in which a
-    /// complete validated backup will be published.
+    /// Displays a native Save File dialog for a complete encrypted
+    /// single-file DeskVault backup package.
     /// </summary>
     /// <returns>
-    /// The selected existing parent directory, or <see langword="null"/> when cancelled.
+    /// The selected destination package file path, or <see langword="null"/>
+    /// when the dialog is cancelled.
     /// </returns>
-    string? SelectVaultBackupDestinationDirectory();
+    string? SelectVaultBackupDestinationFilePath();
 
     /// <summary>
-    /// Displays a native folder picker for a complete published vault backup directory.
+    /// Displays a native file picker for a DeskVault backup package or a legacy backup manifest.
     /// </summary>
     /// <returns>
-    /// The selected backup directory, or <see langword="null"/> when cancelled.
+    /// The selected package or manifest path, or <see langword="null"/> when cancelled.
     /// </returns>
-    string? SelectVaultRestoreBackupDirectory();
+    string? SelectVaultRestoreBackupPath();
 
     /// <summary>
     /// Gets the current search text.
@@ -388,6 +389,18 @@ public interface IMainFormView
     /// <see langword="false"/>.
     /// </returns>
     bool ConfirmVaultRestore(long expectedSessionRevision = 0);
+
+    /// <summary>
+    /// Displays a confirmation before creating an encrypted vault backup.
+    /// </summary>
+    /// <param name="expectedSessionRevision">
+    /// The authenticated security-session revision that owns the confirmation.
+    /// </param>
+    /// <returns>
+    /// <see langword="true"/> when the user confirms; otherwise,
+    /// <see langword="false"/>.
+    /// </returns>
+    bool ConfirmVaultBackup(long expectedSessionRevision = 0);
 
     /// <summary>
     /// Displays an error message.

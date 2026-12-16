@@ -100,8 +100,9 @@ public sealed class InfrastructureDependencyInjectionTests
 
     /// <summary>
     /// Verifies that the encrypted database snapshot service,
-    /// document-artifact snapshot service, manifest factory and
-    /// application-facing backup service are registered as singletons.
+    /// document-artifact snapshot service and manifest factory are
+    /// registered as singletons, while the directory and package backup
+    /// contracts resolve to the same application-facing service instance.
     /// </summary>
     [Fact]
     public void AddInfrastructure_RegistersVaultBackupServicesAsSingletons()
@@ -135,6 +136,12 @@ public sealed class InfrastructureDependencyInjectionTests
         IVaultBackupService secondBackupService =
             serviceProvider.GetRequiredService<IVaultBackupService>();
 
+        IVaultBackupPackageService firstPackageService =
+            serviceProvider.GetRequiredService<IVaultBackupPackageService>();
+
+        IVaultBackupPackageService secondPackageService =
+            serviceProvider.GetRequiredService<IVaultBackupPackageService>();
+
         // Assert
         Assert.Same(
             firstDatabaseSnapshotService,
@@ -154,6 +161,17 @@ public sealed class InfrastructureDependencyInjectionTests
         Assert.Same(
             firstBackupService,
             secondBackupService);
+
+        Assert.IsType<VaultBackupService>(
+            firstPackageService);
+
+        Assert.Same(
+            firstBackupService,
+            firstPackageService);
+
+        Assert.Same(
+            firstPackageService,
+            secondPackageService);
     }
 
     /// <summary>

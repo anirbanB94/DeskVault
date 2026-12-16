@@ -247,6 +247,438 @@ public sealed class VaultRestoreCandidateStagerTests
     }
 
     /// <summary>
+    /// Verifies that selecting the manifest file of a legacy backup stages
+    /// the complete backup through the existing directory validation path.
+    /// </summary>
+    [Fact]
+    public async Task StageAsync_WhenLegacyManifestFileIsSelected_StagesContainingBackupDirectory()
+    {
+        // Arrange
+        await using var fixture =
+            new RestoreCandidateStagerTestFixture();
+
+        CancellationToken cancellationToken =
+            TestContext.Current.CancellationToken;
+
+        string backupDirectory =
+            await fixture.CreateValidBackupAsync(
+                cancellationToken);
+
+        string manifestPath =
+            Path.Combine(
+                backupDirectory,
+                VaultBackupStagedSetValidator.ManifestFileName);
+
+        VaultRestoreCandidateStager stager =
+            fixture.Services.GetRequiredService<VaultRestoreCandidateStager>();
+
+        byte[] canonicalDatabaseBefore =
+            await File.ReadAllBytesAsync(
+                fixture.DataPaths.DatabasePath,
+                cancellationToken);
+
+        // Act
+        VaultRestoreCandidate candidate =
+            await stager.StageAsync(
+                manifestPath,
+                cancellationToken);
+
+        try
+        {
+            // Assert
+            Assert.True(File.Exists(candidate.DatabasePath));
+            Assert.True(Directory.Exists(candidate.DocumentsDirectory));
+            Assert.True(Directory.Exists(candidate.SecurityDirectory));
+            Assert.True(Directory.Exists(backupDirectory));
+
+            byte[] canonicalDatabaseAfter =
+                await File.ReadAllBytesAsync(
+                    fixture.DataPaths.DatabasePath,
+                    cancellationToken);
+
+            Assert.Equal(
+                canonicalDatabaseBefore,
+                canonicalDatabaseAfter);
+        }
+        finally
+        {
+            Assert.True(stager.TryDiscard(candidate));
+        }
+    }
+
+    /// <summary>
+    /// Verifies that a completed single-file package enters the existing
+    /// restore candidate workflow without changing the canonical vault or
+    /// invalidating the legacy directory-backed backup.
+    /// </summary>
+    [Fact]
+    public async Task StageAsync_WhenPackageIsValid_CreatesVerifiedCandidateAndPreservesLegacyBackup()
+    {
+        // Arrange
+        await using var fixture =
+            new RestoreCandidateStagerTestFixture();
+
+        CancellationToken cancellationToken =
+            TestContext.Current.CancellationToken;
+
+        string backupDirectory =
+            await fixture.CreateValidBackupAsync(
+                cancellationToken);
+
+        string sourceManifestPath =
+            Path.Combine(
+                backupDirectory,
+                VaultBackupStagedSetValidator.ManifestFileName);
+
+        byte[] serializedSourceManifest =
+            await File.ReadAllBytesAsync(
+                sourceManifestPath,
+                cancellationToken);
+
+        VaultBackupManifest sourceManifest =
+            await VaultBackupStagedSetValidator.ValidateAsync(
+                backupDirectory,
+                serializedSourceManifest,
+                cancellationToken);
+
+        VaultBackupSet backupSet =
+            await VaultBackupStagedSetValidator.ValidateSetAsync(
+                backupDirectory,
+                serializedSourceManifest,
+                cancellationToken);
+
+        string packagePath =
+            Path.Combine(
+                fixture.SourceDirectory,
+                $"restore-candidate-stager-test{VaultBackupPackageFormat.PackageFileExtension}");
+
+        _ = await VaultBackupPackageWriter.WriteAsync(
+            backupSet,
+            packagePath,
+            cancellationToken: cancellationToken);
+
+        byte[] canonicalDatabaseBefore =
+            await File.ReadAllBytesAsync(
+                fixture.DataPaths.DatabasePath,
+                cancellationToken: cancellationToken);
+
+        VaultRestoreCandidateStager stager =
+            fixture.Services.GetRequiredService<VaultRestoreCandidateStager>();
+
+        // Act
+        VaultRestoreCandidate candidate =
+            await stager.StageAsync(
+                packagePath,
+                cancellationToken: cancellationToken);
+
+        try
+        {
+            // Assert: identity and candidate boundary.
+            Assert.Equal(
+                sourceManifest.BackupId,
+                candidate.Manifest.BackupId);
+
+            Assert.Equal(
+                sourceManifest.VaultIdentity,
+                candidate.Manifest.VaultIdentity);
+
+            Assert.True(
+                File.Exists(candidate.DatabasePath));
+
+            Assert.True(
+                Directory.Exists(candidate.DocumentsDirectory));
+
+            Assert.True(
+                Directory.Exists(candidate.SecurityDirectory));
+
+            Assert.Equal(
+                await VaultRestoreDatabaseFingerprint.ComputeSha256Async(
+                    candidate.DatabasePath,
+                    cancellationToken),
+                candidate.DatabaseSha256);
+
+            // Encrypted documents and protected-key components must remain
+            // byte-for-byte identical when staged from the package.
+            foreach (VaultBackupComponentDescriptor component
+                     in sourceManifest.Components.Where(
+                         component =>
+                             component.Kind != VaultBackupComponentKind.DatabaseSnapshot))
+            {
+                string sourceComponentPath =
+                    Path.Combine(
+                        backupDirectory,
+                        component.RelativePath.Replace(
+                            '/',
+                            Path.DirectorySeparatorChar));
+
+                string candidateComponentPath =
+                    Path.Combine(
+                        candidate.CandidateDirectory,
+                        component.RelativePath.Replace(
+                            '/',
+                            Path.DirectorySeparatorChar));
+
+                byte[] sourceComponentBytes =
+                    await File.ReadAllBytesAsync(
+                        sourceComponentPath,
+                        cancellationToken);
+
+                byte[] candidateComponentBytes =
+                    await File.ReadAllBytesAsync(
+                        candidateComponentPath,
+                        cancellationToken);
+
+                Assert.Equal(
+                    sourceComponentBytes,
+                    candidateComponentBytes);
+            }
+
+            // Candidate initialization must not change the authoritative database.
+            byte[] canonicalDatabaseAfter =
+                await File.ReadAllBytesAsync(
+                    fixture.DataPaths.DatabasePath,
+                    cancellationToken);
+
+            Assert.Equal(
+                canonicalDatabaseBefore,
+                canonicalDatabaseAfter);
+
+            // Both the package and the legacy backup must remain available.
+            Assert.True(
+                File.Exists(packagePath));
+
+            Assert.True(
+                Directory.Exists(backupDirectory));
+        }
+        finally
+        {
+            Assert.True(
+                stager.TryDiscard(candidate));
+        }
+    }
+
+    /// <summary>
+    /// Verifies that a package with a readable but unsupported recovery target
+    /// receives the dedicated restore failure before candidate creation.
+    /// </summary>
+    [Fact]
+    public async Task StageAsync_WhenPackageRecoveryTargetIsUnsupported_ThrowsTypedFailureBeforeCreatingCandidate()
+    {
+        // Arrange
+        await using var fixture =
+            new RestoreCandidateStagerTestFixture();
+
+        CancellationToken cancellationToken =
+            TestContext.Current.CancellationToken;
+
+        string backupDirectory =
+            await fixture.CreateValidBackupAsync(
+                cancellationToken);
+
+        string sourceManifestPath =
+            Path.Combine(
+                backupDirectory,
+                VaultBackupStagedSetValidator.ManifestFileName);
+
+        byte[] serializedSourceManifest =
+            await File.ReadAllBytesAsync(
+                sourceManifestPath,
+                cancellationToken);
+
+        VaultBackupSet backupSet =
+            await VaultBackupStagedSetValidator.ValidateSetAsync(
+                backupDirectory,
+                serializedSourceManifest,
+                cancellationToken);
+
+        string packagePath =
+            Path.Combine(
+                fixture.SourceDirectory,
+                $"unsupported-recovery-target{VaultBackupPackageFormat.PackageFileExtension}");
+
+        _ = await VaultBackupPackageWriter.WriteAsync(
+            backupSet,
+            packagePath,
+            cancellationToken: cancellationToken);
+
+        string originalManifest =
+            Encoding.UTF8.GetString(serializedSourceManifest);
+
+        const string supportedRecoveryTarget =
+            "\"recoveryTarget\": \"originalWindowsDpapiCurrentUser\"";
+
+        const string unsupportedRecoveryTarget =
+            "\"recoveryTarget\": \"futureWindowsRecovery\"";
+
+        Assert.Contains(
+            supportedRecoveryTarget,
+            originalManifest,
+            StringComparison.Ordinal);
+
+        string modifiedManifest =
+            originalManifest.Replace(
+                supportedRecoveryTarget,
+                unsupportedRecoveryTarget,
+                StringComparison.Ordinal);
+
+        Assert.NotEqual(
+            originalManifest,
+            modifiedManifest);
+
+        await ReplacePackageEntryAsync(
+            packagePath,
+            VaultBackupPackageFormat.ManifestEntryName,
+            Encoding.UTF8.GetBytes(modifiedManifest),
+            cancellationToken);
+
+        string restoreStagingRoot =
+            Path.Combine(
+                fixture.DataPaths.RootDirectory,
+                ".DeskVault-Restore");
+
+        Assert.False(
+            Directory.Exists(restoreStagingRoot));
+
+        VaultRestoreCandidateStager stager =
+            fixture.Services.GetRequiredService<VaultRestoreCandidateStager>();
+
+        Guid candidateId = Guid.NewGuid();
+
+        // Act
+        await Assert.ThrowsAsync<UnsupportedVaultBackupRecoveryTargetException>(
+            () => stager.StageAsync(
+                packagePath,
+                candidateId,
+                cancellationToken));
+
+        // Assert
+        Assert.False(
+            Directory.Exists(restoreStagingRoot));
+
+        Assert.False(
+            Directory.Exists(
+                Path.Combine(
+                    restoreStagingRoot,
+                    candidateId.ToString("N"))));
+
+        Assert.True(
+            File.Exists(packagePath));
+    }
+
+    /// <summary>
+    /// Verifies that a package component whose contents no longer match its
+    /// manifest digest is rejected before a restore candidate is created.
+    /// </summary>
+    [Fact]
+    public async Task StageAsync_WhenPackageComponentIsTampered_RejectsBeforeCreatingCandidate()
+    {
+        // Arrange
+        await using var fixture =
+            new RestoreCandidateStagerTestFixture();
+
+        CancellationToken cancellationToken =
+            TestContext.Current.CancellationToken;
+
+        string backupDirectory =
+            await fixture.CreateValidBackupAsync(
+                cancellationToken);
+
+        string sourceManifestPath =
+            Path.Combine(
+                backupDirectory,
+                VaultBackupStagedSetValidator.ManifestFileName);
+
+        byte[] serializedSourceManifest =
+            await File.ReadAllBytesAsync(
+                sourceManifestPath,
+                cancellationToken);
+
+        VaultBackupManifest sourceManifest =
+            await VaultBackupStagedSetValidator.ValidateAsync(
+                backupDirectory,
+                serializedSourceManifest,
+                cancellationToken);
+
+        VaultBackupSet backupSet =
+            await VaultBackupStagedSetValidator.ValidateSetAsync(
+                backupDirectory,
+                serializedSourceManifest,
+                cancellationToken);
+
+        string packagePath =
+            Path.Combine(
+                fixture.SourceDirectory,
+                $"tampered-component{VaultBackupPackageFormat.PackageFileExtension}");
+
+        _ = await VaultBackupPackageWriter.WriteAsync(
+            backupSet,
+            packagePath,
+            cancellationToken: cancellationToken);
+
+        VaultBackupComponentDescriptor component =
+            sourceManifest.Components.First(
+                item =>
+                    item.Kind != VaultBackupComponentKind.DatabaseSnapshot);
+
+        string sourceComponentPath =
+            Path.Combine(
+                backupDirectory,
+                component.RelativePath.Replace(
+                    '/',
+                    Path.DirectorySeparatorChar));
+
+        byte[] tamperedComponentBytes =
+            await File.ReadAllBytesAsync(
+                sourceComponentPath,
+                cancellationToken);
+
+        Assert.NotEmpty(
+            tamperedComponentBytes);
+
+        // Preserve the declared component size but invalidate its SHA-256 digest.
+        tamperedComponentBytes[0] ^= 0x01;
+
+        await ReplacePackageEntryAsync(
+            packagePath,
+            component.RelativePath,
+            tamperedComponentBytes,
+            cancellationToken);
+
+        string restoreStagingRoot =
+            Path.Combine(
+                fixture.DataPaths.RootDirectory,
+                ".DeskVault-Restore");
+
+        Assert.False(
+            Directory.Exists(restoreStagingRoot));
+
+        VaultRestoreCandidateStager stager =
+            fixture.Services.GetRequiredService<VaultRestoreCandidateStager>();
+
+        Guid candidateId = Guid.NewGuid();
+
+        // Act
+        await Assert.ThrowsAsync<InvalidDataException>(
+            () => stager.StageAsync(
+                packagePath,
+                candidateId,
+                cancellationToken));
+
+        // Assert
+        Assert.False(
+            Directory.Exists(restoreStagingRoot));
+
+        Assert.False(
+            Directory.Exists(
+                Path.Combine(
+                    restoreStagingRoot,
+                    candidateId.ToString("N"))));
+
+        Assert.True(
+            File.Exists(packagePath));
+    }
+
+    /// <summary>
     /// Verifies that a readable but unsupported recovery-target declaration
     /// receives its dedicated failure classification before candidate creation.
     /// </summary>
@@ -918,6 +1350,26 @@ public sealed class VaultRestoreCandidateStagerTests
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Replaces one entry inside an authenticated package and reseals it for restore integration tests.
+    /// </summary>
+    /// <param name="packagePath">The package file to update.</param>
+    /// <param name="entryName">The exact archive entry name to replace.</param>
+    /// <param name="replacementBytes">The replacement uncompressed entry bytes.</param>
+    /// <param name="cancellationToken">The token used to cancel the replacement write.</param>
+    private static async Task ReplacePackageEntryAsync(
+        string packagePath,
+        string entryName,
+        byte[] replacementBytes,
+        CancellationToken cancellationToken)
+    {
+        await VaultBackupPackageTestMutator.ReplaceEntryAsync(
+            packagePath,
+            entryName,
+            replacementBytes,
+            cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

@@ -41,6 +41,187 @@ public sealed class VaultBackupStagedSetValidatorTests
     }
 
     /// <summary>
+    /// Verifies that complete staged-set validation returns a typed
+    /// backup-set view with the canonical root and manifest paths.
+    /// </summary>
+    [Fact]
+    public async Task ValidateSetAsync_WhenAllDeclaredComponentsArePresent_ReturnsValidatedBackupSet()
+    {
+        // Arrange
+        using var context = new TestContext();
+
+        VaultBackupManifest expectedManifest =
+            context.CreateValidStagedSet(
+                includeDocumentArtifact: true);
+
+        // Act
+        VaultBackupSet validatedBackupSet =
+            await VaultBackupStagedSetValidator.ValidateSetAsync(
+                context.StagingDirectory,
+                context.SerializedManifest,
+                Xunit.TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.Equal(
+            Path.TrimEndingDirectorySeparator(
+                Path.GetFullPath(context.StagingDirectory)),
+            validatedBackupSet.RootDirectoryPath);
+
+        Assert.Equal(
+            expectedManifest.BackupId,
+            validatedBackupSet.BackupId);
+
+        Assert.Equal(
+            expectedManifest.Components,
+            validatedBackupSet.Manifest.Components);
+
+        Assert.Equal(
+            Path.Combine(
+                validatedBackupSet.RootDirectoryPath,
+                VaultBackupStagedSetValidator.ManifestFileName),
+            validatedBackupSet.ManifestFilePath);
+
+        VaultBackupComponentDescriptor databaseComponent =
+            validatedBackupSet.Manifest.Components.Single(
+                component =>
+                    component.Kind ==
+                    VaultBackupComponentKind.DatabaseSnapshot);
+
+        Assert.Equal(
+            Path.Combine(
+                validatedBackupSet.RootDirectoryPath,
+                "Database",
+                "DeskVault.db"),
+            validatedBackupSet.GetComponentPath(
+                databaseComponent));
+    }
+
+    /// <summary>
+    /// Verifies that a backup-set view snapshots a caller-owned mutable
+    /// component list instead of retaining the mutable collection.
+    /// </summary>
+    [Fact]
+    public void VaultBackupSet_WhenSourceComponentListChanges_PreservesValidatedInventory()
+    {
+        // Arrange
+        using var context = new TestContext();
+
+        VaultBackupManifest manifest =
+            context.CreateValidStagedSet(
+                includeDocumentArtifact: true);
+
+        List<VaultBackupComponentDescriptor> mutableComponents =
+        [
+            .. manifest.Components
+        ];
+
+        VaultBackupManifest mutableManifest =
+            manifest with
+            {
+                Components = mutableComponents
+            };
+
+        // Act
+        VaultBackupSet backupSet =
+            new(
+                context.StagingDirectory,
+                mutableManifest);
+
+        mutableComponents.Clear();
+
+        // Assert
+        Assert.Equal(
+            manifest.Components.Count,
+            backupSet.Manifest.Components.Count);
+
+        Assert.Equal(
+            manifest.Components[0],
+            backupSet.Manifest.Components[0]);
+    }
+
+    /// <summary>
+    /// Verifies that a backup-set view cannot resolve a component
+    /// that is absent from its manifest inventory.
+    /// </summary>
+    [Fact]
+    public void GetComponentPath_WhenComponentIsNotDeclared_ThrowsArgumentException()
+    {
+        // Arrange
+        using var context = new TestContext();
+
+        VaultBackupManifest manifest =
+            context.CreateValidStagedSet(
+                includeDocumentArtifact: true);
+
+        VaultBackupSet backupSet =
+            new(
+                context.StagingDirectory,
+                manifest);
+
+        VaultBackupComponentDescriptor undeclaredComponent =
+            manifest.Components[0] with
+            {
+                RelativePath = "Database/undeclared.db"
+            };
+
+        // Act
+        void Act()
+        {
+            _ = backupSet.GetComponentPath(
+                undeclaredComponent);
+        }
+
+        // Assert
+        Assert.Throws<ArgumentException>(
+            Act);
+    }
+
+    /// <summary>
+    /// Verifies that the backup-set abstraction independently rejects
+    /// a manifest containing an unsafe component path.
+    /// </summary>
+    [Fact]
+    public void VaultBackupSet_WhenManifestContainsTraversalPath_ThrowsInvalidDataException()
+    {
+        // Arrange
+        using var context = new TestContext();
+
+        VaultBackupManifest manifest =
+            context.CreateValidStagedSet(
+                includeDocumentArtifact: true);
+
+        VaultBackupComponentDescriptor invalidComponent =
+            manifest.Components[0] with
+            {
+                RelativePath = "../outside.db"
+            };
+
+        VaultBackupComponentDescriptor[] components =
+        [
+            .. manifest.Components
+        ];
+
+        components[0] = invalidComponent;
+
+        VaultBackupManifest invalidManifest =
+            manifest with
+            {
+                Components = components
+            };
+
+        // Act
+        void Act()
+        {
+            _ = new VaultBackupSet(
+                context.StagingDirectory,
+                invalidManifest);
+        }
+
+        // Assert
+        Assert.Throws<InvalidDataException>(
+            Act);
+    }
+    /// <summary>
     /// Verifies that an empty Documents directory is valid when the
     /// database snapshot contains no document identities.
     /// </summary>
