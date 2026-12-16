@@ -55,6 +55,14 @@ presentation. These are distinct capabilities with explicit security,
 persistence, and presentation boundaries; each implementation must conform
 to this contract and preserve the existing decisions referenced below.
 
+For single-file publication, the logical backup set is represented as a
+versioned inner ZIP archive and then protected by a versioned authenticated
+encrypted envelope. The physical `.dvaultbackup` file is always the `DVLTENC2`
+envelope; an unencrypted or raw ZIP is never a supported single-file package.
+The inner package descriptor, manifest, and envelope have separate version
+boundaries. The existing directory-backed restore representation remains
+supported as a distinct input form.
+
 ## Logical Backup Set
 
 ### Required Components
@@ -122,10 +130,107 @@ The component paths are canonical and purpose-bound:
 | Document key recovery | `Security/master.key` | Document key purpose, `KeyId`, and `KeyVersion` |
 | Database key recovery | `Security/database.key` | Database key purpose, `KeyId`, and `KeyVersion` |
 
-The manifest is a descriptor for the component set, not another encrypted
-vault data component. The descriptor's serialization/container placement is
-not an archive-format decision and must not cause the manifest itself to be
-mistaken for document or key payload data.
+The manifest is the descriptor for the logical component set, not another
+encrypted vault data component. In a single-file package, it is stored as the
+`manifest.json` entry inside the inner ZIP archive. It remains the sole
+authority for the component inventory, component identities, canonical paths,
+sizes, digests, and key-recovery relationships. The physical package-format
+descriptor is separate and does not duplicate that inventory.
+
+## Single-File Backup Package Format
+
+### Physical Encrypted Envelope
+
+A published single-file vault backup uses the `.dvaultbackup` extension and
+its physical file representation is always the DeskVault authenticated
+encrypted envelope identified by the eight-byte magic `DVLTENC2`. The current
+physical envelope format version is `2`. A raw ZIP archive, including a ZIP
+whose entries would otherwise form a valid DeskVault logical backup, is not a
+supported `.dvaultbackup` representation and must be rejected by the package
+reader before ZIP parsing. The envelope signature and version are mandatory;
+there is no raw-ZIP or unencrypted-package fallback.
+
+The envelope encrypts the complete inner ZIP archive, including its package
+format descriptor, logical manifest, and every component entry. For each
+package, DeskVault generates an independent random 256-bit content-encryption
+key and protects that key with Windows DPAPI using
+`DataProtectionScope.CurrentUser` and a dedicated package-content-key DPAPI
+entropy value. This
+package content key is separate from the existing document-encryption and
+database-encryption keys. It does not replace, derive, re-protect, or change
+the identity or version of either vault key.
+
+The envelope uses AES-256-GCM in authenticated records. Each data record
+carries at most 1 MiB of plaintext, uses a fresh 96-bit nonce and a 128-bit
+authentication tag, and authenticates the complete envelope header, record
+type, sequence number, and declared plaintext length as associated data. A
+separate authenticated terminal record binds the completed data-record count
+and total plaintext length. Missing completion records, altered or reordered
+records, truncation, and trailing data are invalid. The reader authenticates
+the complete envelope before it exposes a seekable stream of the inner ZIP
+bytes to archive parsing or component validation.
+
+The envelope format version is independent of every inner format version.
+The current version boundaries are:
+
+- physical encrypted envelope: `DVLTENC2`, version `2`;
+- inner logical package descriptor: identifier
+  `DeskVault.VaultBackupPackage`, version `1`, stored at `format.json`;
+- logical backup manifest: version `1`, stored at `manifest.json`.
+
+The inner package version is also independent of the encrypted SQLite
+database format, encrypted document-record format, and protected-key payload
+format. A change to one format does not implicitly change any other version.
+The package reader must reject an unsupported physical envelope version or
+unsupported inner package identifier/version; it must not infer compatibility
+from a matching filename extension or from the presence of a ZIP signature.
+
+### Inner ZIP Archive and Manifest Authority
+
+The authenticated plaintext carried by the envelope is one ZIP archive. The
+archive contains exactly:
+
+1. `format.json`, containing the package-format identifier and version only;
+2. `manifest.json`, containing the existing versioned logical backup
+   descriptor and the sole component inventory; and
+3. the exact component files declared by that manifest, at their canonical
+   relative component paths.
+
+The required component paths remain `Database/DeskVault.db`, zero or more
+`Documents/{document-id}.dvault` entries, `Security/master.key`, and
+`Security/database.key`. The archive does not contain a second component
+inventory, ZIP directory entries, internal staging ownership records,
+coordination artifacts, SQLite sidecars, restore journals, or unrelated
+filesystem entries. The `format.json` descriptor identifies the physical
+inner package format; it does not determine which vault components belong to
+the backup. `manifest.json` remains authoritative for that decision.
+
+The package reader validates the complete archive inventory against the
+format descriptor and manifest before the backup is accepted. Duplicate,
+missing, unexpected, ambiguous, or unsupported entries are rejected. Archive
+entry names and declared component paths must satisfy the canonical path and
+identity rules in this ADR. The reader rejects traversal and rooted paths,
+alternate path separators, unsafe or non-canonical names, case-insensitive
+collisions, directory or non-regular-file entries, and entries that do not
+correspond to a manifest-declared component. Entry counts and expanded data
+sizes are bounded by the implementation's package resource limits. The
+reader does not extract arbitrary archive paths or allow archive entries to
+choose destinations outside the operation-owned restore candidate.
+
+The package writer streams the inner ZIP archive directly into the encrypted
+envelope writer. It must not create a plaintext ZIP temporary file on disk.
+The temporary file used for publication contains only the encrypted physical
+envelope; its existence does not create a plaintext archive staging path.
+
+### Directory-Backup Compatibility Boundary
+
+The existing directory-backed backup representation remains supported as a
+separate restore input. The restore workflow may receive the legacy backup
+directory path or its `manifest.json` path; when the manifest path is
+provided, the workflow resolves the containing directory and uses the existing
+logical backup-set validation and candidate-staging contract. This compatibility applies to directory-backed backup sets only.
+It does not authorize an unencrypted ZIP file with a `.dvaultbackup`
+extension, and it does not create a legacy raw-ZIP package format.
 
 ## Supported Recovery Target and Key Prerequisites
 
@@ -354,8 +459,18 @@ candidate must not be exposed as a completed valid backup.
 A completed backup must not be silently replaced by an incomplete or failed
 operation. Publication of a newly completed backup must not destroy an
 existing completed backup without an explicit, separately defined replacement
-policy. The backup creation implementation owns its concrete temporary-file
-and publication mechanics while preserving this contract.
+policy.
+
+For a `.dvaultbackup` package, Infrastructure writes the encrypted envelope
+to a newly created temporary file beside the requested destination. The inner
+ZIP is streamed directly into the encrypted envelope writer; no plaintext
+ZIP temporary file is created. After the archive and authenticated terminal
+record are complete, the writer validates the temporary package through the
+production package reader, flushes the completed encrypted file, and publishes
+it with a same-volume move that does not overwrite an existing destination.
+The temporary-file cleanup path may remove only the temporary file owned by
+that operation. A pre-existing destination is preserved on failure,
+cancellation, or a no-overwrite collision.
 
 ## Excluded Vault-Intrinsic Files
 
@@ -385,13 +500,29 @@ SQLite sidecars as separate vault components.
 
 ### Validate Before Promotion
 
-A restore must first inspect the backup descriptor and validate the complete
-component inventory, relative paths, sizes, digests, document relationships,
-key identity/version relationships, format version, and recovery target.
-The restore workflow must verify that the required original DPAPI CurrentUser
-context can unprotect both exact protected key components and must recover
-and validate the complete key pair through `IVaultKeyRecoveryService` before
-the candidate is eligible for promotion.
+A restore must validate the selected source before it can become an
+eligible candidate. For a `.dvaultbackup` source, the package reader first
+requires the supported `DVLTENC2` envelope and authenticates the complete
+envelope. It then validates the inner `format.json` descriptor, the
+`manifest.json` descriptor, the exact archive inventory, component paths,
+sizes, digests, document relationships, key identity/version relationships,
+all applicable format versions, and the recovery target. A raw ZIP file is
+rejected; the restore workflow must not open it directly or treat its ZIP
+contents as an alternate package representation.
+
+For a directory-backed source, the existing manifest-based validation path
+remains available. Selecting the legacy `manifest.json` resolves its
+containing backup directory. This directory restore path is distinct from
+single-file package parsing and does not weaken the encrypted-only
+`.dvaultbackup` rule.
+
+After package or directory validation, the restore workflow must verify that
+the required original DPAPI CurrentUser context can unprotect both exact
+protected key components and must recover and validate the complete key pair
+through `IVaultKeyRecoveryService` before the candidate is eligible for
+promotion. For a package source, only the manifest-declared components are
+streamed into operation-owned candidate paths; archive paths are never used
+as direct canonical destinations.
 
 This pre-promotion operation is recovery-only; it does not use strict
 canonical-key retrieval because the candidate key artifacts are not yet
@@ -720,14 +851,30 @@ isolated staging, durable transition evidence, preservation of the previous
 state, and deterministic rollback/restart behavior. It does not claim a
 single atomic transaction across the database and filesystem.
 
-### Require a Specific Archive or SQLite Backup API
+### Publish an Unencrypted ZIP as the Single-File Backup
 
-Rejected for this contract.
+Rejected.
 
-The architecture defines the required logical component set, consistency,
-integrity, and authority properties. The implementation must select and
-validate the concrete database snapshot and storage format without turning an
-unverified API or archive choice into an architectural guarantee.
+A ZIP archive by itself does not provide the confidentiality and
+authenticated-integrity boundary required for a published `.dvaultbackup` file.
+The inner ZIP is used only as a logical container and is always encrypted
+inside the `DVLTENC2` envelope. A raw ZIP, even one with a valid descriptor
+and manifest, is not accepted as a single-file backup package. Existing
+directory-backed restore remains a separate compatibility path.
+
+### Couple the Physical Envelope, Inner Package, and Manifest Versions
+
+Rejected.
+
+The physical envelope, inner package descriptor, and logical manifest have
+different responsibilities and independent evolution boundaries. Their
+versions are validated independently; changing the envelope record framing
+must not implicitly alter the logical component inventory or the version of
+the encrypted database, document records, or protected-key payloads.
+
+The encrypted SQLite snapshot mechanism remains governed by ADR-0009. This
+ADR defines the required coherent snapshot property and the package boundary,
+not a replacement SQLite-provider or snapshot API decision.
 
 ## Consequences
 
@@ -742,6 +889,14 @@ unverified API or archive choice into an architectural guarantee.
   communicates the DPAPI CurrentUser limitation.
 - Manifest validation detects incomplete, inconsistent, unsafe, or corrupted
   component sets before they are reported as restorable.
+- A `.dvaultbackup` is a single physical file whose complete inner ZIP is
+  protected by an authenticated encrypted envelope; the manifest remains the
+  authority for its logical component inventory.
+- Raw or unencrypted ZIP files are not accepted as `.dvaultbackup` packages,
+  while the established directory-backed restore path remains supported.
+- Package creation does not persist a plaintext ZIP temporary file and
+  publishes only a completed package that has passed production-reader
+  validation.
 - Backup creation reuses document-scoped coordination without introducing a
   global lock for normal active operations.
 - Restore cannot destructively overlap active sessions or permit new sessions
@@ -764,6 +919,11 @@ unverified API or archive choice into an architectural guarantee.
   under its document lease, even when most components were copied.
 - Recovery is intentionally limited to the original Windows DPAPI CurrentUser
   context until a separate portable key-recovery design is approved.
+- Opening a `.dvaultbackup` also requires the Windows DPAPI CurrentUser
+  context that can unprotect that package's independent content key; the
+  package does not provide cross-user or cross-device portability.
+- The physical envelope, inner package descriptor, and logical manifest have
+  separate version numbers that must be maintained and validated independently.
 - Restore requires a durable journal/transition record, isolated candidate
   storage, rollback retention, and exclusive maintenance coordination.
 - A failed rollback may leave the vault unavailable until a safe recovery
@@ -868,6 +1028,49 @@ The implementation and feature-level validation must demonstrate at least:
     or `RolledBack` result, but it retains cleanup metadata for startup recovery.
 44. Cleanup plans, intents, and journals contain no plaintext document content,
     plaintext key bytes, credentials, or sensitive diagnostic data.
+45. Every published `.dvaultbackup` is a `DVLTENC2` encrypted envelope at
+    physical envelope version `2`; a raw ZIP file is never published as the
+    physical package.
+46. An unsupported envelope version, malformed header, invalid protected-key
+    length, unsupported chunk size, or invalid record boundary is rejected.
+47. Each package uses an independently generated 256-bit content key protected
+    with Windows DPAPI `CurrentUser`; this key is distinct from the vault's
+    document-encryption and database-encryption keys.
+48. Package data records use AES-256-GCM with fresh 96-bit nonces and 128-bit
+    tags; associated data binds the header, record type, sequence, and declared
+    plaintext length.
+49. The authenticated terminal record binds the completed data-record count
+    and total plaintext length; missing terminal records, tampered or reordered
+    records, truncation, and trailing bytes are rejected.
+50. The package reader authenticates the complete envelope before returning
+    the seekable inner-ZIP stream or parsing any ZIP entry.
+51. A raw ZIP signature supplied as a `.dvaultbackup` file is rejected before
+    ZIP parsing, even when the ZIP contains a valid `format.json`, manifest,
+    and otherwise valid logical backup components.
+52. The inner ZIP contains exactly `format.json`, `manifest.json`, and the
+    component entries declared by the manifest; directory entries, duplicate
+    names, extra entries, and missing entries are rejected.
+53. The `format.json` descriptor identifies `DeskVault.VaultBackupPackage`
+    version `1` and does not duplicate the component inventory; `manifest.json`
+    remains the sole logical component inventory.
+54. Physical envelope version, inner package version, manifest version,
+    encrypted database format, document-record format, and protected-key
+    payload format are independently validated and are not implicitly coupled.
+55. ZIP entry names are checked for traversal, rooted paths, alternate
+    separators, non-canonical names, case-insensitive collisions, directory
+    or non-regular-file entries, and paths not declared by the manifest.
+56. Archive entry counts and expanded sizes remain within configured package
+    resource limits, and extraction writes only declared components beneath
+    operation-owned candidate paths.
+57. Package creation streams the ZIP directly into the encrypted output
+    stream and never writes a plaintext ZIP temporary file to disk.
+58. The completed encrypted temporary package is validated through the
+    production package reader before a same-volume no-overwrite publication
+    move; an existing destination remains unchanged on failure or collision.
+59. The existing directory-backed restore workflow remains supported when
+    invoked with the backup directory path or its legacy `manifest.json` path.
+60. Legacy directory compatibility does not permit an unencrypted ZIP file
+    with a `.dvaultbackup` extension or reinstate a raw-ZIP reader fallback.
 
 ## Related Decisions
 
