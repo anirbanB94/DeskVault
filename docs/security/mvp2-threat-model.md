@@ -5,7 +5,7 @@
 | Property | Value |
 |---|---|
 | Document | MVP2 Security Threat Model and Integrated Control Evidence |
-| Status | Integrated #235 assessment completed and merged; control-specific evidence limitations and open follow-ups remain explicit in Sections 10, 11, 14 and E-27/E-28. Subsequent #189 and #320 task-local evidence is recorded separately in E-29 and E-30. |
+| Status | The original #221 integrated assessment remains complete with its recorded limitations. The #202 vault-recovery security extension is recorded separately in Section 18. Parent #202 and child #464 remain open; #464 has local verification evidence but no hosted PR/CI evidence yet. |
 | Baseline Technical Task | #230 — Establish MVP2 threat model and security control baseline |
 | Integrated verification task | #235 — Validate MVP2 security controls against the threat model |
 | Parent PBI | #221 — Strengthen DeskVault Security Against Common Threats |
@@ -25,7 +25,7 @@
 | Supplementary task-local implementation evidence | #189 strict document/database key retrieval (E-29); #320 in-app presentation protection (E-30). These records do not replace or extend the #235 integrated assessment. |
 | Intended audience | Product engineering, architecture, security review, and portfolio reviewers |
 
-This document is the authoritative MVP2 threat model and cross-cutting security control baseline for DeskVault. E-01 through E-19 retain historical source observations; E-20 through E-26 retain task-level implementation evidence; E-27 records the distinct integrated assessment for #235; E-28 records its post-merge verification; E-29 and E-30 record subsequent task-local evidence for #189 and #320 respectively.
+This document is the authoritative MVP2 threat model and cross-cutting security control baseline for DeskVault. E-01 through E-19 retain historical source observations; E-20 through E-26 retain task-level implementation evidence; E-27 records the distinct integrated assessment for #235; E-28 records its post-merge verification; E-29 and E-30 record subsequent task-local evidence for #189 and #320 respectively. Section 18 extends the threat model to the complete vault backup and restore outcome owned by parent PBI #202. This is an additive recovery assessment and does not rewrite the historical #221 control assessment or its evidence.
 
 It documents the supported security model, sensitive assets, trust boundaries, attacker assumptions, threat scenarios, risk-prioritization decisions, implementation ownership, executed validation evidence, unresolved gaps, and residual-risk disposition.
 
@@ -65,6 +65,15 @@ The MVP2 security work should preserve five product outcomes:
 
 The implementation preserves DeskVault's existing local-first architecture. Security hardening does not replace the established encryption, key lifecycle, document viewing, recovery, processing, or persistence designs.
 
+### 2.2 Parent PBI #202 recovery-security assessment
+
+Parent PBI #202 — Enable Safe Vault Recovery is included in this threat model through the recovery extension in Section 18. Its security boundary is the complete recoverable vault, not a database-only copy or an isolated archive-writing feature. The assessment covers backup capture, encrypted database/document consistency, protected key recovery, package publication and validation, restore staging, authoritative promotion and rollback, authenticated WinForms entry points, safe diagnostics, legacy backup compatibility, and the local-first requirement.
+
+The implementation responsibilities are distributed across #203–#207, #420 and #464. Recovery implementation tasks #203–#207 and the WinForms workflow #420 are merged. #464 remains open and its implementation has only local working-tree verification. Parent #202 also remains open. Section 18 distinguishes merged evidence, local evidence, and unexecuted scenarios; it does not declare the parent PBI complete or closed.
+
+The latest user-executed regression run on 2026-12-16 passed the focused package reader/writer selection (**33/33**), the complete Infrastructure suite (**1,101/1,101**), and the full solution (**3,087/3,087**, 0 failed, 0 skipped). The new production-reader rejection test verifies that a rejected read-back package is not published and that an earlier completed package remains byte-identical and readable. These results are local working-tree evidence for #464, not hosted PR/CI evidence.
+
+The supported key-recovery boundary and non-provisioning behavior are implemented under #204. No second-Windows-profile or another-device DPAPI recovery integration attempt was executed. DPAPI `CurrentUser` must not be described as universal device binding or portable merely because its protected blob is present in a backup.
 ## 3. Scope and Methodology
 
 ### 3.1 In scope
@@ -82,15 +91,20 @@ This threat model covers the MVP2 application and data-processing boundaries rel
 - Fail-closed behavior and integrated security verification.
 - Copied-vault protection assumptions and explicitly unsupported attacker capabilities.
 
-### 3.2 Out of scope
+- Complete vault backup capture and validation, including the encrypted database snapshot, corresponding canonical encrypted document artifacts, protected key-recovery information, manifest identity, integrity, and database-to-artifact relationships (#202; #203, #204, #205 and #207).
+- Versioned single-file `.dvaultbackup` packaging, production-reader read-back validation, archive path/resource boundaries, destination-side temporary publication, and compatibility with previously created directory backups (#464).
+- Restore key prerequisites, isolated candidate staging, whole-vault maintenance exclusion, durable promotion journaling, rollback, and restart recovery (#202; #204, #206 and #207).
+- Authenticated WinForms backup/restore entry points, native file selection, progress/cancellation presentation, and safe actionable outcomes (#420).
+- Local-first recovery behavior with no silent cloud upload of vault data or recovery material (#202).
+### 3.2 Existing owners and out-of-scope boundaries
 
-The following remain under their existing product or Technical Task ownership:
+The following adjacent capabilities retain their existing product or Technical Task owners. Parent #202 recovery is included separately in Section 18; that addition does not absorb or replace these owners:
 
 | Item | Existing owner |
 |---|---|
 | Application access, authentication, active-session locking, strict document/database key retrieval, and in-app presentation protection | #185 (session contract: #186; authentication integration: #187; lock/unlock lifecycle: #188; strict key retrieval: #189; automatic lock: #190; workstation transitions: #191; integrated verification: #192; in-app presentation invalidation and cleanup: #320) |
 | Document-viewing authorization and temporary plaintext lifecycle | #193 |
-| Vault backup and restore | #202 |
+| Vault backup and restore | Parent #202 is covered in Section 18 through child tasks #203–#207, #420 and #464. Existing key lifecycle (#220), active-vault concurrency (#214), artifact lifecycle (#102), migration (#103), and application-session (#185) contracts remain authoritative. |
 | Vault-health detection and health-result semantics | #208 |
 | Active-vault concurrency | #214 |
 | Cryptographic key lifecycle and existing encryption architecture | #220 |
@@ -789,7 +803,7 @@ The scan is heuristic. Its result is evidence about the reviewed files and patte
 
 ## 9. Threat Register
 
-The scenarios, initial ratings, and implementation ownership below remain the #221 threat baseline. The **Verification** field in each threat describes the evidence criteria for that threat; actual control-execution results and their authoritative status are recorded in Sections 10 and 11, with integrated local evidence in E-27 and post-merge PR/CI and repository-state evidence in E-28. E-29 and E-30 record subsequent task-local #189 and #320 evidence for adjacent #185 security boundaries; they do not add threats to this register or change the #235 integrated assessment. The three status fields in Section 11 are authoritative; historical task counts in E-20 through E-26 are not current integrated counts.
+The scenarios, initial ratings, and implementation ownership below remain the #221 threat baseline. The **Verification** field in each threat describes the evidence criteria for that threat; actual control-execution results and their authoritative status are recorded in Sections 10 and 11, with integrated local evidence in E-27 and post-merge PR/CI and repository-state evidence in E-28. E-29 and E-30 record subsequent task-local #189 and #320 evidence for adjacent #185 security boundaries; they do not add threats to this register or change the #235 integrated assessment. The three status fields in Section 11 are authoritative; historical task counts in E-20 through E-26 are not current integrated counts. The separate recovery-specific threat set DV-T-013 through DV-T-022 is recorded in Section 18.5; it extends the product threat model for #202 without rewriting the historical #221 assessment.
 
 
 ### DV-T-001 — Configuration overrides weaken security-sensitive behavior
@@ -1030,7 +1044,7 @@ The scenarios, initial ratings, and implementation ownership below remain the #2
 
 ## 10. Threat-to-Control Traceability Matrix
 
-This is the integrated control-to-evidence matrix for all 16 stable #221 controls. The detailed and authoritative implementation, verification, and residual-risk statuses are recorded once per control in Section 11. Historical evidence E-20 through E-26 remains task-specific; E-27 is the integrated #235 run. E-30 is supplementary task-local evidence for the adjacent #185/#320 presentation boundary and is not a seventeenth control or part of this matrix.
+This is the integrated control-to-evidence matrix for all 16 stable #221 controls. The detailed and authoritative implementation, verification, and residual-risk statuses are recorded once per control in Section 11. Historical evidence E-20 through E-26 remains task-specific; E-27 is the integrated #235 run. E-30 is supplementary task-local evidence for the adjacent #185/#320 presentation boundary and is not a seventeenth control or part of this matrix. The additional #202 recovery control matrix (DV-SEC-017 through DV-SEC-025) and its separate status register are recorded in Sections 18.6 and 18.7; they are not added to the historical 16-control #221 tally.
 
 | Control | Threat(s) / security objective | Responsible task and preserved owner | Implementation and enforcement paths | Test identity and actual evidence | Merged PR / CI evidence | Remaining gap and follow-up owner |
 |---|---|---|---|---|---|---|
@@ -1055,7 +1069,7 @@ The matrix records execution evidence and residual gaps; it does not duplicate t
 
 ## 11. Security Control Register
 
-The `DV-SEC-*` IDs are stable references used by the threat register and the integrated validation. An ID denotes a required security property; it does not mean that the control has been implemented or passed.
+The `DV-SEC-*` IDs are stable references used by the threat register and the integrated validation. An ID denotes a required security property; it does not mean that the control has been implemented or passed. The original tally below remains limited to the 16 #221 control records. The separate #202 recovery status records DV-SEC-017 through DV-SEC-025 in Section 18.7 and must not be silently combined with or substituted for the historical #221 tally.
 
 Each control has three independent, authoritative status fields:
 - **Implementation status:** `Implemented`, `Partially implemented`, `Not implemented`, or `Not applicable`.
@@ -1446,6 +1460,20 @@ A test file merely existing does not make a control passed. Source inspection, s
 
 The goal is not to claim zero risk. The goal is to ensure that the security posture is transparent, technically defensible, testable, and aligned with the actual DeskVault product.
 
+### 16.8 Vault backup and restore verification (#202)
+
+The #202 recovery work has task-level implementation and regression evidence across its child tasks. The following evidence is deliberately separated by revision and validation boundary:
+
+- **Merged recovery implementation:** #203 (PR #421), #204 (PR #422), #205 (PR #423), #206 (PR #444), and #207 (PR #445) are closed/merged. Their responsibilities cover the logical recovery contract, protected non-provisioning key recovery, consistent encrypted backup capture, safe restore/rollback, and integrated recovery validation.
+- **Merged WinForms workflow:** #420 (PR #465) is closed/merged. Its reported Build, Test, Native Windows ARM64 ABI, CodeQL, C# analysis, and Actions analysis checks passed. This is hosted evidence for the user-facing workflow; it does not prove scenarios outside those checks.
+- **Current package-format work:** #464 remains open. The guarded local branch is `feat/464-publish-vault-backups-as-versioned-single-file-packages`, at HEAD `4aa545146ef0dadcb1bc04f92cdd817e8ad12eb9` before the task-local working-tree changes recorded by the user. The package reader/writer focused selection passed 33/33; the complete Infrastructure project passed 1,101/1,101; and `dotnet test .\DeskVault.slnx --no-restore` passed 3,087/3,087 with 0 failed and 0 skipped. `git diff --check` passed. Git emitted a non-fatal LF-to-CRLF normalization warning for `docs/adr/0017-vault-backup-and-restore-contract.md`.
+- **Read-back rejection regression:** `WriteAsync_WhenProductionReaderRejectsReadBackPackage_DoesNotPublishAndPreservesEarlierPackage` passed in the focused reader/writer selection. It injects a production-reader validation rejection and verifies that the rejected destination is not published, the temporary package is cleaned, and the earlier completed package remains byte-identical and readable. This supplements the read-back cancellation and publication-failure coverage already present in the local #464 worktree.
+- **CI boundary:** No #464 pull request or hosted PR/CI checks are claimed. Local tests and `git diff --check` do not replace final Step 7 review, PR review, or hosted checks for #464. Parent #202 remains open.
+- **Key-recovery limitation:** The supported key-recovery boundary and non-provisioning behavior are implemented under #204. No second-profile or another-device DPAPI recovery integration attempt was executed. Existing DPAPI `CurrentUser` protection must not be described as universal device binding.
+- **Failure-model limitation:** Managed cancellation, injected read/write/validation failures, restore rollback, and restart-recovery tests support the scenarios they actually exercise. They do not establish behavior for every possible abrupt process termination, power loss, filesystem failure, storage-controller failure, or concurrent external modification.
+- **Local-first limitation:** The workflow has no silent cloud-upload step or cloud dependency in its stated design. This is not an exhaustive network-egress audit of the complete application or future integrations.
+
+The 3,087-test result is a full-solution regression result for the current local worktree. It is not a statement that all 14 parent acceptance criteria have been closed, that #464 has passed hosted CI, or that all recovery threat scenarios are eliminated.
 ## 17. Maintenance
 
 Review this document whenever:
@@ -1460,4 +1488,374 @@ Keep threat identifiers and control identifiers stable. If a threat is retired, 
 
 After the initial baseline, cite the relevant implementation revision and concrete evidence for changed claims. Maintain a clear distinction between the threat model, implementation status, executed verification results, and accepted residual risk.
 
-The authoritative integrated status and final evidence mapping belong to #235.
+For the original #221 baseline, the authoritative integrated status and final evidence mapping belong to #235. The #202 recovery-specific evidence and status mapping is maintained separately in Section 18 and remains subject to parent #202 and child #464 completion.
+
+## 18. Parent PBI #202 — Vault Backup and Restore Security Extension
+
+This section extends the MVP2 threat model to the complete vault-recovery product outcome owned by [#202 — Enable Safe Vault Recovery](https://github.com/anirbanB94/DeskVault/issues/202). It is an additive recovery assessment: the historical #221 baseline, its threat IDs DV-T-001 through DV-T-012, its 16 DV-SEC controls, and its original evidence tally remain intact. Recovery-specific threats and controls use new IDs and have their own evidence/status ledger.
+
+### 18.1 Recovery scope, ownership and implementation baseline
+
+A DeskVault vault is recoverable only when the encrypted SQLite database state, the canonical encrypted `.dvault` artifacts represented by that database state, and the protected key-recovery information required to access those components belong to one coherent recovery point. A database-only copy, a Documents-directory-only copy, or an unsupported copy of DPAPI `CurrentUser` blobs is not by itself a complete recovery point.
+
+| Work item | Security responsibility | Current evidence boundary |
+|---|---|---|
+| #203 — Recovery contract | Defines the logical component set, backup identity, completeness/integrity requirements, supported recovery targets, and restore authority rules. | Closed; PR #421 merged. |
+| #204 — Protected key recovery | Defines the protected key-recovery boundary, preserves key identity/version and purpose, separates strict retrieval from provisioning, and fails closed when required keys cannot be recovered. | Closed; PR #422 merged. Cross-profile/device integration remains unexecuted. |
+| #205 — Consistent backup set | Captures the provider-supported encrypted database snapshot, corresponding canonical encrypted document artifacts, protected key-recovery information, and the authoritative manifest as one validated logical backup set. | Closed; PR #423 merged. |
+| #206 — Safe restore and rollback | Validates prerequisites, stages a candidate, coordinates whole-vault maintenance exclusion, promotes coherently, journals the authority transition, and supports rollback/restart recovery. | Closed; PR #444 merged. Failure tests establish only the injected and executed scenarios. |
+| #207 — Integrated recovery validation | Exercises production-representative backup/restore behavior and the cross-component recovery contract. | Closed; PR #445 merged. |
+| #420 — WinForms workflow | Provides authenticated backup/restore actions, native source/destination selection, progress/cancellation presentation, and safe actionable outcomes without moving persistence or cryptographic responsibilities into UI. | Closed; PR #465 merged. Reported Build, Test, Native Windows ARM64 ABI, CodeQL, C# analysis, and Actions analysis checks passed. |
+| #464 — Versioned single-file package | Introduces `.dvaultbackup`, a DeskVault-specific package identifier and explicit format version, package layout, manifest-authoritative component inventory, safe package reader/writer, read-back validation, file-selection integration, and legacy directory compatibility. | Open. Local implementation and test evidence is recorded in Section 16.8; no #464 PR or hosted CI result is claimed. |
+| #202 — Parent recovery outcome | Requires the complete supported user-facing backup and restore capability, including one manageable backup artifact and local-first behavior. | Open. This threat-model update does not close the parent issue or change its GitHub acceptance criteria. |
+
+Existing ownership remains authoritative:
+
+- #220 owns cryptographic key purpose, identity, version, protection, and provisioning semantics.
+- #214 owns active-vault concurrency. Restore maintenance exclusion is a separate whole-vault boundary.
+- #102 owns ordinary document-artifact lifecycle consistency.
+- #103 owns database initialization and migration.
+- #185 owns authentication and application-session state.
+- #193 owns external document-viewing and temporary plaintext lifecycle.
+- #203–#207, #420 and #464 consume and integrate these contracts rather than replacing them.
+
+### 18.2 Recovery architecture and security invariants
+
+The recovery boundary has two representations which must not be conflated:
+
+1. **Logical backup set:** the encrypted database snapshot, canonical encrypted document artifacts corresponding to its database state, protected key-recovery information, and the versioned manifest that declares identity, component locations, sizes, hashes, relationships, and required recovery metadata.
+2. **Physical backup artifact:** the user-facing `.dvaultbackup` file. Its package identifier and format version are explicit and independent of its filename extension. The existing `manifest.json` remains the single authoritative component inventory; the package reader must not maintain a second competing inventory.
+
+The ZIP-based container is a physical packaging format, not an independent source of encryption or key authority. The package representation must retain the authenticated encryption envelope and the existing encrypted database/document and protected key-recovery protections. A hash manifest establishes consistency with its declared contents; it is not by itself a digital signature or proof of provenance against an attacker able to rewrite both component content and manifest. Any stronger provenance/authenticity requirement needs a separate cryptographic design and ADR review.
+
+The package writer builds into an operation-owned destination-side temporary file. It closes/flushes and reopens the package through the production reader, validates the complete package, and only then publishes the final file. Failure, cancellation, destination errors, interruption, or production-reader rejection must not expose an incomplete final file or replace an earlier completed package.
+
+Restore treats the selected package or supported legacy directory as untrusted input. It validates package identity/version, manifest, component inventory, integrity, relationships, and recovery prerequisites before extraction can become restore input. Archive entries are validated against path, entry-type, collision, and resource rules. Extraction is confined to an operation-owned staging root and then integrated with the existing #206 restore-candidate and authority-transition boundary. Package validation/extraction does not itself authorize modification of the live vault.
+
+The restore path retains #206 whole-vault maintenance exclusion, durable promotion journaling, rollback, and restart-recovery semantics. A failed restore must leave one coherent authoritative vault or a clearly unavailable state requiring recovery; it must not silently present a mixture of old and restored database, documents, or keys as usable.
+
+The protected key-recovery path is not a license to treat DPAPI `CurrentUser` blobs as portable. Required key identity/version and supported recovery prerequisites must be validated. Missing, inaccessible, invalid, or mismatched keys must fail closed; strict retrieval must not invoke ordinary first-run provisioning or generate replacement keys for an existing vault.
+
+The UI workflow is an authenticated user entry point. Backup/restore actions are unavailable while the session is locked or unavailable. Native file dialogs select the user-facing `.dvaultbackup` artifact; archive parsing, manifest interpretation, extraction, encryption, persistence, and restore authority remain outside `DeskVault.UI`. Previously created valid directory-based backups remain supported through the explicit compatibility path.
+
+No plaintext document content or raw encryption keys are intentionally persisted in ordinary backup or recovery files. Diagnostics must use safe operation context and must not disclose document content, key bytes, credentials, or sensitive local paths. The workflow has no silent cloud-upload step and no cloud dependency. Local-first does not imply universal isolation from a user who manually copies a file or selects a synchronized/network destination.
+
+```mermaid
+flowchart TD
+    UI[Authenticated WinForms workflow #420]
+    SESSION[Authoritative session and lock state]
+    CAPTURE[Consistent backup capture #203/#205]
+    DB[Encrypted SQLite snapshot]
+    DOCS[Canonical encrypted .dvault artifacts]
+    KEYS[Protected key-recovery information #204]
+    MANIFEST[Authoritative versioned manifest]
+    WRITER[Package writer #464]
+    TEMP[Operation-owned destination-side temporary package]
+    READER[Production package reader and read-back validation]
+    FINAL[Published .dvaultbackup file]
+    INPUT[Selected package or supported legacy directory]
+    VALIDATE[Identity, version, manifest, integrity, path and resource validation]
+    STAGE[Operation-owned extraction and restore candidate staging]
+    MAINT[Whole-vault maintenance exclusion #206]
+    JOURNAL[Durable promotion journal]
+    VAULT[Coherent authoritative restored vault]
+    ROLLBACK[Rollback and restart recovery]
+    DIAG[Safe outcome and diagnostic boundary]
+
+    UI --> SESSION
+    SESSION -->|Authenticated action only| CAPTURE
+    CAPTURE --> DB
+    CAPTURE --> DOCS
+    CAPTURE --> KEYS
+    CAPTURE --> MANIFEST
+    DB --> WRITER
+    DOCS --> WRITER
+    KEYS --> WRITER
+    MANIFEST --> WRITER
+    WRITER --> TEMP
+    TEMP --> READER
+    READER -->|Fully validated| FINAL
+    FINAL --> INPUT
+    INPUT --> VALIDATE
+    VALIDATE -->|Accepted package only| STAGE
+    STAGE --> MAINT
+    MAINT --> JOURNAL
+    JOURNAL --> VAULT
+    JOURNAL --> ROLLBACK
+    CAPTURE --> DIAG
+    READER --> DIAG
+    VALIDATE --> DIAG
+    ROLLBACK --> DIAG
+```
+
+### 18.3 Recovery-specific assets, security goals and trust boundaries
+
+These extend the existing registers and do not renumber previous IDs.
+
+| ID | Additional asset | Security impact if compromised |
+|---|---|---|
+| A-13 | Complete logical vault recovery point | Inconsistent database, documents, or key state can make the vault incomplete or unusable. |
+| A-14 | Backup manifest, component identities, hashes, sizes, and relationships | Tampering or ambiguity can misrepresent what is backed up or safe to restore. |
+| A-15 | Versioned `.dvaultbackup` package and format identifier | Confusion, corruption, unsupported versions, or malformed archive structures can lead to unsafe restore input. |
+| A-16 | Temporary package, package read-back session, and extracted restore candidate | Leakage, partial publication, path escape, resource exhaustion, or candidate corruption. |
+| A-17 | Restore promotion journal, previous authoritative state, and rollback material | Loss or ambiguity can leave mixed or unrecoverable authoritative state. |
+| A-18 | Protected key-recovery information and recovery prerequisites | Key substitution, loss of access, or unauthorized access to encrypted vault contents. |
+| A-19 | Backup/restore operation state, selected paths, progress and outcome | Misleading success/failure, unsafe retry, duplicate action, or disclosure of sensitive local path metadata. |
+| A-20 | Whole-vault maintenance-exclusion state | Concurrent use or startup during restore can undermine the coherent authority transition. |
+
+| ID | Additional trust boundary | Security requirement |
+|---|---|---|
+| TB-12 | Authenticated WinForms session → backup/restore command | Expose protected actions only for an authenticated session; prevent locked or unavailable sessions from starting protected work. |
+| TB-13 | Live vault state → consistent backup capture | Capture encrypted database, canonical encrypted artifacts, and key-recovery information as one validated logical recovery point; reject missing, unreadable, changed, or mismatched components. |
+| TB-14 | Validated logical backup set → package writer/publication | Package only a validated set; use an operation-owned temporary file; production-reader read-back must pass before publication; never replace an earlier completed package on failure. |
+| TB-15 | Selected backup file → archive reader and manifest validator | Treat the package as untrusted; validate format identifier/version, archive paths/types, manifest authority, component identity/integrity/relationships, and resource limits. |
+| TB-16 | Validated package → extraction and restore candidate | Extract only validated allowlisted components beneath the operation-owned staging root; prevent traversal/reparse redirection; do not modify the authoritative vault during validation/extraction. |
+| TB-17 | Protected key-recovery payload → Windows recovery context | Enforce the explicitly supported key-recovery path and key identity/version; missing or invalid keys deny access and never trigger ordinary provisioning. |
+| TB-18 | Restore candidate → authoritative vault | Acquire whole-vault maintenance exclusion; use durable promotion authority/journaling and rollback/restart recovery; never report a mixed or indeterminate state as usable. |
+| TB-19 | Backup/restore operation → diagnostics and user outcome | Report recoverability only after required validation; preserve actionable safe outcomes without content, raw keys, credentials, or sensitive path disclosure. |
+| TB-20 | Backup artifact → external destinations/services | Preserve local-first behavior and do not silently upload vault data or recovery material. Any future cloud/remote integration requires a separately reviewed trust boundary and explicit product decision. |
+
+Additional security goals:
+
+- **SG-10 — Complete recovery point:** The backup represents one logically coherent database/document/key state with a single authoritative component inventory.
+- **SG-11 — Validated restorable status:** A backup is not reported as restorable until its format, manifest, components, integrity, relationships, and recovery prerequisites are validated.
+- **SG-12 — Protected key authority:** Restore uses only the supported key-recovery path; missing or invalid existing keys never cause silent provisioning or substitution.
+- **SG-13 — Safe authority transition:** Restore validation and staging precede promotion; failure preserves or recovers one coherent authoritative vault.
+- **SG-14 — Safe package boundary:** Archive parsing, extraction, temporary publication, and resource use are bounded and confined to operation-owned locations.
+- **SG-15 — User-controlled local recovery:** The user receives one manageable backup artifact and clear outcomes without silent cloud upload or disclosure of protected data.
+
+### 18.4 Additional attacker profiles and assumptions
+
+| ID | Actor or condition | Capability considered |
+|---|---|---|
+| AT-08 | Untrusted or altered backup-package source | Supplies a malformed, truncated, tampered, unsupported, or adversarial `.dvaultbackup` file. |
+| AT-09 | Local filesystem or process fault | Causes source changes, unreadable components, cancellation, destination failure, interruption, or promotion/rollback failure. |
+| AT-10 | Different Windows recovery context | Attempts restore under another Windows profile or device where original DPAPI `CurrentUser` key protection may not be available. |
+| AT-11 | Concurrent DeskVault instance or external process | Attempts to access/start the vault while a whole-vault restore is staging or changing authoritative state. |
+| AT-12 | User operating while session state changes | Attempts to invoke or continue protected UI work after the session is locked, unavailable, or no longer authorized. |
+
+A package received from another person, copied from removable media, or selected from a synchronized folder is still untrusted input. ZIP structure is not authenticity, integrity, or encryption by itself. A malicious package is not assumed to bypass the operating system; the threat is that the application may mishandle its content, paths, resource demands, or declared recovery state.
+
+The existing Section 6.2 exclusions remain: arbitrary code with the same user's effective privileges, host/admin compromise, and physical destruction are not claimed as mitigated. Recovery does not establish universal device binding, a cloud backup service, or forensic erasure of all process-memory copies.
+
+### 18.5 Recovery-specific threat register
+
+Ratings use the provisional Section 7 method. These are initial engineering triage ratings, not measured exploitability or accepted business-risk decisions.
+
+#### DV-T-013 — Backup capture represents an incomplete or inconsistent vault state
+
+- **STRIDE:** Tampering, Repudiation, Denial of Service.
+- **Affected assets:** A-13, A-14, A-17, A-18.
+- **Trust boundary:** TB-13.
+- **Attack scenario:** Database snapshot, canonical encrypted document artifacts, and protected key-recovery information are captured from different or incomplete states; a source changes, a required artifact cannot be read, or a relationship is invalid, yet the result is presented as a complete backup.
+- **Potential impact:** A backup that cannot restore the intended vault, silent loss of documents/knowledge, or false assurance that a usable recovery point exists.
+- **Current protection:** #203 defines the complete logical recovery contract. #205 reuses the encrypted database snapshot and canonical artifact coordination, captures protected key-recovery information, and validates the manifest/component set. #207 supplies integrated recovery validation.
+- **Gap and limitation:** Evidence applies to the consistency mechanisms and failure scenarios exercised by the merged tasks. It does not establish an atomic snapshot against every possible external filesystem mutation, storage fault, abrupt process termination, or power loss.
+- **Initial rating:** Likelihood 3 × Impact 5 = **15, High**.
+- **Treatment:** Mitigate.
+- **Owner:** #203 and #205; #207 owns integrated recovery validation.
+- **Verification:** Merged task/PR evidence exists for #203, #205 and #207. Do not infer a universal point-in-time guarantee beyond the tested capture/coordination contract.
+
+#### DV-T-014 — Backup manifest or package identity is altered, incomplete, or misinterpreted
+
+- **STRIDE:** Tampering, Spoofing, Repudiation.
+- **Affected assets:** A-13 through A-15, A-18.
+- **Trust boundary:** TB-14 and TB-15.
+- **Attack scenario:** A package is missing, duplicates, adds, alters, truncates, or misidentifies a component; its package identifier/version is unsupported; the manifest is inconsistent with actual component sizes, integrity values, identities, key identity/version, or database-to-artifact relationships.
+- **Potential impact:** Restore from the wrong or incomplete state, substitution of components, silent data loss, or acceptance of a package that is not a DeskVault recovery artifact.
+- **Current protection:** #203/#205 define the logical manifest contract. #464 defines a DeskVault-specific format identifier and explicit version independent of the `.dvaultbackup` suffix, and retains `manifest.json` as the single authoritative component inventory.
+- **Gap and limitation:** #464 remains open and has no hosted PR/CI evidence. Local reader/writer and full-solution regression results are evidence for the exercised local revision, not final merged evidence.
+- **Initial rating:** Likelihood 3 × Impact 5 = **15, High**.
+- **Treatment:** Mitigate.
+- **Owner:** #203/#205 for the logical manifest; #464 for package format and compatibility.
+- **Verification:** #203/#205 merged evidence plus local #464 package-reader/writer 33/33 and full solution 3,087/3,087. Hosted #464 validation remains pending.
+
+#### DV-T-015 — Malicious archive paths or resource expansion escape the package boundary
+
+- **STRIDE:** Denial of Service, Tampering, Elevation of Privilege where applicable.
+- **Affected assets:** A-15, A-16, A-19.
+- **Trust boundary:** TB-15 and TB-16.
+- **Attack scenario:** A malformed ZIP includes rooted paths, traversal segments, invalid normalized paths, duplicate names or Windows case-insensitive collisions, unsupported filesystem entry types, reparse-point redirection, excessive entry count, oversized entries, or excessive total uncompressed content.
+- **Potential impact:** Filesystem writes outside the operation-owned boundary, overwrite/deletion of unrelated data, denial of service, or corruption of restore staging.
+- **Current protection:** #464 defines safe archive-entry validation, collision rejection, unsupported-entry rejection, extraction-root confinement, and limits for entry count, individual entry size and total uncompressed size. The restore pipeline extracts only validated allowlisted components into operation-owned staging before #206 promotion.
+- **Gap and limitation:** The controls and adversarial tests apply to the current local #464 implementation. The full #464 PR/CI gate is pending; configured archive limits are not a general process-wide CPU or memory guarantee.
+- **Initial rating:** Likelihood 3 × Impact 5 = **15, High**.
+- **Treatment:** Mitigate.
+- **Owner:** #464 for package reading/path/resource rules; #206 for restore-candidate staging and promotion.
+- **Verification:** Local #464 focused package reader/writer tests 33/33 and full solution 3,087/3,087 passed. Hosted checks and final review remain outstanding.
+
+#### DV-T-016 — Incomplete package is published or an earlier completed backup is replaced
+
+- **STRIDE:** Tampering, Repudiation, Denial of Service.
+- **Affected assets:** A-13, A-15, A-16, A-19.
+- **Trust boundary:** TB-14.
+- **Attack scenario:** Cancellation, source read failure, process termination, destination failure, or read-back validation rejection leaves a partial package at the final path or replaces a previously completed backup before the new package is known to be valid.
+- **Potential impact:** The user loses the last known-good recovery artifact or receives a file incorrectly represented as complete/restorable.
+- **Current protection:** #464 writes to an operation-owned destination-side temporary file, closes/flushes and reopens through the production reader, and publishes only after complete read-back validation. Publication does not silently replace an existing completed package; failure paths clean temporary output.
+- **Gap and limitation:** The explicit production-reader rejection test and broader local regression suites passed. They do not simulate every physical storage failure or power-loss behavior. #464 hosted PR/CI evidence is pending.
+- **Initial rating:** Likelihood 3 × Impact 5 = **15, High**.
+- **Treatment:** Mitigate.
+- **Owner:** #464; #205 retains logical backup capture and validation.
+- **Verification:** `WriteAsync_WhenProductionReaderRejectsReadBackPackage_DoesNotPublishAndPreservesEarlierPackage` passed in the 33-test focused reader/writer selection. The earlier completed package remained byte-identical and readable, and the rejected output was not published. Full Infrastructure passed 1,101/1,101 and full solution passed 3,087/3,087.
+
+#### DV-T-017 — Restore accepts unvalidated or escaping package contents
+
+- **STRIDE:** Tampering, Elevation of Privilege, Denial of Service.
+- **Affected assets:** A-13, A-14, A-15, A-16, A-17.
+- **Trust boundary:** TB-15 and TB-16.
+- **Attack scenario:** A malformed/altered package, unsupported version, invalid manifest, unexpected archive entry, or incomplete component is accepted as restore input; extraction writes outside the operation-owned candidate root or makes partial content authoritative.
+- **Potential impact:** Corruption of the live vault, unauthorized filesystem writes within the user's accessible context, or restoration from an incomplete recovery point.
+- **Current protection:** #464 validates packages and extracts allowlisted components to operation-owned staging; #206 performs candidate validation and controls the authority transition. Package reading does not directly modify the authoritative vault.
+- **Gap and limitation:** Local #464 regression results are available, but final Step 7 review and hosted CI are pending. The restore tests exercise defined failure scenarios, not every possible archive/runtime/filesystem combination.
+- **Initial rating:** Likelihood 3 × Impact 5 = **15, High**.
+- **Treatment:** Mitigate.
+- **Owner:** #464 for package validation; #206 for restore staging and authoritative promotion.
+- **Verification:** #206 PR #444 and #207 PR #445 are merged. Local #464 full solution 3,087/3,087 passed. Hosted #464 evidence remains pending.
+
+#### DV-T-018 — Restore failure leaves mixed or ambiguous authoritative vault state
+
+- **STRIDE:** Tampering, Denial of Service, Repudiation.
+- **Affected assets:** A-03, A-04, A-05, A-09, A-13, A-17, A-18, A-20.
+- **Trust boundary:** TB-18.
+- **Attack scenario:** Failure after promotion begins leaves database, document artifacts, and keys from different vault states; a journal is missing/ambiguous, or recovery reports success while authority remains unresolved.
+- **Potential impact:** Loss of access, corruption, or silent inconsistency of the restored vault.
+- **Current protection:** #206 owns whole-vault maintenance exclusion, durable promotion journaling, coherent authority transitions, rollback, and restart recovery. #207 supplies integrated production-representative validation. #464 must feed validated content into this existing path rather than bypass it.
+- **Gap and limitation:** The merged implementation has task-level and integration evidence for exercised failure, rollback and restart scenarios. This is not proof against every power-loss, filesystem, storage-controller, or arbitrary termination state.
+- **Initial rating:** Likelihood 2 × Impact 5 = **10, High**.
+- **Treatment:** Mitigate.
+- **Owner:** #206; #207 owns integrated validation; #464 owns validated package input only.
+- **Verification:** PR #444 and PR #445 merged. Local #464 full-solution regression 3,087/3,087 passed. Residual crash/power-loss scenarios remain bounded by the executed test cases.
+
+#### DV-T-019 — Missing or mismatched recovery keys are silently replaced or treated as portable
+
+- **STRIDE:** Elevation of Privilege, Information Disclosure, Denial of Service.
+- **Affected assets:** A-05, A-13, A-18.
+- **Trust boundary:** TB-17.
+- **Attack scenario:** Required key material is absent, invalid, inaccessible, or belongs to another key identity/version; restore silently provisions new keys, or assumes copying DPAPI `CurrentUser` blobs is sufficient in a different Windows context.
+- **Potential impact:** Existing encrypted data becomes permanently inaccessible, or a false recovery success is reported.
+- **Current protection:** #204 provides a recovery-only protected key boundary and separates strict retrieval from ordinary provisioning. The supported recovery target is explicit and DPAPI `CurrentUser` semantics remain enforced. Missing/invalid recovery material fails closed.
+- **Gap and limitation:** No second-Windows-profile or another-device DPAPI recovery integration attempt was executed. Do not claim that these targets were tested or that DPAPI provides universal device binding.
+- **Initial rating:** Likelihood 3 × Impact 5 = **15, High**.
+- **Treatment:** Mitigate.
+- **Owner:** #204 for protected recovery behavior; #220 for key authority and lifecycle; product/security architecture for any stronger cross-profile or cross-device requirement.
+- **Verification:** PR #422 merged. The merged tests cover the supported recovery boundary and failure handling. Cross-profile/device execution remains unexecuted.
+
+#### DV-T-020 — Backup or restore leaks plaintext or sensitive operational data
+
+- **STRIDE:** Information Disclosure.
+- **Affected assets:** A-01, A-02, A-05, A-08, A-09, A-10, A-13 through A-19.
+- **Trust boundary:** TB-14, TB-16, TB-17 and TB-19.
+- **Attack scenario:** Plaintext document content, raw encryption keys, protected key payloads, secrets, or unnecessary local paths are persisted to ordinary backup/temp/staging/log files or exposed through diagnostics.
+- **Potential impact:** Confidentiality loss and potential access to encrypted vault content.
+- **Current protection:** Existing encrypted document/database representations and the protected key-recovery contract are reused. #232 safe diagnostics and #420 user-facing outcome handling retain safe messages and operation context. The package is not treated as a replacement encryption architecture.
+- **Gap and limitation:** Tests establish the exercised file, diagnostic and recovery paths. They are not an exhaustive forensic memory-erasure or full-process network/filesystem egress audit.
+- **Initial rating:** Likelihood 2 × Impact 5 = **10, High**.
+- **Treatment:** Mitigate.
+- **Owner:** #204/#205/#206/#464 for protected recovery and files; #232 for shared diagnostics; #420 for UI outcome presentation.
+- **Verification:** Merged recovery tasks and #420 provide implementation/CI evidence. Local #464 regression 3,087/3,087 and `git diff --check` passed. Broader exhaustive egress and forensic-erasure claims are not made.
+
+#### DV-T-021 — Protected recovery actions are invoked outside the authenticated workflow
+
+- **STRIDE:** Elevation of Privilege, Spoofing.
+- **Affected assets:** A-05, A-13, A-18, A-19, A-20.
+- **Trust boundary:** TB-12 and TB-19.
+- **Attack scenario:** A locked or unavailable session can start backup/restore, a stale asynchronous UI operation remains usable after a session transition, or duplicate submissions bypass the intended operation state.
+- **Potential impact:** Protected operations run under an invalid user/session context, or an unintended restore action is triggered.
+- **Current protection:** #420 provides authenticated WinForms actions, asynchronous workflow state, cancellation/progress and safe outcome presentation. Existing session and key authorization boundaries remain authoritative; UI is not a replacement for Application/Infrastructure authorization.
+- **Gap and limitation:** Merged #420 CI and its UI regression evidence cover the tested presentation/session scenarios. Managed UI cleanup does not revoke material already authorized/returned and does not claim forensic erasure.
+- **Initial rating:** Likelihood 2 × Impact 4 = **8, Moderate**.
+- **Treatment:** Mitigate.
+- **Owner:** #420 for backup/restore presentation; #185/#189 for session and strict key authorization; #192 for integrated session-boundary verification.
+- **Verification:** PR #465 merged with reported checks passing. The broader #185 integration responsibilities remain governed by #192 and are not reclassified as complete by #420.
+
+#### DV-T-022 — Recovery artifact is silently transferred to an unapproved remote destination
+
+- **STRIDE:** Information Disclosure.
+- **Affected assets:** A-01, A-03, A-04, A-05, A-13 through A-19.
+- **Trust boundary:** TB-20.
+- **Attack scenario:** Backup or restore performs a silent upload, uses an undisclosed remote dependency, or transfers vault/recovery material without an explicit user-directed action.
+- **Potential impact:** Unauthorized disclosure of the complete vault or recovery material.
+- **Current protection:** #202 defines a local-first recovery workflow. #203–#207, #420 and #464 implement local recovery operations; no silent cloud backup/upload step is part of the stated scope.
+- **Gap and limitation:** The product architecture and task implementation scope are local-first. This threat-model review is not an exhaustive network-egress audit of every application component, operating-system service, or future plugin.
+- **Initial rating:** Likelihood 2 × Impact 5 = **10, High**.
+- **Treatment:** Mitigate.
+- **Owner:** #202 for the product constraint; each future external integration owner must define its own trust boundary and consent model.
+- **Verification:** The recovery work items are scoped to local storage and user-selected backup artifacts. No cloud upload behavior is part of the implemented recovery workflow. No exhaustive network-egress test is claimed.
+
+### 18.6 Recovery-specific threat-to-control traceability
+
+| Control | Threats / objective | Owner | Implementation and evidence | Remaining gap |
+|---|---|---|---|---|
+| DV-SEC-017 — Complete and consistent recovery point | DV-T-013; SG-10/SG-11 | #203, #205; #207 validates integration | Logical manifest, encrypted DB snapshot, canonical document artifacts, protected key recovery, and integrated recovery tests. PRs #421, #423 and #445 merged. | No universal guarantee for every abrupt termination, power-loss, or external source mutation scenario. |
+| DV-SEC-018 — Protected non-provisioning key recovery | DV-T-019; SG-12 | #204; #220 retains key authority | Recovery-only key boundary, identity/version checks, supported DPAPI target, no ordinary provisioning fallback. PR #422 merged. | Cross-profile/device DPAPI recovery integration unexecuted. |
+| DV-SEC-019 — Safe restore authority transition | DV-T-017, DV-T-018; SG-13 | #206; #207 validates integration | Candidate staging, whole-vault maintenance exclusion, durable journal, rollback and restart recovery. PRs #444 and #445 merged. | Not every crash, power-loss, storage-controller, or concurrent external modification state was executed. |
+| DV-SEC-020 — Versioned package reader and archive boundary | DV-T-014, DV-T-015, DV-T-017; SG-14 | #464 | Explicit package identity/version, manifest-authoritative inventory, safe path/type/collision checks, extraction confinement and resource limits. Local reader/writer selection 33/33; full solution 3,087/3,087. | #464 remains open; final Step 7 review and hosted PR/CI pending. |
+| DV-SEC-021 — Validated package publication and preservation | DV-T-014, DV-T-016; SG-10/SG-11 | #464; #205 retains logical backup capture | Destination-side temporary output, production-reader read-back validation, no publication after rejection, prior package preservation. Explicit rejection test passed. | Local test evidence only until #464 PR/CI passes. Physical power-loss/storage durability beyond exercised tests is not claimed. |
+| DV-SEC-022 — Authenticated user-facing recovery workflow | DV-T-021; SG-15 | #420; #185/#189 retain session/key authority | WinForms backup/restore entry points, native file selection, progress/cancellation and safe outcomes. PR #465 merged; reported required checks passed. | #192 remains owner of broader integrated #185 locked-session verification. |
+| DV-SEC-023 — Safe recovery diagnostics and data handling | DV-T-020; SG-15 | #232, #204–#206, #420 and #464 | Safe diagnostic primitives, protected backup contents, safe UI outcome presentation and encrypted existing component formats. | Evidence is bounded to reviewed code paths and executed tests; no exhaustive forensic-erasure or full-process egress claim. |
+| DV-SEC-024 — Legacy backup compatibility and user-manageable artifact | DV-T-014, DV-T-017; SG-10/SG-15 | #464; #420 | Legacy directory restoration compatibility and new single-file `.dvaultbackup` selection/presentation. | #464 remains open; final local AC review and hosted CI are pending. |
+| DV-SEC-025 — Local-first recovery and no silent cloud upload | DV-T-022; SG-15 | #202; all recovery implementation owners | Local file-based backup/restore workflow; no silent cloud-upload step in the recovery design. | No exhaustive network-egress audit is claimed; future remote integrations require separate review. |
+
+### 18.7 Recovery-specific security control status register
+
+The following statuses are separate from the historical 16-control #221 tally in Section 11. They describe the available evidence as of 2026-12-16 and do not close parent #202 or child #464.
+
+| Control | Implementation status | Verification status | Residual-risk disposition | Rationale |
+|---|---|---|---|---|
+| DV-SEC-017 | Implemented | Insufficient evidence | Open follow-up | Merged #203/#205/#207 establish the logical backup contract and exercised integrated paths; universal crash/source-mutation behavior is not established. |
+| DV-SEC-018 | Implemented | Insufficient evidence | Open follow-up | Merged #204 establishes the supported key boundary; second-profile/device integration was not executed. |
+| DV-SEC-019 | Implemented | Insufficient evidence | Open follow-up | Merged #206/#207 establish the tested promotion/rollback/restart paths; exhaustive crash/power-loss states remain unexecuted. |
+| DV-SEC-020 | Partially implemented | Insufficient evidence | Open follow-up | Local #464 package/path/resource regression evidence exists; task remains open and hosted CI is pending. |
+| DV-SEC-021 | Partially implemented | Insufficient evidence | Open follow-up | Local read-back rejection and preservation regression passed; final #464 review/CI has not occurred. |
+| DV-SEC-022 | Implemented | Passed | Open follow-up | #420 merged and its reported required checks passed; broader #185 integration remains under #192. |
+| DV-SEC-023 | Implemented | Insufficient evidence | Open follow-up | Existing safe diagnostic and recovery/UI behavior is implemented; no exhaustive forensic-erasure or application-wide egress proof is claimed. |
+| DV-SEC-024 | Partially implemented | Insufficient evidence | Open follow-up | Compatibility and single-file behavior are part of local #464; final review and hosted CI are pending. |
+| DV-SEC-025 | Implemented | Insufficient evidence | Open follow-up | Local-first is an explicit recovery design constraint; no exhaustive network-egress audit was executed. |
+
+No residual risk in this table is marked as `Accepted risk`. That disposition requires a separately authorized decision-maker, date, rationale, and traceable decision reference.
+
+### 18.8 Parent PBI #202 acceptance-criteria mapping
+
+This is a threat-model traceability view of the current parent acceptance criteria, not a replacement for the GitHub PBI review or its completion workflow.
+
+| Parent AC | Security requirement | Primary implementation owners | Threats / controls | Evidence status |
+|---|---|---|---|---|
+| AC1 | One complete recovery point contains encrypted database, canonical encrypted documents and protected key-recovery information. | #203, #205, #207 | DV-T-013; DV-SEC-017 | Merged implementation and integrated tests; residual unexecuted failure scenarios remain explicit. |
+| AC2 | Source changes, unreadable components or interruption never publish an incomplete backup or replace an earlier completed backup. | #205, #464 | DV-T-013, DV-T-016; DV-SEC-017, DV-SEC-021 | Merged capture implementation; local #464 cancellation/rejection/preservation tests. Hosted #464 evidence pending. |
+| AC3 | Completeness, identity, integrity, DB/artifact relationships, key identity/version and recovery prerequisites are validated. | #203, #204, #205, #464 | DV-T-014, DV-T-019; DV-SEC-017, DV-SEC-018, DV-SEC-020 | Logical validation merged; package-specific evidence local to #464. |
+| AC4 | Valid backup restores as one coherent usable vault in a supported Windows recovery environment. | #204, #206, #207 | DV-T-017, DV-T-018, DV-T-019; DV-SEC-018, DV-SEC-019 | Merged recovery and integration evidence for exercised supported target. |
+| AC5 | Different Windows context uses only explicit supported recovery; unsupported context/prerequisite is clearly reported. | #203, #204, #206, #420 | DV-T-019; DV-SEC-018, DV-SEC-022 | Supported target enforced. Cross-profile/device integration remains unexecuted. |
+| AC6 | Validation failure, cancellation or interruption preserves previous valid vault; incomplete restore is not authoritative. | #206, #207, #464 | DV-T-016 through DV-T-018; DV-SEC-019, DV-SEC-021 | Merged restore failure/rollback tests and local package rejection/cancellation evidence; exhaustive crash cases remain unexecuted. |
+| AC7 | Promotion failure recovers one coherent authoritative state. | #206, #207 | DV-T-018; DV-SEC-019 | Merged promotion journal/rollback/restart recovery tests; not every physical failure state is simulated. |
+| AC8 | Missing/invalid/inaccessible keys deny access and never silently provision replacement keys. | #204, #220 | DV-T-019; DV-SEC-018 | Merged protected recovery and non-provisioning implementation evidence. |
+| AC9 | Successful restore preserves supported document, workspace, processing and search behavior. | #206, #207 | DV-T-013, DV-T-018; DV-SEC-017, DV-SEC-019 | Merged integrated recovery validation; latest local full solution 3,087/3,087. |
+| AC10 | No plaintext documents/raw keys in ordinary backup/recovery files; diagnostics do not disclose content/secrets/sensitive paths. | #204, #205, #206, #232, #420, #464 | DV-T-020; DV-SEC-018, DV-SEC-023 | Existing encrypted component and safe diagnostic evidence; no exhaustive forensic-erasure claim. |
+| AC11 | Outcomes and recovery prerequisites are communicated clearly; recoverability is reported only after validation. | #203, #205, #420, #464 | DV-T-014, DV-T-016, DV-T-020; DV-SEC-021 through DV-SEC-023 | #420 merged; #464 local package read-back evidence; final #464 gate pending. |
+| AC12 | WinForms exposes authenticated backup/restore; locked/unavailable session cannot use protected actions. | #420, #185, #189, #192 | DV-T-021; DV-SEC-022 | #420 merged and CI passed; broader integrated #185 boundary remains under #192. |
+| AC13 | One complete user-manageable backup artifact can be retained, moved and selected for restore. | #420, #464 | DV-T-014, DV-T-016, DV-T-017; DV-SEC-020, DV-SEC-021, DV-SEC-024 | #420 merged; #464 local package tests passed, but final review/hosted CI pending. |
+| AC14 | Recovery remains local-first and performs no silent cloud upload. | #202, #203–#207, #420, #464 | DV-T-022; DV-SEC-025 | Recovery design is local-first; no exhaustive application-wide network-egress audit is claimed. |
+
+### 18.9 ADR impact assessment
+
+The recovery implementation establishes or clarifies architectural contracts that must remain traceable in the existing ADR set. This section records the impact of the merged recovery work and the current package-format work; it does not replace the individual task ADR reviews.
+
+| ADR | Recovery security decision or invariant | Work item / current interpretation |
+|---|---|---|
+| ADR-0004 — Document Encryption at Rest | Preserve document encryption, authenticated artifact framing, key identity/purpose, and canonical encrypted artifact ownership during backup and restore. Backup copies encrypted artifacts rather than introducing plaintext document storage. | #203–#207 and #464 consume the existing document-encryption contract. No replacement encryption architecture is introduced. |
+| ADR-0009 — Encrypted SQLite Database Provider | The provider-supported database snapshot and encryption/provider constraints remain authoritative for backup consistency and restoration. Auxiliary SQLite state must not be mistaken for an independent complete vault. | #205/#206 consume the existing database provider and initialization lifecycle. No replacement database provider is introduced. |
+| ADR-0016 — Per-Document Coordination and Active-Vault Concurrency | Backup capture reuses the established per-document coordination and snapshot semantics. Whole-vault restore requires a separate maintenance-exclusion boundary and must not weaken ordinary active-vault coordination. | #205 reuses capture coordination; #206 owns whole-vault maintenance exclusion. |
+| ADR-0017 — Vault Backup and Restore Contract | Defines the complete logical recovery set, manifest authority, supported key-recovery target, validation prerequisites, authority transition, rollback/restart behavior, and the `.dvaultbackup` physical representation/legacy compatibility decision. | Updated through #203–#206 and #464. The current working-tree package-format clarification must be reviewed with the final #464 implementation and its complete ADR diff. |
+| ADR-0001 — Project Vision | Recovery remains local-first and does not imply a cloud backup/sync product or silently transfer vault contents to a remote service. | #202 product constraint; no cloud feature is introduced. |
+| ADR-0002 — Vertical Slice Architecture | WinForms remains the presentation boundary. Archive parsing, manifest interpretation, encryption, persistence, key recovery and restore authority remain outside the UI. | #420 and #464 preserve the existing layer responsibilities. |
+
+No new ADR is proposed by this threat-model extension. The existing ADRs remain the architectural sources of truth. Any future departure from the supported key target, logical recovery set, restore authority transition, package identity/integrity model, or local-first rule requires a deliberate architecture review and relevant ADR update.
+
+### 18.10 Recovery threat-model maintenance and completion gate
+
+- Keep DV-T-013 through DV-T-022 and DV-SEC-017 through DV-SEC-025 stable once this extension is accepted into the repository.
+- Update only the evidence/status rows whose actual implementation or verification evidence changes.
+- Do not reclassify cross-profile/device DPAPI behavior as passed unless an actual supported-environment integration attempt is executed and recorded.
+- Do not reclassify #464 as complete until its full Step 7 AC review, Step 8 validation, PR review, required hosted CI, merge verification, and work-item completion gates are satisfied.
+- Do not close parent #202 until its actual child Technical Tasks have been verified and every current parent acceptance criterion has been assessed through the established PBI workflow.
+- A passing full-solution test suite is regression evidence, not a substitute for the parent acceptance-criteria review or a universal security guarantee.
+- No accepted residual risk is recorded by this threat-model extension.

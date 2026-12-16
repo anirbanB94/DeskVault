@@ -1,5 +1,6 @@
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
+using DeskVault.Application.Vaults.Commands.CreateVaultBackupPackage;
 using DeskVault.Infrastructure.Persistence;
 using DeskVault.Infrastructure.Services;
 using DeskVault.Shared.Extensions;
@@ -23,10 +24,11 @@ namespace DeskVault.Infrastructure.Backup;
 ///
 /// A candidate remains inside a clearly named staging directory until every
 /// declared component and the serialized manifest have passed validation.
-/// Publication uses a directory move within the destination parent so an
-/// existing completed backup is never replaced by an incomplete candidate.
+/// Directory-backed publication uses a same-parent directory move. Package
+/// publication uses the validated package writer and then removes only the
+/// staging entries explicitly owned by this operation.
 /// </remarks>
-public sealed partial class VaultBackupService : IVaultBackupService
+public sealed partial class VaultBackupService : IVaultBackupService, IVaultBackupPackageService
 {
     private const string CompletedBackupDirectoryPrefix = "DeskVault-Backup-";
 
@@ -188,6 +190,142 @@ public sealed partial class VaultBackupService : IVaultBackupService
         CancellationToken cancellationToken,
         IProgress<VaultBackupProgress>? progress)
     {
+        VaultBackupOperationResult operationResult =
+            await CreateBackupCoreAsync(
+                destinationDirectory: destinationDirectory,
+                packageFileName: null,
+                backupId: backupId,
+                publishAsPackage: false,
+                progress: progress,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        return operationResult.ToDirectoryResult();
+    }
+
+    /// <summary>
+    /// Creates and publishes a versioned single-file package without
+    /// reporting operation-stage progress.
+    /// </summary>
+    /// <param name="destinationFilePath">
+    /// The selected destination path, including the .dvaultbackup filename.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// The token used to cancel package creation at supported safe boundaries.
+    /// </param>
+    /// <returns>The validated outcome of the package operation.</returns>
+    public Task<CreateVaultBackupPackageResult> CreatePackageAsync(
+        string destinationFilePath,
+        CancellationToken cancellationToken = default)
+    {
+        return CreatePackageAsync(
+            destinationFilePath,
+            cancellationToken,
+            progress: null);
+    }
+
+    /// <summary>
+    /// Creates and publishes a versioned single-file package while reporting
+    /// safe operation-stage progress.
+    /// </summary>
+    /// <param name="destinationFilePath">
+    /// The selected destination path, including the .dvaultbackup filename.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// The token used to cancel package creation at supported safe boundaries.
+    /// </param>
+    /// <param name="progress">
+    /// The optional observer receiving safe backup-stage notifications.
+    /// </param>
+    /// <returns>The validated outcome of the package operation.</returns>
+    public async Task<CreateVaultBackupPackageResult> CreatePackageAsync(
+        string destinationFilePath,
+        CancellationToken cancellationToken,
+        IProgress<VaultBackupProgress>? progress)
+    {
+        if (string.IsNullOrWhiteSpace(destinationFilePath))
+        {
+            _logger.LogWarning(
+                LogMessages.VaultBackupDestinationRejected);
+
+            return CreateVaultBackupPackageResult.UnsupportedDestination();
+        }
+
+        string normalizedDestinationFilePath;
+
+        try
+        {
+            normalizedDestinationFilePath =
+                Path.GetFullPath(destinationFilePath);
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException
+                or NotSupportedException
+                or PathTooLongException)
+        {
+            _logger.LogWarning(
+                LogMessages.VaultBackupDestinationRejected);
+
+            return CreateVaultBackupPackageResult.UnsupportedDestination();
+        }
+
+        string? destinationDirectory =
+            Path.GetDirectoryName(
+                normalizedDestinationFilePath);
+
+        string packageFileName =
+            Path.GetFileName(
+                normalizedDestinationFilePath);
+
+        // The Application boundary supplies a selected file path, not a folder.
+        // Reject missing parent/name values and every extension except the
+        // explicitly supported encrypted package extension before staging begins.
+        if (string.IsNullOrWhiteSpace(destinationDirectory) ||
+            string.IsNullOrWhiteSpace(packageFileName) ||
+            !string.Equals(
+                Path.GetExtension(packageFileName),
+                VaultBackupPackageFormat.PackageFileExtension,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            _logger.LogWarning(
+                LogMessages.VaultBackupDestinationRejected);
+
+            return CreateVaultBackupPackageResult.UnsupportedDestination();
+        }
+
+        VaultBackupOperationResult operationResult =
+            await CreateBackupCoreAsync(
+                destinationDirectory: destinationDirectory,
+                packageFileName: packageFileName,
+                backupId: Guid.NewGuid(),
+                publishAsPackage: true,
+                progress: progress,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        return operationResult.ToPackageResult();
+    }
+    /// <summary>
+    /// Executes the shared vault-capture and staging pipeline and selects
+    /// either directory publication or versioned package publication.
+    /// </summary>
+    /// <param name="destinationDirectory">
+    /// The validated existing parent directory for package or directory publication.
+    /// </param>
+    /// <param name="packageFileName">
+    /// The caller-selected .dvaultbackup filename, or null for directory publication.
+    /// </param>
+    /// <param name="backupId">The identity assigned to the backup operation.</param>
+    /// <param name="publishAsPackage">Whether to publish a single-file package.</param>
+    /// <param name="progress">The optional safe operation-progress observer.</param>
+    /// <param name="cancellationToken">The token used to cancel the operation.</param>
+    /// <returns>The shared operation outcome mapped by the public service wrappers.</returns>
+    private async Task<VaultBackupOperationResult> CreateBackupCoreAsync(
+        string destinationDirectory,
+        string? packageFileName,
+        Guid backupId,
+        bool publishAsPackage,
+        IProgress<VaultBackupProgress>? progress,
+        CancellationToken cancellationToken)
+    {
         if (backupId == Guid.Empty)
         {
             throw new ArgumentException(
@@ -200,7 +338,7 @@ public sealed partial class VaultBackupService : IVaultBackupService
             _logger.LogWarning(
                 LogMessages.VaultBackupDestinationRejected);
 
-            return CreateVaultBackupResult.UnsupportedDestination();
+            return VaultBackupOperationResult.UnsupportedDestination();
         }
 
         if (cancellationToken.IsCancellationRequested)
@@ -208,7 +346,7 @@ public sealed partial class VaultBackupService : IVaultBackupService
             _logger.LogInformation(
                 LogMessages.VaultBackupCancelled);
 
-            return CreateVaultBackupResult.Cancelled();
+            return VaultBackupOperationResult.Cancelled();
         }
 
         _logger.LogInformation(
@@ -253,7 +391,7 @@ public sealed partial class VaultBackupService : IVaultBackupService
             _logger.LogWarning(
                 LogMessages.VaultBackupDestinationRejected);
 
-            return CreateVaultBackupResult.UnsupportedDestination();
+            return VaultBackupOperationResult.UnsupportedDestination();
         }
 
         // The caller reserves and persists this identity before any
@@ -262,10 +400,21 @@ public sealed partial class VaultBackupService : IVaultBackupService
         DateTimeOffset createdAtUtc =
             DateTimeOffset.UtcNow;
 
-        string completedBackupDirectory =
-            Path.Combine(
-                resolvedDestinationDirectory,
-                $"{CompletedBackupDirectoryPrefix}{backupId:N}");
+        if (publishAsPackage &&
+            string.IsNullOrWhiteSpace(packageFileName))
+        {
+            throw new InvalidOperationException(
+                "A package publication requires a selected package filename.");
+        }
+
+        string publishedBackupPath =
+            publishAsPackage
+                ? Path.Combine(
+                    resolvedDestinationDirectory,
+                    packageFileName!)
+                : Path.Combine(
+                    resolvedDestinationDirectory,
+                    $"{CompletedBackupDirectoryPrefix}{backupId:N}");
 
         string stagingDirectory =
             Path.Combine(
@@ -293,7 +442,7 @@ public sealed partial class VaultBackupService : IVaultBackupService
             backupStage = "destination.check-generated-names";
             EnsureDestinationNamesAreAvailable(
                 stagingDirectory,
-                completedBackupDirectory);
+                publishedBackupPath);
 
             // Each directory is recorded only after CreateDirectoryW
             // exclusively creates it. Pre-existing entries are never adopted.
@@ -510,13 +659,13 @@ public sealed partial class VaultBackupService : IVaultBackupService
                 operationName: "Vault backup",
                 stageName: nameof(VaultBackupProgressStage.ValidatingBackup));
 
-            VaultBackupManifest validatedManifest =
-                await VaultBackupStagedSetValidator.ValidateAsync(
+            VaultBackupSet validatedBackupSet =
+                await VaultBackupStagedSetValidator.ValidateSetAsync(
                     stagingDirectory,
                     manifestSnapshot.SerializedManifest,
                     cancellationToken).ConfigureAwait(false);
 
-            if (validatedManifest.BackupId != backupId)
+            if (validatedBackupSet.BackupId != backupId)
             {
                 throw new InvalidDataException(
                     "The staged backup manifest identity does not match the backup operation.");
@@ -551,38 +700,77 @@ public sealed partial class VaultBackupService : IVaultBackupService
             // until this final atomic publication boundary begins.
             cancellationToken.ThrowIfCancellationRequested();
 
-            backupStage = "backup.publish-directory";
+            long? publishedPackageLength = null;
 
-            VaultOperationProgressReporter.ReportSafely(
-                progress,
-                new VaultBackupProgress(
-                    VaultBackupProgressStage.PublishingBackup,
-                    canCancel: false),
-                _logger,
-                operationName: "Vault backup",
-                stageName: nameof(VaultBackupProgressStage.PublishingBackup));
+            if (publishAsPackage)
+            {
+                backupStage = "backup.publish-package";
 
-            // Directory.Move does not replace an existing target directory.
-            // A collision therefore fails closed and preserves that target.
-            Directory.Move(
-                stagingDirectory,
-                completedBackupDirectory);
+                // The writer reports cancellable package writing after it emits
+                // the encrypted descriptor and manifest.
+                publishedPackageLength =
+                    await VaultBackupPackageWriter.WriteAsync(
+                        validatedBackupSet,
+                        publishedBackupPath,
+                        cancellationToken: cancellationToken,
+                        packageWritingStarted: () =>
+                            VaultOperationProgressReporter.ReportSafely(
+                                progress,
+                                new VaultBackupProgress(
+                                    VaultBackupProgressStage.PublishingBackup,
+                                    canCancel: true),
+                                _logger,
+                                operationName: "Vault backup",
+                                stageName: nameof(VaultBackupProgressStage.PublishingBackup)),
+                        publicationBoundaryStarting: () =>
+                            VaultOperationProgressReporter.ReportSafely(
+                                progress,
+                                new VaultBackupProgress(
+                                    VaultBackupProgressStage.PublishingBackup,
+                                    canCancel: false),
+                                _logger,
+                                operationName: "Vault backup",
+                                stageName: nameof(VaultBackupProgressStage.PublishingBackup)))
+                        .ConfigureAwait(false);
 
-            ownsStagingDirectory = false;
+                // Keep ownership of the staging directory. The existing finally
+                // block removes only the tracked files and directories.
+            }
+            else
+            {
+                backupStage = "backup.publish-directory";
+
+                VaultOperationProgressReporter.ReportSafely(
+                    progress,
+                    new VaultBackupProgress(
+                        VaultBackupProgressStage.PublishingBackup,
+                        canCancel: false),
+                    _logger,
+                    operationName: "Vault backup",
+                    stageName: nameof(VaultBackupProgressStage.PublishingBackup));
+
+                // Preserve the existing no-overwrite directory publication path.
+                Directory.Move(
+                    stagingDirectory,
+                    publishedBackupPath);
+
+                ownsStagingDirectory = false;
+            }
 
             _logger.LogInformation(
                 LogMessages.VaultBackupCompleted);
 
-            return CreateVaultBackupResult.Completed(
+            return VaultBackupOperationResult.Completed(
                 backupId,
-                completedBackupDirectory);
+                publishedBackupPath,
+                publishedPackageLength);
         }
         catch (OperationCanceledException)
         {
             _logger.LogInformation(
                 LogMessages.VaultBackupCancelled);
 
-            return CreateVaultBackupResult.Cancelled();
+            return VaultBackupOperationResult.Cancelled();
         }
         catch (InvalidDataException exception)
         {
@@ -651,7 +839,7 @@ public sealed partial class VaultBackupService : IVaultBackupService
     /// Logs a safe source-state diagnostic and creates the corresponding
     /// Application-facing result.
     /// </summary>
-    private CreateVaultBackupResult CreateInvalidSourceStateResult(
+    private VaultBackupOperationResult CreateInvalidSourceStateResult(
         Exception exception)
     {
         _logger.LogSafeFailure(
@@ -660,14 +848,14 @@ public sealed partial class VaultBackupService : IVaultBackupService
             LogMessages.VaultBackupInvalidSourceState,
             exception);
 
-        return CreateVaultBackupResult.InvalidSourceState();
+        return VaultBackupOperationResult.InvalidSourceState();
     }
 
     /// <summary>
     /// Logs a safe infrastructure diagnostic and creates the corresponding
     /// Application-facing failure result.
     /// </summary>
-    private CreateVaultBackupResult CreateIoOrSecurityFailureResult(
+    private VaultBackupOperationResult CreateIoOrSecurityFailureResult(
         Exception exception,
         string backupStage)
     {
@@ -695,7 +883,7 @@ public sealed partial class VaultBackupService : IVaultBackupService
             SnapshotOperation,
             SqliteResultCode);
 
-        return CreateVaultBackupResult.IoOrSecurityFailure();
+        return VaultBackupOperationResult.IoOrSecurityFailure();
     }
 
     /// <summary>
@@ -948,15 +1136,15 @@ public sealed partial class VaultBackupService : IVaultBackupService
     }
 
     /// <summary>
-    /// Ensures that neither the staging name nor the completed-backup name
+    /// Ensures that neither the staging name nor the completed-backup path
     /// already identifies a filesystem entry.
     /// </summary>
     private static void EnsureDestinationNamesAreAvailable(
         string stagingDirectory,
-        string completedBackupDirectory)
+        string completedBackupPath)
     {
         if (PathEntryExists(stagingDirectory) ||
-            PathEntryExists(completedBackupDirectory))
+            PathEntryExists(completedBackupPath))
         {
             throw new IOException(
                 "The generated backup destination is already in use.");

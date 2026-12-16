@@ -218,9 +218,9 @@ public sealed class MainFormVaultOperationViewTests
         // Assert
         Assert.False(confirmed);
         Assert.NotNull(capturedMessage);
-        Assert.Contains("replace the current DeskVault vault", capturedMessage);
-        Assert.Contains("original Windows DPAPI CurrentUser context", capturedMessage);
-        Assert.Contains("another Windows user profile or device is not supported", capturedMessage);
+        Assert.Contains("replace everything currently stored in DeskVault", capturedMessage);
+        Assert.Contains("same Windows account on this computer", capturedMessage);
+        Assert.Contains("different Windows account or on another computer is not supported", capturedMessage);
 
         coordinator.Verify(
             x => x.ShowDialog(

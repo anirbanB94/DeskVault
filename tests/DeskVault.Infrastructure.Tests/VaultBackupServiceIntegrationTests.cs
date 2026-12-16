@@ -22,6 +22,159 @@ namespace DeskVault.Infrastructure.Tests;
 public sealed class VaultBackupServiceIntegrationTests
 {
     /// <summary>
+    /// Verifies that the production package service publishes one validated
+    /// single-file backup package and reports the cancellable preparation
+    /// stage and non-cancellable atomic publication boundary.
+    /// </summary>
+    [Fact]
+    public async Task CreatePackageAsync_WhenPackageIsPublished_PublishesValidatedPackageAndReportsPublicationBoundary()
+    {
+        // Arrange
+        string vaultRootDirectory =
+            CreateTemporaryDirectory();
+
+        string backupParentDirectory =
+            CreateTemporaryDirectory();
+
+        string destinationDirectory =
+            Path.Combine(
+                backupParentDirectory,
+                "Backups");
+
+        Directory.CreateDirectory(
+            destinationDirectory);
+
+        string destinationFilePath =
+            Path.Combine(
+                destinationDirectory,
+                "DeskVault-Backup-Selected.dvaultbackup");
+
+        CancellationToken cancellationToken =
+            TestContext.Current.CancellationToken;
+
+        var progress =
+            new RecordingProgress<VaultBackupProgress>();
+
+        try
+        {
+            await using ServiceProvider serviceProvider =
+                CreateProductionServiceProvider(
+                    vaultRootDirectory);
+
+            await serviceProvider
+                .GetRequiredService<DatabaseInitializer>()
+                .InitializeAsync(
+                    cancellationToken);
+
+            IVaultBackupService directoryBackupService =
+                serviceProvider.GetRequiredService<IVaultBackupService>();
+
+            IVaultBackupPackageService packageBackupService =
+                serviceProvider.GetRequiredService<IVaultBackupPackageService>();
+
+            // The directory and package contracts must share one production instance.
+            Assert.Same(
+                directoryBackupService,
+                packageBackupService);
+
+            // Act
+            var result =
+                await packageBackupService.CreatePackageAsync(
+                    destinationFilePath,
+                    cancellationToken,
+                    progress);
+
+            // Assert
+            Assert.Equal(
+                DeskVault.Application.Vaults.Commands.CreateVaultBackupPackage.CreateVaultBackupPackageResultStatus.Completed,
+                result.Status);
+
+            Guid backupId =
+                Assert.IsType<Guid>(
+                    result.BackupId);
+
+            string packageFilePath =
+                Assert.IsType<string>(
+                    result.PackageFilePath);
+
+            long packageFileLength =
+                Assert.IsType<long>(
+                    result.PackageFileLength);
+
+            Assert.Equal(
+                Path.GetFullPath(destinationFilePath),
+                Path.GetFullPath(packageFilePath));
+
+            Assert.True(
+                File.Exists(packageFilePath));
+
+            Assert.True(
+                packageFileLength > 0);
+
+            Assert.Equal(
+                packageFileLength,
+                new FileInfo(packageFilePath).Length);
+
+            // Exactly one completed package must be visible in the destination.
+            Assert.Single(
+                Directory.EnumerateFileSystemEntries(
+                    destinationDirectory));
+
+            Assert.Empty(
+                Directory.EnumerateDirectories(
+                    destinationDirectory));
+
+            // Open the published package through the production reader.
+            // Successful opening authenticates the encrypted envelope and
+            // validates the descriptor, manifest, complete entry inventory,
+            // component lengths and declared component digests.
+            await using VaultBackupPackageReadSession packageReadSession =
+                await VaultBackupPackageReader.OpenAsync(
+                    packageFilePath,
+                    cancellationToken);
+
+            Assert.Equal(
+                backupId,
+                packageReadSession.BackupId);
+
+            Assert.Equal(
+                VaultBackupPackageFormat.FormatIdentifier,
+                packageReadSession.FormatDescriptor.FormatIdentifier);
+
+            Assert.Equal(
+                VaultBackupPackageFormat.CurrentFormatVersion,
+                packageReadSession.FormatDescriptor.FormatVersion);
+
+            Assert.Equal(
+                backupId,
+                packageReadSession.Manifest.BackupId);
+
+            Assert.NotEmpty(
+                packageReadSession.Manifest.Components);
+
+            VaultBackupProgress[] publicationNotifications =
+                [.. progress.Notifications
+                    .Where(notification =>
+                        notification.Stage == VaultBackupProgressStage.PublishingBackup)];
+
+            // The writer reports cancellable package writing followed by
+            // the non-cancellable publication boundary.
+            Assert.Collection(
+                publicationNotifications,
+                notification => Assert.True(notification.CanCancel),
+                notification => Assert.False(notification.CanCancel));
+        }
+        finally
+        {
+            DeleteTemporaryDirectory(
+                backupParentDirectory);
+
+            DeleteTemporaryDirectory(
+                vaultRootDirectory);
+        }
+    }
+
+    /// <summary>
     /// Verifies that the production backup service reports its actual
     /// operation stages in order and identifies the publication boundary
     /// as non-cancellable.
@@ -949,6 +1102,275 @@ public sealed class VaultBackupServiceIntegrationTests
 
             DeleteTemporaryDirectory(
                 rootDirectory);
+        }
+    }
+
+    /// <summary>
+    /// Verifies that denying file creation in the package destination
+    /// preserves an earlier completed package and returns a safe failure.
+    /// </summary>
+    [Fact]
+    public async Task CreatePackageAsync_WhenDestinationDeniesPackageFileCreation_ReturnsIoOrSecurityFailureAndPreservesEarlierPackage()
+    {
+        // Arrange
+        string vaultRootDirectory = CreateTemporaryDirectory();
+        string backupParentDirectory = CreateTemporaryDirectory();
+
+        string destinationDirectory =
+            Path.Combine(backupParentDirectory, "Backups");
+
+        Directory.CreateDirectory(destinationDirectory);
+
+        var destinationInfo = new DirectoryInfo(destinationDirectory);
+        DirectorySecurity? originalSecurity = null;
+        bool fileCreationDenied = false;
+
+        string existingPackagePath =
+            Path.Combine(destinationDirectory, "earlier-completed.dvaultbackup");
+
+        string failedPackagePath =
+            Path.Combine(destinationDirectory, "denied-write.dvaultbackup");
+
+        CancellationToken cancellationToken =
+            TestContext.Current.CancellationToken;
+
+        try
+        {
+            await using ServiceProvider serviceProvider =
+                CreateProductionServiceProvider(vaultRootDirectory);
+
+            await serviceProvider
+                .GetRequiredService<DatabaseInitializer>()
+                .InitializeAsync(cancellationToken);
+
+            IVaultBackupPackageService packageBackupService =
+                serviceProvider.GetRequiredService<IVaultBackupPackageService>();
+
+            // Establish a completed package before applying the restrictive ACL.
+            var originalResult =
+                await packageBackupService.CreatePackageAsync(
+                    existingPackagePath,
+                    cancellationToken);
+
+            Assert.Equal(
+                DeskVault.Application.Vaults.Commands.CreateVaultBackupPackage.CreateVaultBackupPackageResultStatus.Completed,
+                originalResult.Status);
+
+            byte[] originalPackageBytes =
+                await File.ReadAllBytesAsync(existingPackagePath, cancellationToken);
+
+            // Preserve the destination DACL so it can be restored before cleanup.
+            originalSecurity = destinationInfo.GetAccessControl();
+
+            var progress =
+                new RecordingProgress<VaultBackupProgress>(
+                    notification =>
+                    {
+                        if (notification.Stage != VaultBackupProgressStage.ValidatingBackup ||
+                            fileCreationDenied)
+                        {
+                            return;
+                        }
+
+                        // Staging is already populated. Deny file creation only
+                        // at the destination root, without inheriting into staging.
+                        DirectorySecurity deniedSecurity =
+                            destinationInfo.GetAccessControl();
+
+                        deniedSecurity.AddAccessRule(
+                            new FileSystemAccessRule(
+                                GetCurrentWindowsUserSid(),
+                                FileSystemRights.CreateFiles,
+                                InheritanceFlags.None,
+                                PropagationFlags.None,
+                                AccessControlType.Deny));
+
+                        destinationInfo.SetAccessControl(deniedSecurity);
+
+                        string probeFile =
+                            Path.Combine(destinationDirectory, ".package-file-creation-probe");
+
+                        try
+                        {
+                            using var probeStream =
+                                new FileStream(
+                                    probeFile,
+                                    FileMode.CreateNew,
+                                    FileAccess.Write,
+                                    FileShare.None);
+
+                            fileCreationDenied = false;
+                        }
+                        catch (UnauthorizedAccessException)
+                        {
+                            fileCreationDenied = true;
+                        }
+                        finally
+                        {
+                            if (File.Exists(probeFile))
+                            {
+                                File.Delete(probeFile);
+                            }
+                        }
+                    });
+
+            // Act
+            var failedResult =
+                await packageBackupService.CreatePackageAsync(
+                    failedPackagePath,
+                    cancellationToken,
+                    progress);
+
+            // Assert
+            Assert.True(
+                fileCreationDenied,
+                "The destination ACL did not deny child-file creation.");
+
+            Assert.Equal(
+                DeskVault.Application.Vaults.Commands.CreateVaultBackupPackage.CreateVaultBackupPackageResultStatus.IoOrSecurityFailure,
+                failedResult.Status);
+
+            Assert.False(File.Exists(failedPackagePath));
+
+            Assert.Empty(
+                Directory.EnumerateFiles(
+                    destinationDirectory,
+                    ".*.tmp",
+                    SearchOption.TopDirectoryOnly));
+
+            Assert.Empty(
+                Directory.EnumerateDirectories(
+                    destinationDirectory,
+                    ".DeskVault-Backup-*.staging",
+                    SearchOption.TopDirectoryOnly));
+
+            Assert.Equal(
+                existingPackagePath,
+                Assert.Single(
+                    Directory.EnumerateFiles(
+                        destinationDirectory,
+                        "*.dvaultbackup",
+                        SearchOption.TopDirectoryOnly)),
+                ignoreCase: true);
+
+            Assert.Equal(
+                originalPackageBytes,
+                await File.ReadAllBytesAsync(
+                    existingPackagePath,
+                    cancellationToken));
+
+            // The original package must remain independently readable.
+            await using VaultBackupPackageReadSession originalReadSession =
+                await VaultBackupPackageReader.OpenAsync(
+                    existingPackagePath,
+                    cancellationToken);
+
+            Assert.Equal(
+                originalResult.BackupId,
+                originalReadSession.BackupId);
+        }
+        finally
+        {
+            // Restore the original ACL before deleting the isolated destination.
+            try
+            {
+                if (originalSecurity is not null)
+                {
+                    destinationInfo.SetAccessControl(originalSecurity);
+                }
+            }
+            finally
+            {
+                DeleteTemporaryDirectory(backupParentDirectory);
+                DeleteTemporaryDirectory(vaultRootDirectory);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Verifies that cancellation after encrypted package writing begins
+    /// prevents publication and removes all operation-owned unpublished output.
+    /// </summary>
+    [Fact]
+    public async Task CreatePackageAsync_WhenCancelledAfterPackageWritingBegins_ReturnsCancelledAndCleansUnpublishedArtifacts()
+    {
+        // Arrange
+        string vaultRootDirectory = CreateTemporaryDirectory();
+        string backupParentDirectory = CreateTemporaryDirectory();
+
+        string destinationDirectory =
+            Path.Combine(backupParentDirectory, "Backups");
+
+        Directory.CreateDirectory(destinationDirectory);
+
+        string destinationFilePath =
+            Path.Combine(destinationDirectory, "cancelled-package.dvaultbackup");
+
+        CancellationToken cancellationToken =
+            TestContext.Current.CancellationToken;
+
+        using var cancellationTokenSource =
+            CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+        var progress =
+            new RecordingProgress<VaultBackupProgress>(
+                notification =>
+                {
+                    if (notification.Stage == VaultBackupProgressStage.PublishingBackup &&
+                        notification.CanCancel)
+                    {
+                        cancellationTokenSource.Cancel();
+                    }
+                });
+
+        try
+        {
+            await using ServiceProvider serviceProvider =
+                CreateProductionServiceProvider(vaultRootDirectory);
+
+            await serviceProvider
+                .GetRequiredService<DatabaseInitializer>()
+                .InitializeAsync(cancellationToken);
+
+            IVaultBackupPackageService packageBackupService =
+                serviceProvider.GetRequiredService<IVaultBackupPackageService>();
+
+            // Act
+            var result =
+                await packageBackupService.CreatePackageAsync(
+                    destinationFilePath,
+                    cancellationTokenSource.Token,
+                    progress);
+
+            // Assert
+            Assert.Equal(
+                DeskVault.Application.Vaults.Commands.CreateVaultBackupPackage.CreateVaultBackupPackageResultStatus.Cancelled,
+                result.Status);
+
+            Assert.Contains(
+                progress.Notifications,
+                notification =>
+                    notification.Stage == VaultBackupProgressStage.PublishingBackup &&
+                    notification.CanCancel);
+
+            Assert.False(File.Exists(destinationFilePath));
+
+            Assert.Empty(
+                Directory.EnumerateFiles(
+                    destinationDirectory,
+                    ".*.tmp",
+                    SearchOption.TopDirectoryOnly));
+
+            Assert.Empty(
+                Directory.EnumerateDirectories(
+                    destinationDirectory,
+                    ".DeskVault-Backup-*.staging",
+                    SearchOption.TopDirectoryOnly));
+        }
+        finally
+        {
+            DeleteTemporaryDirectory(backupParentDirectory);
+            DeleteTemporaryDirectory(vaultRootDirectory);
         }
     }
 
@@ -2220,6 +2642,16 @@ public sealed class VaultBackupServiceIntegrationTests
     private sealed class RecordingProgress<TProgress> : IProgress<TProgress>
     {
         private readonly List<TProgress> _notifications = [];
+        private readonly Action<TProgress>? _onReport;
+
+        /// <summary>
+        /// Initializes the progress recorder with an optional synchronous callback.
+        /// </summary>
+        /// <param name="onReport">The callback invoked after a notification is recorded.</param>
+        public RecordingProgress(Action<TProgress>? onReport = null)
+        {
+            _onReport = onReport;
+        }
 
         /// <summary>
         /// Gets the notifications received in their original reporting order.
@@ -2236,6 +2668,7 @@ public sealed class VaultBackupServiceIntegrationTests
         public void Report(TProgress value)
         {
             _notifications.Add(value);
+            _onReport?.Invoke(value);
         }
     }
 }

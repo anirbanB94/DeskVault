@@ -285,7 +285,7 @@ public sealed partial class VaultRestoreCandidateStager
     /// candidate vault without modifying canonical vault components.
     /// </summary>
     /// <param name="backupDirectory">
-    /// The directory containing the backup manifest and declared components.
+    /// The path to a legacy directory-backed backup set or a .dvaultbackup package file.
     /// </param>
     /// <param name="cancellationToken">
     /// The token used to cancel validation, copying, migration or verification.
@@ -328,7 +328,7 @@ public sealed partial class VaultRestoreCandidateStager
     /// reporting meaningful restore-stage progress.
     /// </summary>
     /// <param name="backupDirectory">
-    /// The directory containing the backup manifest and declared components.
+    /// The path to a legacy directory-backed backup set or a .dvaultbackup package file.
     /// </param>
     /// <param name="candidateDirectoryId">
     /// The non-empty identity used to derive the candidate directory.
@@ -382,15 +382,10 @@ public sealed partial class VaultRestoreCandidateStager
         string canonicalVaultRoot =
             _vaultDirectoryResolver.Resolve();
 
-        string sourceBackupDirectory =
-            ResolveSourceBackupDirectory(
-                backupDirectory,
-                canonicalVaultRoot);
-
-        string sourceManifestPath =
-            Path.Combine(
-                sourceBackupDirectory,
-                VaultBackupStagedSetValidator.ManifestFileName);
+        string? sourceBackupDirectory = null;
+        VaultBackupPackageReadSession? packageReadSession = null;
+        byte[] serializedManifest;
+        VaultBackupManifest manifest;
 
         VaultOperationProgressReporter.ReportSafely(
             progress,
@@ -401,22 +396,115 @@ public sealed partial class VaultRestoreCandidateStager
             operationName: "Vault restore",
             stageName: nameof(RestoreVaultProgressStage.ValidatingBackup));
 
-        byte[] serializedManifest =
-            await ReadBoundedFileAsync(
-                sourceManifestPath,
-                MaximumManifestBytes,
-                cancellationToken).ConfigureAwait(false);
+        string fullBackupPath =
+            Path.GetFullPath(
+                backupDirectory);
 
-        EnsureSupportedRecoveryTarget(
-            serializedManifest);
+        try
+        {
+            FileAttributes sourceAttributes =
+                File.GetAttributes(fullBackupPath);
 
-        // This validates the source manifest, exact directory inventory,
-        // component sizes, SHA-256 digests and reparse-point boundary.
-        VaultBackupManifest manifest =
-            await VaultBackupStagedSetValidator.ValidateAsync(
-                sourceBackupDirectory,
-                serializedManifest,
-                cancellationToken).ConfigureAwait(false);
+            // The Open File dialog selects the legacy manifest itself.
+            // Normalize that selection to its containing directory so the
+            // existing directory validator remains the only legacy restore path.
+            bool selectedLegacyManifestFile =
+                (sourceAttributes & FileAttributes.Directory) == 0 &&
+                string.Equals(
+                    Path.GetFileName(fullBackupPath),
+                    VaultBackupStagedSetValidator.ManifestFileName,
+                    StringComparison.OrdinalIgnoreCase);
+
+            if (selectedLegacyManifestFile)
+            {
+                if ((sourceAttributes &
+                     (FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
+                {
+                    throw new InvalidDataException(
+                        "A legacy backup manifest must be a regular physical file.");
+                }
+
+                string? selectedManifestDirectory =
+                    Path.GetDirectoryName(fullBackupPath);
+
+                if (string.IsNullOrWhiteSpace(selectedManifestDirectory))
+                {
+                    throw new InvalidDataException(
+                        "The selected legacy backup manifest has no containing directory.");
+                }
+
+                fullBackupPath = selectedManifestDirectory;
+                sourceAttributes = File.GetAttributes(fullBackupPath);
+            }
+
+            if ((sourceAttributes & FileAttributes.Directory) != 0)
+            {
+                // Preserve the established directory-backed compatibility path.
+                sourceBackupDirectory =
+                    ResolveSourceBackupDirectory(
+                        fullBackupPath,
+                        canonicalVaultRoot);
+
+                string sourceManifestPath =
+                    Path.Combine(
+                        sourceBackupDirectory,
+                        VaultBackupStagedSetValidator.ManifestFileName);
+
+                serializedManifest =
+                    await ReadBoundedFileAsync(
+                        sourceManifestPath,
+                        MaximumManifestBytes,
+                        cancellationToken).ConfigureAwait(false);
+
+                EnsureSupportedRecoveryTarget(
+                    serializedManifest);
+
+                // The directory validator remains responsible for the exact
+                // source inventory, component digests and filesystem boundary.
+                manifest =
+                    await VaultBackupStagedSetValidator.ValidateAsync(
+                        sourceBackupDirectory,
+                        serializedManifest,
+                        cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                // Resolve the package as a regular physical file outside the
+                // canonical vault before opening the validated archive reader.
+                string sourcePackagePath =
+                    ResolveSourceBackupPackageFile(
+                        fullBackupPath,
+                        canonicalVaultRoot);
+
+                packageReadSession =
+                    await VaultBackupPackageReader.OpenAsync(
+                        sourcePackagePath,
+                        EnsureSupportedRecoveryTarget,
+                        cancellationToken).ConfigureAwait(false);
+
+                // The package reader has already validated the complete archive,
+                // descriptor, logical manifest and every declared component.
+                manifest =
+                    packageReadSession.Manifest;
+
+                // Store a canonical manifest in the isolated candidate so the
+                // existing candidate validator can apply its unchanged contract.
+                serializedManifest =
+                    VaultBackupManifestSerializer.Serialize(
+                        manifest);
+
+                EnsureSupportedRecoveryTarget(
+                    serializedManifest);
+            }
+        }
+        catch
+        {
+            // A successfully opened package must not retain its file handle
+            // when source preparation fails before candidate ownership begins.
+            packageReadSession?.Dispose();
+
+            throw;
+        }
 
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -512,23 +600,51 @@ public sealed partial class VaultRestoreCandidateStager
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                string sourceComponentPath =
-                    ResolveComponentPath(
-                        sourceBackupDirectory,
-                        component.RelativePath);
-
                 string destinationComponentPath =
                     ResolveComponentPath(
                         candidateDirectory,
                         component.RelativePath);
 
-                await CopyComponentAsync(
-                    sourceComponentPath,
-                    destinationComponentPath,
-                    component,
-                    ownedFiles,
-                    cancellationToken).ConfigureAwait(false);
+                if (packageReadSession is null)
+                {
+                    string validatedBackupDirectory =
+                        sourceBackupDirectory
+                        ?? throw new InvalidDataException(
+                            "The directory-backed restore source was not initialized.");
+
+                    string sourceComponentPath =
+                        ResolveComponentPath(
+                            validatedBackupDirectory,
+                            component.RelativePath);
+
+                    await CopyComponentAsync(
+                        sourceComponentPath,
+                        destinationComponentPath,
+                        component,
+                        ownedFiles,
+                        cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    // The package stream is available only for manifest-declared
+                    // components and remains bounded by the validated read session.
+                    await using Stream sourceComponentStream =
+                        packageReadSession.OpenComponentStream(
+                            component);
+
+                    await CopyComponentFromStreamAsync(
+                        sourceComponentStream,
+                        destinationComponentPath,
+                        component,
+                        ownedFiles,
+                        cancellationToken).ConfigureAwait(false);
+                }
             }
+
+            // Candidate files are now independent of the package. Release its
+            // retained file handle before key recovery and database initialization.
+            packageReadSession?.Dispose();
+            packageReadSession = null;
 
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -712,6 +828,10 @@ public sealed partial class VaultRestoreCandidateStager
         }
         finally
         {
+            // Dispose any package reader that remains open after candidate
+            // preparation, including cancellation and failure paths.
+            packageReadSession?.Dispose();
+
             if (!candidateTransferredToCaller)
             {
                 if (!TryDeleteOwnedCandidate(
@@ -831,6 +951,63 @@ public sealed partial class VaultRestoreCandidateStager
         }
 
         return fullBackupDirectory;
+    }
+
+    /// <summary>
+    /// Resolves and validates a backup package as a regular physical file
+    /// outside the configured canonical vault.
+    /// </summary>
+    /// <param name="packageFilePath">The selected package file path.</param>
+    /// <param name="canonicalVaultRoot">The configured canonical vault root.</param>
+    /// <returns>The normalized path of the validated package file.</returns>
+    /// <exception cref="InvalidDataException">
+    /// Thrown when the package is a directory, reparse point, device or
+    /// resides inside the canonical vault.
+    /// </exception>
+    private static string ResolveSourceBackupPackageFile(
+        string packageFilePath,
+        string canonicalVaultRoot)
+    {
+        string fullPackagePath =
+            Path.GetFullPath(
+                packageFilePath);
+
+        FileAttributes attributes =
+            File.GetAttributes(
+                fullPackagePath);
+
+        if ((attributes & FileAttributes.Directory) != 0 ||
+            (attributes & FileAttributes.ReparsePoint) != 0 ||
+            (attributes & FileAttributes.Device) != 0)
+        {
+            throw new InvalidDataException(
+                "A restore package must be a regular physical file.");
+        }
+
+        string? parentDirectory =
+            Path.GetDirectoryName(
+                fullPackagePath);
+
+        if (string.IsNullOrWhiteSpace(parentDirectory))
+        {
+            throw new InvalidDataException(
+                "The restore package does not have a containing directory.");
+        }
+
+        // Validate the parent as a physical directory so the package path
+        // cannot enter the restore process through a redirected parent.
+        EnsurePhysicalDirectory(
+            parentDirectory);
+
+        if (IsSameOrDescendant(
+                fullPackagePath,
+                canonicalVaultRoot))
+        {
+            throw new InvalidDataException(
+                "A restore package must not be located inside the active vault.");
+        }
+
+        return fullPackagePath;
     }
 
     /// <summary>
@@ -1181,9 +1358,13 @@ public sealed partial class VaultRestoreCandidateStager
     }
 
     /// <summary>
-    /// Copies one declared source component into a newly created candidate
-    /// file while computing and validating its exact size and SHA-256 digest.
+    /// Copies one declared filesystem component into a new candidate file.
     /// </summary>
+    /// <param name="sourcePath">The regular source component path.</param>
+    /// <param name="destinationPath">The new candidate component path.</param>
+    /// <param name="descriptor">The authoritative manifest component descriptor.</param>
+    /// <param name="ownedFiles">The operation-owned candidate files.</param>
+    /// <param name="cancellationToken">The token used to cancel copying.</param>
     private static async Task CopyComponentAsync(
         string sourcePath,
         string destinationPath,
@@ -1193,17 +1374,49 @@ public sealed partial class VaultRestoreCandidateStager
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        await using FileStream source =
+            OpenRegularFileRead(
+                sourcePath);
+
+        await CopyComponentFromStreamAsync(
+            source,
+            destinationPath,
+            descriptor,
+            ownedFiles,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Copies a validated backup component stream into a new candidate file
+    /// while computing and verifying its exact size and SHA-256 digest.
+    /// </summary>
+    /// <param name="source">The source component stream. The caller owns its lifetime.</param>
+    /// <param name="destinationPath">The new candidate component path.</param>
+    /// <param name="descriptor">The authoritative manifest component descriptor.</param>
+    /// <param name="ownedFiles">The operation-owned candidate files.</param>
+    /// <param name="cancellationToken">The token used to cancel copying.</param>
+    /// <exception cref="InvalidDataException">
+    /// Thrown when the source size or copied digest differs from the manifest.
+    /// </exception>
+    private static async Task CopyComponentFromStreamAsync(
+        Stream source,
+        string destinationPath,
+        VaultBackupComponentDescriptor descriptor,
+        List<string> ownedFiles,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+
+        cancellationToken.ThrowIfCancellationRequested();
+
         if (descriptor.SizeBytes <= 0)
         {
             throw new InvalidDataException(
                 "A backup component has an invalid declared size.");
         }
 
-        await using FileStream source =
-            OpenRegularFileRead(
-                sourcePath);
-
-        if (source.Length != descriptor.SizeBytes)
+        if (source.CanSeek &&
+            source.Length - source.Position != descriptor.SizeBytes)
         {
             throw new InvalidDataException(
                 "A backup component size does not match its manifest descriptor.");
@@ -1281,7 +1494,7 @@ public sealed partial class VaultRestoreCandidateStager
             }
 
             if (copiedBytes != descriptor.SizeBytes ||
-                source.Position != source.Length)
+                (source.CanSeek && source.Position != source.Length))
             {
                 throw new InvalidDataException(
                     "A backup component changed or was truncated during staging.");

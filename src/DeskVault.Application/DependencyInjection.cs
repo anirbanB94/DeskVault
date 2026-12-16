@@ -25,6 +25,7 @@ using DeskVault.Application.Security.AutomaticLock;
 using DeskVault.Application.Security.Sessions;
 using DeskVault.Application.Security.Workstation;
 using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
+using DeskVault.Application.Vaults.Commands.CreateVaultBackupPackage;
 using DeskVault.Application.Vaults.Commands.RestoreVault;
 using DeskVault.Application.Workspaces;
 using DeskVault.Application.Workspaces.Commands.ActivateWorkspace;
@@ -62,6 +63,8 @@ public static class DependencyInjection
         services.AddSingleton<RecoverDocumentArtifactsHandler>();
 
         services.AddSingleton<CreateVaultBackupHandler>();
+
+        services.AddSingleton<CreateVaultBackupPackageHandler>();
 
         services.AddSingleton<RestoreVaultHandler>();
 

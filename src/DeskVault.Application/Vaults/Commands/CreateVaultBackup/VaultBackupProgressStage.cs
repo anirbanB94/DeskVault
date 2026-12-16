@@ -33,7 +33,7 @@ public enum VaultBackupProgressStage
     ValidatingBackup = 3,
 
     /// <summary>
-    /// The validated staging directory is being published as a completed backup.
+    /// The validated staging set is being published as a completed directory backup or single-file package.
     /// </summary>
     PublishingBackup = 4
 }

@@ -196,17 +196,29 @@ public static class UiMessages
     public const string VaultRestoreButtonToolTip =
         "Restore a complete published backup under its supported recovery target.";
 
-    /// <summary>Gets the backup destination folder-picker description.</summary>
-    public const string SelectVaultBackupDestinationDescription =
-        "Select an existing parent folder where DeskVault can publish a complete validated backup.";
+    /// <summary>Gets the supported file filter for publishing a new backup package.</summary>
+    public const string SelectVaultBackupSaveFilter =
+        "DeskVault backup package (*.dvaultbackup)|*.dvaultbackup";
 
-    /// <summary>Gets the restore source folder-picker description.</summary>
-    public const string SelectVaultRestoreBackupDescription =
-        "Select a complete published DeskVault backup folder created for the original Windows DPAPI CurrentUser context.";
+    /// <summary>Gets the initial filename displayed by the backup Save File dialog.</summary>
+    public const string DefaultVaultBackupFileName =
+        "DeskVault-Backup.dvaultbackup";
+
+    /// <summary>Gets the supported file filters for vault restoration.</summary>
+    public const string SelectVaultRestoreBackupFilter =
+        "DeskVault backup package (*.dvaultbackup)|*.dvaultbackup|Legacy backup manifest (manifest.json)|manifest.json";
+
+    /// <summary>Gets the confirmation shown before creating a vault backup.</summary>
+    public const string ConfirmVaultBackupMessage =
+        "DeskVault will create an encrypted backup of everything currently stored in your vault.\r\n\r\n" +
+        "To restore this backup later, you must use the same Windows account on this computer that was used to create it. Keep the backup file somewhere safe.\r\n\r\n" +
+        "Do you want to continue?";
 
     /// <summary>Gets the explicit restore confirmation message.</summary>
     public const string ConfirmVaultRestoreMessage =
-        "Restoring the selected backup will replace the current DeskVault vault and its existing contents. The backup can be restored only under the original Windows DPAPI CurrentUser context that protected its keys; another Windows user profile or device is not supported. Continue?";
+        "Restoring this backup will replace everything currently stored in DeskVault with the contents of the selected backup.\r\n\r\n" +
+        "For security, you must use the same Windows account on this computer that was used when the backup was created. Restoring with a different Windows account or on another computer is not supported.\r\n\r\n" +
+        "Do you want to continue?";
 
     /// <summary>Gets the status shown while normal vault access is unavailable during unresolved recovery.</summary>
     public const string VaultAccessUnavailableStatus =

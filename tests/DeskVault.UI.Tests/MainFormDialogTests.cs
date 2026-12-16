@@ -5,7 +5,7 @@ using DeskVault.Application.Documents.Queries.ListDocuments;
 using DeskVault.Application.Documents.Queries.SearchDocuments;
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Security.Sessions;
-using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
+using DeskVault.Application.Vaults.Commands.CreateVaultBackupPackage;
 using DeskVault.Application.Vaults.Commands.RestoreVault;
 using DeskVault.Application.Workspaces.Commands.CloseWorkspace;
 using DeskVault.Application.Workspaces.Commands.CreateWorkspace;
@@ -323,8 +323,8 @@ public sealed class MainFormDialogTests
 
         var presenterFactory =
             new MainFormPresenterFactory(
-                new CreateVaultBackupHandler(
-                    new Mock<IVaultBackupService>().Object),
+                new CreateVaultBackupPackageHandler(
+                    new Mock<IVaultBackupPackageService>().Object),
                 new RestoreVaultHandler(
                     new Mock<IVaultRestoreService>().Object),
                 new DeskVaultStartupCoordinator(
@@ -360,5 +360,172 @@ public sealed class MainFormDialogTests
             NullLogger<MainForm>.Instance,
             dialogCoordinator,
             reauthenticationDialogService ?? new Mock<IStartupAuthenticationDialogService>().Object);
+    }
+
+    /// <summary>
+    /// Verifies that backup publication uses a native Save File dialog
+    /// restricted to the supported encrypted package extension.
+    /// </summary>
+    [Fact]
+    public void CreateVaultBackupSaveFileDialog_UsesSupportedPackageExtensionAndNoOverwritePolicy()
+    {
+        // Arrange
+        using SaveFileDialog dialog =
+            MainForm.CreateVaultBackupSaveFileDialog();
+
+        // Assert
+        Assert.Equal(
+            UiMessages.VaultBackupTitle,
+            dialog.Title);
+
+        Assert.Equal(
+            UiMessages.SelectVaultBackupSaveFilter,
+            dialog.Filter);
+
+        Assert.Equal(
+            UiMessages.DefaultVaultBackupFileName,
+            dialog.FileName);
+
+        Assert.Equal(1, dialog.FilterIndex);
+        Assert.Equal("dvaultbackup", dialog.DefaultExt);
+        Assert.True(dialog.AddExtension);
+        Assert.True(dialog.CheckPathExists);
+        Assert.False(dialog.OverwritePrompt);
+        Assert.True(dialog.ValidateNames);
+    }
+
+    /// <summary>
+    /// Verifies that the restore picker supports both single-file packages
+    /// and legacy directory-backed backup manifests.
+    /// </summary>
+    [Fact]
+    public void CreateVaultRestoreBackupOpenFileDialog_OffersPackageAndLegacyManifest()
+    {
+        // Arrange
+        using var dialog =
+            MainForm.CreateVaultRestoreBackupOpenFileDialog();
+
+        // Assert
+        Assert.Equal(
+            UiMessages.SelectVaultRestoreBackupFilter,
+            dialog.Filter);
+
+        Assert.Equal(1, dialog.FilterIndex);
+        Assert.True(dialog.CheckFileExists);
+        Assert.True(dialog.CheckPathExists);
+        Assert.False(dialog.Multiselect);
+
+        Assert.Contains("*.dvaultbackup", dialog.Filter);
+        Assert.Contains("manifest.json", dialog.Filter);
+    }
+
+    /// <summary>
+    /// Verifies that restore confirmation explains the replacement and
+    /// Windows-account requirements without exposing internal terminology.
+    /// </summary>
+    [Fact]
+    public void ConfirmVaultRestoreMessage_UsesPlainLanguageAndKeepsCriticalWarnings()
+    {
+        // Arrange
+        string message = UiMessages.ConfirmVaultRestoreMessage;
+
+        // Assert
+        Assert.Contains(
+            "replace everything currently stored in DeskVault",
+            message);
+
+        Assert.Contains(
+            "same Windows account on this computer",
+            message);
+
+        Assert.Contains(
+            "different Windows account or on another computer is not supported",
+            message);
+
+        Assert.Contains(
+            "Do you want to continue?",
+            message);
+
+        Assert.Contains("\r\n\r\n", message);
+
+        Assert.DoesNotContain("DPAPI", message);
+        Assert.DoesNotContain("CurrentUser", message);
+    }
+
+    /// <summary>
+    /// Verifies that backup confirmation uses the session-bound dialog coordinator.
+    /// </summary>
+    [Fact]
+    public void ConfirmVaultBackup_UsesSessionBoundCoordinator()
+    {
+        // Arrange
+        const long expectedSessionRevision = 29;
+
+        List<string> dialogTitles = [];
+
+        var coordinator =
+            new Mock<ISessionBoundDialogCoordinator>();
+
+        coordinator
+            .Setup(x => x.ShowDialog(
+                It.IsAny<Form>(),
+                expectedSessionRevision,
+                It.IsAny<IWin32Window?>()))
+            .Callback<Form, long, IWin32Window?>(
+                (dialog, _, _) => dialogTitles.Add(dialog.Text))
+            .Returns(DialogResult.Yes);
+
+        using MainForm form = CreateMainForm(coordinator.Object);
+
+        // Act
+        bool confirmed = form.ConfirmVaultBackup(expectedSessionRevision);
+
+        // Assert
+        Assert.True(confirmed);
+
+        Assert.Equal(
+            UiMessages.VaultBackupTitle,
+            Assert.Single(dialogTitles));
+
+        coordinator.Verify(
+            x => x.ShowDialog(
+                It.IsAny<Form>(),
+                expectedSessionRevision,
+                form),
+            Times.Once);
+    }
+
+    /// <summary>
+    /// Verifies that backup confirmation explains the encryption,
+    /// restore-account requirement and safe-storage recommendation
+    /// in language intended for end users.
+    /// </summary>
+    [Fact]
+    public void ConfirmVaultBackupMessage_UsesPlainLanguageAndExplainsRestoreRequirement()
+    {
+        // Arrange
+        string message = UiMessages.ConfirmVaultBackupMessage;
+
+        // Assert
+        Assert.Contains(
+            "encrypted backup of everything currently stored in your vault",
+            message);
+
+        Assert.Contains(
+            "same Windows account on this computer",
+            message);
+
+        Assert.Contains(
+            "Keep the backup file somewhere safe.",
+            message);
+
+        Assert.Contains(
+            "Do you want to continue?",
+            message);
+
+        Assert.Contains("\r\n\r\n", message);
+
+        Assert.DoesNotContain("DPAPI", message);
+        Assert.DoesNotContain("CurrentUser", message);
     }
 }

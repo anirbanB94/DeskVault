@@ -4,7 +4,7 @@ using DeskVault.Application.Documents.Extraction;
 using DeskVault.Application.Documents.Queries.ListDocuments;
 using DeskVault.Application.Documents.Queries.SearchDocuments;
 using DeskVault.Application.Interfaces;
-using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
+using DeskVault.Application.Vaults.Commands.CreateVaultBackupPackage;
 using DeskVault.Application.Vaults.Commands.RestoreVault;
 using DeskVault.Application.Workspaces.Commands.CloseWorkspace;
 using DeskVault.Application.Workspaces.Commands.CreateWorkspace;
@@ -25,7 +25,7 @@ namespace DeskVault.UI.Presenters;
 public sealed class MainFormPresenterFactory : IMainFormPresenterFactory
 {
     /// <summary>Handles encrypted vault-backup requests.</summary>
-    private readonly CreateVaultBackupHandler _createVaultBackupHandler;
+    private readonly CreateVaultBackupPackageHandler _createVaultBackupPackageHandler;
     /// <summary>Handles Application-level vault restoration requests.</summary>
     private readonly RestoreVaultHandler _restoreVaultHandler;
     /// <summary>Coordinates process-local active-use admission around maintenance.</summary>
@@ -64,7 +64,7 @@ public sealed class MainFormPresenterFactory : IMainFormPresenterFactory
     /// <summary>
     /// Initializes the factory with the Application handlers, presentation services and session boundary.
     /// </summary>
-    /// <param name="createVaultBackupHandler">Handles encrypted vault-backup use cases.</param>
+    /// <param name="createVaultBackupPackageHandler">Handles encrypted vault-backup use cases.</param>
     /// <param name="restoreVaultHandler">Handles encrypted vault-restore use cases.</param>
     /// <param name="startupCoordinator">Coordinates shared vault admission around exclusive restore maintenance.</param>
     /// <param name="importDocumentHandler">Handles document import use cases.</param>
@@ -83,7 +83,7 @@ public sealed class MainFormPresenterFactory : IMainFormPresenterFactory
     /// <param name="searchOptions">Provides validated search configuration.</param>
     /// <param name="applicationSecuritySession">Provides the authoritative security-session state.</param>
     public MainFormPresenterFactory(
-        CreateVaultBackupHandler createVaultBackupHandler,
+        CreateVaultBackupPackageHandler createVaultBackupPackageHandler,
         RestoreVaultHandler restoreVaultHandler,
         DeskVaultStartupCoordinator startupCoordinator,
         ImportDocumentHandler importDocumentHandler,
@@ -102,7 +102,7 @@ public sealed class MainFormPresenterFactory : IMainFormPresenterFactory
         IOptions<SearchOptions> searchOptions,
         IApplicationSecuritySession applicationSecuritySession)
     {
-        ArgumentNullException.ThrowIfNull(createVaultBackupHandler);
+        ArgumentNullException.ThrowIfNull(createVaultBackupPackageHandler);
         ArgumentNullException.ThrowIfNull(restoreVaultHandler);
         ArgumentNullException.ThrowIfNull(startupCoordinator);
         ArgumentNullException.ThrowIfNull(importDocumentHandler);
@@ -121,7 +121,7 @@ public sealed class MainFormPresenterFactory : IMainFormPresenterFactory
         ArgumentNullException.ThrowIfNull(searchOptions);
         ArgumentNullException.ThrowIfNull(applicationSecuritySession);
 
-        _createVaultBackupHandler = createVaultBackupHandler;
+        _createVaultBackupPackageHandler = createVaultBackupPackageHandler;
         _restoreVaultHandler = restoreVaultHandler;
         _startupCoordinator = startupCoordinator;
         _importDocumentHandler = importDocumentHandler;
@@ -152,7 +152,7 @@ public sealed class MainFormPresenterFactory : IMainFormPresenterFactory
 
         return new MainFormPresenter(
             view,
-            _createVaultBackupHandler,
+            _createVaultBackupPackageHandler,
             _restoreVaultHandler,
             _startupCoordinator,
             _importDocumentHandler,

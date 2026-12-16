@@ -1,6 +1,7 @@
 using DeskVault.Application.Documents.Commands.ImportDocument;
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
+using DeskVault.Application.Vaults.Commands.CreateVaultBackupPackage;
 using DeskVault.Infrastructure;
 using DeskVault.Infrastructure.Backup;
 using DeskVault.Infrastructure.Services;
@@ -528,6 +529,183 @@ public sealed class ActiveVaultProcessIntegrationTests
     }
 
     /// <summary>
+    /// Verifies abrupt process termination during package writing and
+    /// after complete read-back validation but before final publication.
+    /// </summary>
+    [Theory]
+    [InlineData("backup-package-writing-hold", false)]
+    [InlineData("backup-package-publication-hold", true)]
+    public async Task CreatePackageAsync_WhenProcessTerminatesAtPackageBoundary_LeavesNoPublishedTargetAndPreservesEarlierPackage(
+        string processCommand,
+        bool temporaryPackageIsComplete)
+    {
+        // Arrange
+        CancellationToken cancellationToken =
+            TestContext.Current.CancellationToken;
+
+        TemporaryTestWorkspace testWorkspace =
+            TemporaryTestWorkspace.Create(
+                nameof(ActiveVaultProcessIntegrationTests));
+
+        string destinationDirectory =
+            Path.Combine(
+                testWorkspace.RootDirectory,
+                "packages");
+
+        string existingPackagePath =
+            Path.Combine(
+                destinationDirectory,
+                "earlier-completed.dvaultbackup");
+
+        string interruptedPackagePath =
+            Path.Combine(
+                destinationDirectory,
+                "interrupted.dvaultbackup");
+
+        var environment =
+            new EncryptedActiveVaultTestEnvironment();
+
+        ProcessHostClient? packageProcess = null;
+        Exception? functionalFailure = null;
+
+        try
+        {
+            Directory.CreateDirectory(destinationDirectory);
+
+            ServiceProvider serviceProvider =
+                environment.CreateServiceProvider();
+
+            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
+                serviceProvider,
+                cancellationToken);
+
+            IVaultBackupPackageService packageService =
+                serviceProvider.GetRequiredService<IVaultBackupPackageService>();
+
+            // Establish a completed package before starting the child process.
+            CreateVaultBackupPackageResult originalResult =
+                await packageService.CreatePackageAsync(
+                    existingPackagePath,
+                    cancellationToken);
+
+            Assert.Equal(
+                CreateVaultBackupPackageResultStatus.Completed,
+                originalResult.Status);
+
+            byte[] originalPackageBytes =
+                await File.ReadAllBytesAsync(
+                    existingPackagePath,
+                    cancellationToken);
+
+            // The child executes the production package service and pauses at
+            // the selected callback through its synchronous progress observer.
+            packageProcess =
+                StartVaultBackupPackageProcess(
+                    testWorkspace,
+                    environment.RootDirectory,
+                    interruptedPackagePath,
+                    processCommand);
+
+            environment.RegisterProcessHostCleanup(
+                packageProcess);
+
+            await packageProcess.WaitForReadyAsync(
+                ProcessReadinessTimeout,
+                cancellationToken);
+
+            Assert.False(packageProcess.Process.HasExited);
+            Assert.False(File.Exists(interruptedPackagePath));
+
+            string temporaryPackagePath =
+                Assert.Single(
+                    Directory.EnumerateFiles(
+                        destinationDirectory,
+                        $".{Path.GetFileName(interruptedPackagePath)}.*.tmp",
+                        SearchOption.TopDirectoryOnly));
+
+            // The prior completed package remains the only published package.
+            Assert.Equal(
+                existingPackagePath,
+                Assert.Single(
+                    Directory.EnumerateFiles(
+                        destinationDirectory,
+                        "*.dvaultbackup",
+                        SearchOption.TopDirectoryOnly)),
+                ignoreCase: true);
+
+            if (temporaryPackageIsComplete)
+            {
+                // The publication checkpoint is reached only after production
+                // reader validation and durable temporary-file flushing.
+                Assert.True(new FileInfo(temporaryPackagePath).Length > 0);
+            }
+
+            // Act: forcefully terminate the child while it is paused.
+            ProcessHostShutdownResult terminationResult =
+                await packageProcess.TerminateAsync(
+                    ProcessCleanupTimeout);
+
+            Assert.True(terminationResult.ForcedTerminationUsed);
+            Assert.True(packageProcess.Process.HasExited);
+
+            // The selected final filename must never be published.
+            Assert.False(File.Exists(interruptedPackagePath));
+
+            // A forced process termination cannot execute the writer's managed
+            // cleanup path, so its operation-owned temporary file remains.
+            Assert.True(File.Exists(temporaryPackagePath));
+
+            if (temporaryPackageIsComplete)
+            {
+                Assert.True(new FileInfo(temporaryPackagePath).Length > 0);
+            }
+
+            // The earlier completed package must remain byte-for-byte unchanged.
+            Assert.Equal(
+                originalPackageBytes,
+                await File.ReadAllBytesAsync(
+                    existingPackagePath,
+                    cancellationToken));
+
+            // Independently authenticate the earlier completed package again.
+            await using VaultBackupPackageReadSession originalReadSession =
+                await VaultBackupPackageReader.OpenAsync(
+                    existingPackagePath,
+                    cancellationToken);
+
+            Assert.Equal(
+                originalResult.BackupId,
+                originalReadSession.BackupId);
+        }
+        catch (Exception exception)
+        {
+            functionalFailure = exception;
+        }
+
+        await TestCleanupExecutor.ExecuteAsync(
+            () => functionalFailure is null
+                ? Task.CompletedTask
+                : Task.FromException(functionalFailure),
+            () => TestCleanupExecutor.ExecuteCleanupActionsAsync(
+                async () =>
+                {
+                    if (packageProcess is not null)
+                    {
+                        await StopProcessAsync(packageProcess);
+                    }
+                },
+                async () =>
+                {
+                    if (packageProcess is not null)
+                    {
+                        await packageProcess.DisposeAsync();
+                    }
+                },
+                () => environment.DisposeAsync().AsTask(),
+                () => testWorkspace.DisposeAsync().AsTask()));
+    }
+
+    /// <summary>
     /// Verifies that an incorrect number of arguments is reported
     /// through the stable stderr protocol before readiness.
     /// </summary>
@@ -892,6 +1070,37 @@ public sealed class ActiveVaultProcessIntegrationTests
 
         return processHost;
     }
+    /// <summary>
+    /// Starts the process host to create a package and pause at a selected
+    /// package-writing or pre-publication checkpoint.
+    /// </summary>
+    /// <param name="workspace">The workspace that owns the child process lifetime.</param>
+    /// <param name="vaultRoot">The isolated source vault root.</param>
+    /// <param name="destinationFilePath">The selected package filename.</param>
+    /// <param name="processCommand">The process-host checkpoint command.</param>
+    /// <returns>The started process-host communication client.</returns>
+    private static ProcessHostClient StartVaultBackupPackageProcess(
+        TemporaryTestWorkspace workspace,
+        string vaultRoot,
+        string destinationFilePath,
+        string processCommand)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(processCommand);
+
+        ProcessHostClient processHost =
+            ProcessHostClient.StartInDirectory(
+                ResolveProcessHostAssemblyPath(),
+                vaultRoot,
+                processCommand,
+                vaultRoot,
+                destinationFilePath);
+
+        processHost.RegisterWorkspaceCleanupPrerequisite(
+            workspace);
+
+        return processHost;
+    }
+
     /// <summary>
     /// Starts the process host to acquire the production document-artifact lease.
     /// </summary>

@@ -3,6 +3,7 @@ using DeskVault.Application.Configurations;
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Security.Sessions;
 using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
+using DeskVault.Application.Vaults.Commands.CreateVaultBackupPackage;
 using DeskVault.Application.Vaults.Commands.RestoreVault;
 using DeskVault.Infrastructure;
 using DeskVault.Infrastructure.Backup;
@@ -23,6 +24,8 @@ internal static class Program
 {
     private const string HoldCommand = "hold";
     private const string BackupHoldCommand = "backup-hold";
+    private const string BackupPackageWritingHoldCommand = "backup-package-writing-hold";
+    private const string BackupPackagePublicationHoldCommand = "backup-package-publication-hold";
     private const string MaintenanceHoldCommand = "maintenance-hold";
     private const string RestoreHoldCommand = "restore-hold";
     private const string RestoreCheckpointHoldCommand = "restore-checkpoint-hold";
@@ -74,6 +77,16 @@ internal static class Program
             BackupHoldCommand =>
                 await HoldVaultBackupAtManifestCreationAsync(
                     args).ConfigureAwait(false),
+
+            BackupPackageWritingHoldCommand =>
+                await HoldVaultBackupPackageAtCheckpointAsync(
+                    args,
+                    pauseAtPublicationBoundary: false).ConfigureAwait(false),
+
+            BackupPackagePublicationHoldCommand =>
+                await HoldVaultBackupPackageAtCheckpointAsync(
+                    args,
+                    pauseAtPublicationBoundary: true).ConfigureAwait(false),
 
             MaintenanceHoldCommand =>
                 await HoldVaultMaintenanceLeaseAsync(
@@ -278,6 +291,82 @@ internal static class Program
         {
             await WriteProtocolErrorAsync(
                 "backup.create",
+                exception.GetType().Name).ConfigureAwait(false);
+
+            return 1;
+        }
+    }
+
+    /// <summary>
+    /// Runs the production single-file package workflow and pauses at either
+    /// the package-writing checkpoint or the final pre-publication boundary.
+    /// </summary>
+    /// <param name="args">The command, isolated vault root and selected package path.</param>
+    /// <param name="pauseAtPublicationBoundary">
+    /// True to pause after package read-back validation immediately before the final move;
+    /// false to pause after the encrypted descriptor and manifest have been written.
+    /// </param>
+    private static async Task<int> HoldVaultBackupPackageAtCheckpointAsync(
+        string[] args,
+        bool pauseAtPublicationBoundary)
+    {
+        try
+        {
+            string vaultRoot = Path.GetFullPath(args[1]);
+            string destinationFilePath = Path.GetFullPath(args[2]);
+
+            var services = new ServiceCollection();
+
+            services.AddLogging();
+
+            services.AddSingleton(
+                new DeskVaultDataPaths(vaultRoot));
+
+            services.AddSingleton(
+                new DocumentProcessingOptions());
+
+            services.AddApplication();
+
+            services.AddInfrastructure(
+                new ConfigurationBuilder().Build());
+
+            await using ServiceProvider serviceProvider =
+                services.BuildServiceProvider(
+                    validateScopes: true);
+
+            AuthenticateSession(
+                serviceProvider.GetRequiredService<
+                    IApplicationSecuritySession>());
+
+            IVaultBackupPackageService packageService =
+                serviceProvider.GetRequiredService<
+                    IVaultBackupPackageService>();
+
+            var progress =
+                new ProcessPausingVaultBackupPackageProgress(
+                    pauseAtPublicationBoundary);
+
+            CreateVaultBackupPackageResult result =
+                await packageService.CreatePackageAsync(
+                    destinationFilePath,
+                    CancellationToken.None,
+                    progress).ConfigureAwait(false);
+
+            if (result.Status != CreateVaultBackupPackageResultStatus.Completed)
+            {
+                await WriteProtocolErrorAsync(
+                    "backup.package",
+                    result.Status.ToString()).ConfigureAwait(false);
+
+                return 1;
+            }
+
+            return 0;
+        }
+        catch (Exception exception)
+        {
+            await WriteProtocolErrorAsync(
+                "backup.package",
                 exception.GetType().Name).ConfigureAwait(false);
 
             return 1;
@@ -1094,6 +1183,51 @@ internal static class Program
         await Console.Error.WriteLineAsync(
             $"ERROR {stage} {failureCategory}").ConfigureAwait(false);
         await Console.Error.FlushAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Pauses package creation at one exact safe progress boundary.
+    /// </summary>
+    private sealed class ProcessPausingVaultBackupPackageProgress :
+        IProgress<VaultBackupProgress>
+    {
+        private readonly bool _pauseAtPublicationBoundary;
+
+        /// <summary>
+        /// Initializes the package progress observer for the selected checkpoint.
+        /// </summary>
+        /// <param name="pauseAtPublicationBoundary">
+        /// True to pause immediately before non-cancellable publication.
+        /// </param>
+        public ProcessPausingVaultBackupPackageProgress(
+            bool pauseAtPublicationBoundary)
+        {
+            _pauseAtPublicationBoundary = pauseAtPublicationBoundary;
+        }
+
+        /// <summary>
+        /// Signals readiness and blocks when the selected package checkpoint is reached.
+        /// </summary>
+        /// <param name="value">The production package progress notification.</param>
+        public void Report(VaultBackupProgress value)
+        {
+            if (value.Stage != VaultBackupProgressStage.PublishingBackup)
+            {
+                return;
+            }
+
+            bool isPublicationBoundary = !value.CanCancel;
+
+            if (isPublicationBoundary != _pauseAtPublicationBoundary)
+            {
+                return;
+            }
+
+            SignalReadyAndWaitForRelease(
+                _pauseAtPublicationBoundary
+                    ? "backup-package.publication"
+                    : "backup-package.writing");
+        }
     }
 
     private sealed class ProcessPausingEncryptionKeyService :

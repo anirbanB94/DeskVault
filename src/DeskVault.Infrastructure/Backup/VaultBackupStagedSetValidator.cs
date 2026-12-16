@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace DeskVault.Infrastructure.Backup;
 
@@ -112,7 +113,7 @@ public static class VaultBackupStagedSetValidator
             VaultBackupManifestValidator.Validate(
                 manifest);
         }
-        catch (System.Text.Json.JsonException exception)
+        catch (JsonException exception)
         {
             throw new InvalidDataException(
                 "The staged backup manifest is invalid.",
@@ -190,6 +191,53 @@ public static class VaultBackupStagedSetValidator
         }
 
         return manifest;
+    }
+
+    /// <summary>
+    /// Validates a complete staged backup set and returns its typed,
+    /// manifest-backed Infrastructure representation.
+    /// </summary>
+    /// <param name="stagingDirectory">
+    /// The destination-side staging directory to validate.
+    /// </param>
+    /// <param name="expectedSerializedManifest">
+    /// The exact serialized manifest bytes supplied by the manifest factory.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// The token used to cancel staged-set validation.
+    /// </param>
+    /// <returns>
+    /// A validated backup-set view containing the normalized root path
+    /// and immutable manifest component inventory.
+    /// </returns>
+    /// <exception cref="ArgumentException">
+    /// Thrown when the staging path is invalid or the expected manifest is empty.
+    /// </exception>
+    /// <exception cref="DirectoryNotFoundException">
+    /// Thrown when the staging directory does not exist.
+    /// </exception>
+    /// <exception cref="InvalidDataException">
+    /// Thrown when the staged files do not exactly match the manifest.
+    /// </exception>
+    /// <exception cref="OperationCanceledException">
+    /// Thrown when cancellation prevents successful validation.
+    /// </exception>
+    internal static async Task<VaultBackupSet> ValidateSetAsync(
+        string stagingDirectory,
+        ReadOnlyMemory<byte> expectedSerializedManifest,
+        CancellationToken cancellationToken = default)
+    {
+        VaultBackupManifest manifest =
+            await ValidateAsync(
+                stagingDirectory,
+                expectedSerializedManifest,
+                cancellationToken).ConfigureAwait(false);
+
+        // Construct the typed set only after the existing validator has
+        // completed all manifest, inventory, size and digest checks.
+        return new VaultBackupSet(
+            stagingDirectory,
+            manifest);
     }
 
     /// <summary>

@@ -293,33 +293,67 @@ public partial class MainForm : Form, IMainFormView
     }
 
     /// <inheritdoc />
-    public string? SelectVaultBackupDestinationDirectory()
+    public string? SelectVaultBackupDestinationFilePath()
     {
-        using var dialog = new FolderBrowserDialog
-        {
-            Description = UiMessages.SelectVaultBackupDestinationDescription,
-            ShowNewFolderButton = true,
-            UseDescriptionForTitle = true
-        };
+        using SaveFileDialog dialog =
+            CreateVaultBackupSaveFileDialog();
 
         return dialog.ShowDialog(this) == DialogResult.OK
-            ? dialog.SelectedPath
+            ? dialog.FileName
             : null;
     }
 
-    /// <inheritdoc />
-    public string? SelectVaultRestoreBackupDirectory()
+    /// <summary>
+    /// Creates the native Save File dialog for publishing a single-file
+    /// encrypted DeskVault backup package.
+    /// </summary>
+    /// <returns>The configured, undisplayed save-file dialog.</returns>
+    internal static SaveFileDialog CreateVaultBackupSaveFileDialog()
     {
-        using var dialog = new FolderBrowserDialog
+        return new SaveFileDialog
         {
-            Description = UiMessages.SelectVaultRestoreBackupDescription,
-            ShowNewFolderButton = false,
-            UseDescriptionForTitle = true
+            Title = UiMessages.VaultBackupTitle,
+            AddExtension = true,
+            CheckPathExists = true,
+            DefaultExt = "dvaultbackup",
+            FileName = UiMessages.DefaultVaultBackupFileName,
+            Filter = UiMessages.SelectVaultBackupSaveFilter,
+            FilterIndex = 1,
+
+            // Package publication deliberately refuses replacement.
+            // The dialog must not promise an overwrite action the writer cannot honour.
+            OverwritePrompt = false,
+
+            ValidateNames = true
         };
+    }
+
+    /// <inheritdoc />
+    public string? SelectVaultRestoreBackupPath()
+    {
+        using OpenFileDialog dialog =
+            CreateVaultRestoreBackupOpenFileDialog();
 
         return dialog.ShowDialog(this) == DialogResult.OK
-            ? dialog.SelectedPath
+            ? dialog.FileName
             : null;
+    }
+
+    /// <summary>
+    /// Creates the native file-selection dialog for package and legacy-manifest restoration.
+    /// </summary>
+    /// <returns>The configured, undisplayed restore file dialog.</returns>
+    internal static OpenFileDialog CreateVaultRestoreBackupOpenFileDialog()
+    {
+        return new OpenFileDialog
+        {
+            Title = UiMessages.VaultRestoreTitle,
+            CheckFileExists = true,
+            CheckPathExists = true,
+            Multiselect = false,
+            Filter = UiMessages.SelectVaultRestoreBackupFilter,
+            FilterIndex = 1
+        };
     }
 
     /// <inheritdoc />
@@ -1468,6 +1502,21 @@ public partial class MainForm : Form, IMainFormView
             ShowSessionBoundMessage(
                 UiMessages.ConfirmVaultRestoreMessage,
                 UiMessages.VaultRestoreTitle,
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                expectedSessionRevision);
+
+        return result == DialogResult.Yes;
+    }
+
+    /// <inheritdoc />
+    public bool ConfirmVaultBackup(
+        long expectedSessionRevision = 0)
+    {
+        DialogResult result =
+            ShowSessionBoundMessage(
+                UiMessages.ConfirmVaultBackupMessage,
+                UiMessages.VaultBackupTitle,
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning,
                 expectedSessionRevision);
