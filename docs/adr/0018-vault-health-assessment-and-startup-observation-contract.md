@@ -283,6 +283,115 @@ background-monitoring service, or an alternate migration/restore lifecycle
 state machine. Publishing or reading an observation cannot authorize,
 resume, bypass, or change the outcome of its lifecycle owner.
 
+### Migration and Restore Lifecycle Evidence Sources
+
+The migration and restore health sources observe lifecycle state through their
+existing Infrastructure owners. They do not create independent state machines,
+infer ownership from arbitrary artifacts, or execute lifecycle recovery.
+
+#### Migration Evidence and Initialization Coordination
+
+`MigrationLifecycleHealthCheckSource` derives the two supported migration
+artifact paths directly from the configured canonical database path:
+
+- `{DatabasePath}.migration`; and
+- `{DatabasePath}.migration-backup`.
+
+It inspects only those known artifacts. It does not recursively enumerate the
+vault, infer lifecycle state from timestamps, file age, file size, or filename
+alone, or open the initialization lock artifact as an independent activity
+probe.
+
+The source performs its observation through
+`VaultInitializationCoordinator.ExecuteAsync(...)`. The coordinator's
+operating-system-held exclusive file handle serializes the observation with
+database initialization, migration staging/promotion, schema migration,
+backfill, and the initialization owner's authorized cleanup. The existence of
+`.initialization.lock` without a held exclusive handle is not evidence that an
+initialization is active or stale; a lock file may remain after the owning
+handle is released.
+
+Migration artifacts are interpreted using the existing `DatabaseInitializer`
+recovery rules and `IDatabaseFormatDetector`. A retained `.migration-backup`
+that is verified as plaintext after the canonical database is known to be
+encrypted is a security-sensitive residual and is reported as a verified
+unsafe finding with `StopAndInvestigate` guidance. The health source preserves
+the artifact. An inaccessible or ambiguous artifact is reported as incomplete
+or unverified evidence; it is not described as confirmed corruption. The
+source performs no deletion, promotion, migration, or repair.
+
+#### Restore Evidence and Active-Use Admission
+
+`RestoreLifecycleHealthCheckSource` reuses the existing restore journal store,
+preparation-intent representation, and `VaultRestoreOperationPathResolver`
+validation and no-orphan rules. It inspects restore state only while the normal
+host-owned shared active-use admission is already held by the caller.
+
+Shared active-use participation is obtained through the existing
+`IVaultActiveUseAdmissionService` contract and remains owned by the host for the
+active-vault lifetime. `VaultMaintenanceCoordinator` retains exclusive
+whole-vault maintenance ownership for restore and interrupted-startup recovery;
+the health source does not enter that exclusive path.
+
+The source does not acquire, replace, or release shared admission; it does not
+acquire exclusive maintenance ownership; and it does not invoke startup
+recovery, cleanup, rollback, promotion, or authority selection. A valid
+unresolved preparation intent or nonterminal restore journal found after
+successful shared admission contradicts the startup admission invariant and is
+reported conservatively as verified unsafe evidence. A residual unowned
+restore artifact is classified only through the existing path resolver's
+authoritative no-orphan rule. Inaccessible, malformed, or ambiguous evidence
+that does not establish a definite contradiction makes the source incomplete
+rather than a claim of corruption.
+
+A restore/startup state that prevents normal shared admission is outside the
+scope of on-demand health-source execution. The startup recovery owner remains
+fail-closed; the health assessment is not invoked before admission and cannot
+bypass that gate. A blocked startup is represented separately by the
+`StartupRecoveryBlocked` observation and the existing safe startup-failure
+presentation path.
+
+#### Lifecycle Observation Publication Points
+
+Startup observations record completed or blocked outcomes from their existing
+owners. Publication is diagnostic-only: it does not grant authority, alter
+recovery decisions, or change whether initialization or admission succeeds.
+
+`DatabaseInitializer` publishes `MigrationCompleted` only after migration or
+migration-recovery work observed during that initialization has completed
+successfully through the normal initialization boundary, including the
+existing authorized migration-backup cleanup. Routine clean initialization
+without migration lifecycle work does not publish this observation. Failure or
+cancellation before successful completion does not publish migration success.
+The existing backup-presence condition remains the sole authority for
+migration-backup cleanup; the separate lifecycle-observed condition controls
+only whether completion is reported.
+
+`VaultRestoreStartupRecoveryCoordinator` publishes the relevant restore
+observation only after the corresponding owner-controlled work has completed
+and its existing completion checks have succeeded:
+
+- `InterruptedRestoreRollbackCompleted` after interrupted rollback has reached
+  its verified terminal rollback state and the matching preparation intent
+  has been retired;
+- `RestorePreparationCleanupCompleted` after preparation cleanup and the
+  existing no-orphan check succeed;
+- `RestoreTerminalCleanupCompleted` after terminal cleanup and the existing
+  no-orphan check succeed; and
+- `StartupRecoveryBlocked` when startup recovery fails before shared admission
+  can be granted.
+
+Caller cancellation remains cancellation and is not converted into a blocked
+startup observation. A blocked observation does not replace or wrap the
+original recovery failure. A successful rollback or cleanup observation is
+not proof that the later on-demand health assessment is complete or healthy.
+
+These publication points preserve the existing lifecycle owners as the only
+authorities for migration, restore recovery, cleanup, and active-use admission.
+They do not add operation identifiers, paths, timestamps used as lifecycle
+proof, journal contents, exception messages, document identifiers, or
+protected key material to the process-local observation.
+
 ### Existing Lifecycle and Security Owners Remain Authoritative
 
 The contract preserves these established boundaries:
@@ -456,6 +565,33 @@ The contract and its implementation must demonstrate at least:
 23. The aggregate retains the most restrictive explicit recommendation across
     findings, including when a finding carries stronger guidance than its
     severity minimum.
+24. Migration artifact paths are derived only from the configured canonical
+    database path and the two established suffixes; no arbitrary directory scan
+    or age/timestamp heuristic is used.
+25. Migration evidence is observed inside `VaultInitializationCoordinator`'s
+    existing exclusive initialization critical section; lock-file existence
+    without an OS-held exclusive handle is not treated as active/stale state.
+26. A verified plaintext `.migration-backup` remaining after successful
+    encrypted initialization produces a verified unsafe finding and is
+    preserved; ambiguous or inaccessible artifacts remain incomplete/unverified.
+27. Restore evidence is inspected only while caller-owned shared active-use
+    admission is already held; the health source does not acquire/release
+    admission or exclusive maintenance ownership.
+28. A valid unresolved preparation intent, nonterminal journal, or resolver-
+    confirmed unowned restore artifact discovered after admission is reported
+    conservatively without cleanup, rollback, promotion, deletion, or authority
+    selection by the health source.
+29. A startup condition that prevents shared admission does not invoke the
+    on-demand health source; the owning startup recovery path remains fail-closed.
+30. Migration completion is published only after observed migration/recovery
+    work succeeds through initialization and authorized cleanup; routine clean
+    startup and failed/cancelled migration work do not publish success.
+31. Restore rollback and cleanup observations are published only after their
+    existing owner-controlled completion checks; non-cancellation startup
+    recovery failure publishes `StartupRecoveryBlocked` while preserving the
+    original failure, and cancellation remains cancellation.
+32. Startup-observation publication does not change migration, restore,
+    rollback, cleanup, or active-use admission outcomes.
 
 ## Related Decisions
 
