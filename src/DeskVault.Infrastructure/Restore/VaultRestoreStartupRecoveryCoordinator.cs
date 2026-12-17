@@ -1,4 +1,5 @@
 using DeskVault.Application.Interfaces;
+using DeskVault.Application.Vaults.Queries.AssessVaultHealth;
 using Microsoft.Extensions.Logging;
 
 namespace DeskVault.Infrastructure.Restore;
@@ -22,17 +23,61 @@ namespace DeskVault.Infrastructure.Restore;
 internal sealed class VaultRestoreStartupRecoveryCoordinator
     : IVaultActiveUseAdmissionService
 {
+    /// <summary>
+    /// Waits between exclusive-maintenance acquisition attempts when another owner
+    /// still holds compatible or exclusive vault ownership.
+    /// </summary>
     private static readonly TimeSpan ExclusiveRetryDelay =
         TimeSpan.FromMilliseconds(100);
 
+    /// <summary>
+    /// Publishes controlled, non-secret outcomes from the restore startup-recovery owner.
+    /// </summary>
+    private readonly IVaultStartupObservationPublisher _startupObservationPublisher;
+
+    /// <summary>
+    /// Coordinates shared active-use and exclusive maintenance ownership.
+    /// </summary>
     private readonly IVaultMaintenanceCoordinator _maintenanceCoordinator;
+
+    /// <summary>
+    /// Reads and validates the durable restore journal and preparation intent.
+    /// </summary>
     private readonly VaultRestoreJournalStore _journalStore;
+
+    /// <summary>
+    /// Resolves operation-owned paths and enforces the authoritative no-orphan rule.
+    /// </summary>
     private readonly VaultRestoreOperationPathResolver _pathResolver;
+
+    /// <summary>
+    /// Resumes cleanup for an interrupted preparation that has no restore journal.
+    /// </summary>
     private readonly IVaultRestorePreparationCleanupExecutor _preparationCleanupExecutor;
+
+    /// <summary>
+    /// Resumes cleanup after a durable committed or rolled-back restore decision.
+    /// </summary>
     private readonly VaultRestoreTerminalCleanupExecutor _terminalCleanupExecutor;
+
+    /// <summary>
+    /// Rehydrates validated restore candidates for deterministic interrupted rollback.
+    /// </summary>
     private readonly VaultRestoreCandidateStager _candidateStager;
+
+    /// <summary>
+    /// Executes the existing journaled rollback of the previous authoritative vault.
+    /// </summary>
     private readonly VaultRestoreRollbackCoordinator _rollbackCoordinator;
+
+    /// <summary>
+    /// Writes non-secret startup recovery and admission diagnostics.
+    /// </summary>
     private readonly ILogger<VaultRestoreStartupRecoveryCoordinator> _logger;
+
+    /// <summary>
+    /// Exposes deterministic startup-recovery boundaries to process-level tests.
+    /// </summary>
     private readonly IVaultRestoreCheckpoint _checkpoint;
 
     /// <summary>
@@ -47,6 +92,7 @@ internal sealed class VaultRestoreStartupRecoveryCoordinator
     /// <param name="rollbackCoordinator">Restores the previous authoritative vault.</param>
     /// <param name="logger">Writes non-secret recovery diagnostics.</param>
     /// <param name="checkpoint">Observes deterministic startup-recovery boundaries.</param>
+    /// <param name="startupObservationPublisher">Publishes controlled process-local startup recovery outcomes.</param>
     /// <exception cref="ArgumentNullException">A required dependency is null.</exception>
     public VaultRestoreStartupRecoveryCoordinator(
         IVaultMaintenanceCoordinator maintenanceCoordinator,
@@ -57,7 +103,8 @@ internal sealed class VaultRestoreStartupRecoveryCoordinator
         VaultRestoreCandidateStager candidateStager,
         VaultRestoreRollbackCoordinator rollbackCoordinator,
         ILogger<VaultRestoreStartupRecoveryCoordinator> logger,
-        IVaultRestoreCheckpoint checkpoint)
+        IVaultRestoreCheckpoint checkpoint,
+        IVaultStartupObservationPublisher startupObservationPublisher)
     {
         ArgumentNullException.ThrowIfNull(maintenanceCoordinator);
         ArgumentNullException.ThrowIfNull(journalStore);
@@ -68,6 +115,7 @@ internal sealed class VaultRestoreStartupRecoveryCoordinator
         ArgumentNullException.ThrowIfNull(rollbackCoordinator);
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(checkpoint);
+        ArgumentNullException.ThrowIfNull(startupObservationPublisher);
 
         _maintenanceCoordinator = maintenanceCoordinator;
         _journalStore = journalStore;
@@ -78,11 +126,41 @@ internal sealed class VaultRestoreStartupRecoveryCoordinator
         _rollbackCoordinator = rollbackCoordinator;
         _logger = logger;
         _checkpoint = checkpoint;
+        _startupObservationPublisher = startupObservationPublisher;
     }
 
     /// <inheritdoc />
     public async Task<IAsyncDisposable> AcquireAsync(
         CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await AcquireCoreAsync(
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancellation is not a failed startup-recovery outcome.
+            throw;
+        }
+        catch (Exception)
+        {
+            // Publish a controlled blocked-admission outcome while preserving
+            // the original owner exception and its existing propagation.
+            PublishObservation(
+                VaultStartupObservationCode.StartupRecoveryBlocked);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Executes the existing startup admission loop without changing its
+    /// shared-admission, recovery or maintenance-ownership transitions.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels this startup admission attempt.</param>
+    /// <returns>The caller-owned shared active-use admission lease.</returns>
+    private async Task<IAsyncDisposable> AcquireCoreAsync(
+        CancellationToken cancellationToken)
     {
         while (true)
         {
@@ -262,6 +340,15 @@ internal sealed class VaultRestoreStartupRecoveryCoordinator
                 // Recheck the no-journal boundary after cleanup. This rejects
                 // any remaining unowned artifacts before shared admission.
                 _pathResolver.EnsureNoOrphanedRestoreArtifacts();
+
+                // Publish only when an actual durable preparation intent
+                // was cleaned and the no-orphan boundary has been verified.
+                if (interruptedPreparationIntent is not null)
+                {
+                    PublishObservation(
+                        VaultStartupObservationCode.RestorePreparationCleanupCompleted);
+                }
+
                 return null;
             }
 
@@ -277,6 +364,12 @@ internal sealed class VaultRestoreStartupRecoveryCoordinator
                     CancellationToken.None).ConfigureAwait(false);
 
                 _pathResolver.EnsureNoOrphanedRestoreArtifacts();
+
+                // The durable terminal decision and operation-owned cleanup
+                // are complete, and no orphaned restore artifacts remain.
+                PublishObservation(
+                    VaultStartupObservationCode.RestoreTerminalCleanupCompleted);
+
                 return null;
             }
 
@@ -354,6 +447,11 @@ internal sealed class VaultRestoreStartupRecoveryCoordinator
                     CancellationToken.None).ConfigureAwait(false);
             }
 
+            // Rollback has reached the durable RolledBack phase and any
+            // matching preparation intent has been safely retired.
+            PublishObservation(
+                VaultStartupObservationCode.InterruptedRestoreRollbackCompleted);
+
             _logger.LogInformation(
                 "Interrupted vault restore recovery completed. The previous authoritative vault was restored and verified. OperationId: {OperationId}",
                 journal.OperationId);
@@ -381,9 +479,37 @@ internal sealed class VaultRestoreStartupRecoveryCoordinator
     }
 
     /// <summary>
-    /// Determines whether a journal phase proves that the restore operation
-    /// has reached a durable terminal state.
+    /// Publishes a controlled startup outcome without allowing observation
+    /// delivery failures to change the restore owner's admission result.
     /// </summary>
+    /// <param name="code">The non-secret startup outcome to publish.</param>
+    private void PublishObservation(
+        VaultStartupObservationCode code)
+    {
+        try
+        {
+            _startupObservationPublisher.Publish(
+                new VaultStartupObservation(code));
+        }
+        catch (Exception exception)
+        {
+            // Do not let process-local diagnostic publication alter the
+            // durable restore decision or the admission result.
+            _logger.LogWarning(
+                "A vault startup observation could not be published. ObservationCode: {ObservationCode}; FailureType: {FailureType}",
+                code,
+                exception.GetType().Name);
+        }
+    }
+
+    /// <summary>
+    /// Determines whether a journal phase records a durable terminal restore decision.
+    /// </summary>
+    /// <param name="phase">The durable phase read from the restore journal.</param>
+    /// <returns>
+    /// <see langword="true"/> for committed or rolled-back phases; otherwise,
+    /// <see langword="false"/>.
+    /// </returns>
     private static bool IsTerminal(
         VaultRestoreJournalPhase phase)
     {

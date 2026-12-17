@@ -5,6 +5,7 @@ using DeskVault.Application.Interfaces;
 using DeskVault.Application.Security.Sessions;
 using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
 using DeskVault.Application.Vaults.Commands.RestoreVault;
+using DeskVault.Application.Vaults.Queries.AssessVaultHealth;
 using DeskVault.Infrastructure.Backup;
 using DeskVault.Infrastructure.Persistence;
 using DeskVault.Infrastructure.Persistence.Context;
@@ -44,15 +45,27 @@ namespace DeskVault.Infrastructure.Tests;
 /// </remarks>
 public sealed class VaultRestoreServiceIntegrationTests
 {
+    /// <summary>
+    /// Identifies the document present in the authoritative vault before a restore.
+    /// </summary>
     private const string OriginalDocumentFileName =
         "original-document.txt";
 
+    /// <summary>
+    /// Supplies the original document content used to verify restored state.
+    /// </summary>
     private const string OriginalDocumentContent =
         "Original authoritative document content before restore.";
 
+    /// <summary>
+    /// Identifies a later document that a successful earlier-backup restore must remove.
+    /// </summary>
     private const string LaterDocumentFileName =
         "later-document.txt";
 
+    /// <summary>
+    /// Supplies the later document content used to verify restore replacement behavior.
+    /// </summary>
     private const string LaterDocumentContent =
         "A later document that must be removed by a successful restore.";
 
@@ -83,6 +96,9 @@ public sealed class VaultRestoreServiceIntegrationTests
     /// </summary>
     private sealed class RecordingRestoreProgress : IProgress<RestoreVaultProgress>
     {
+        /// <summary>
+        /// Stores progress notifications in the order reported by the restore operation.
+        /// </summary>
         private readonly List<RestoreVaultProgress> _notifications = [];
 
         /// <summary>
@@ -120,6 +136,9 @@ public sealed class VaultRestoreServiceIntegrationTests
     /// <typeparam name="TCategory">The logger category under test.</typeparam>
     private sealed class RestoreRecordingLogger<TCategory> : ILogger<TCategory>
     {
+        /// <summary>
+        /// Stores the formatted log entries captured from the restore service.
+        /// </summary>
         private readonly List<RestoreTestLogEntry> _entries = [];
 
         /// <summary>
@@ -649,6 +668,13 @@ public sealed class VaultRestoreServiceIntegrationTests
             }
         }
 
+        Assert.Contains(
+            new VaultStartupObservation(
+                VaultStartupObservationCode.StartupRecoveryBlocked),
+            fixture.Services
+                .GetRequiredService<IVaultStartupObservationReader>()
+                .ReadAll());
+
         VaultRestoreJournal? retainedJournal =
             await journalStore.ReadAsync(CancellationToken.None);
 
@@ -682,6 +708,13 @@ public sealed class VaultRestoreServiceIntegrationTests
             await fixture.Services
                 .GetRequiredService<IVaultActiveUseAdmissionService>()
                 .AcquireAsync(cancellationToken);
+
+        Assert.Contains(
+            new VaultStartupObservation(
+                VaultStartupObservationCode.RestoreTerminalCleanupCompleted),
+            fixture.Services
+                .GetRequiredService<IVaultStartupObservationReader>()
+                .ReadAll());
 
         // Assert: startup resumed the persisted plan and retired terminal metadata.
         Assert.Null(
@@ -1126,6 +1159,13 @@ public sealed class VaultRestoreServiceIntegrationTests
                 .GetRequiredService<IVaultActiveUseAdmissionService>()
                 .AcquireAsync(cancellationToken);
 
+        Assert.Contains(
+            new VaultStartupObservation(
+                VaultStartupObservationCode.InterruptedRestoreRollbackCompleted),
+            fixture.Services
+                .GetRequiredService<IVaultStartupObservationReader>()
+                .ReadAll());
+
         // Assert: startup must have recovered the operation before returning
         // the shared active-use admission lease.
         VaultRestoreJournal? recoveredJournal =
@@ -1273,6 +1313,13 @@ public sealed class VaultRestoreServiceIntegrationTests
                 .GetRequiredService<IVaultActiveUseAdmissionService>()
                 .AcquireAsync(cancellationToken);
 
+        Assert.Contains(
+            new VaultStartupObservation(
+                VaultStartupObservationCode.InterruptedRestoreRollbackCompleted),
+            fixture.Services
+                .GetRequiredService<IVaultStartupObservationReader>()
+                .ReadAll());
+
         // Assert: startup recovery must roll back before granting
         // shared active-vault admission.
         VaultRestoreJournal? recoveredJournal =
@@ -1370,6 +1417,14 @@ public sealed class VaultRestoreServiceIntegrationTests
             await fixture.Services
                 .GetRequiredService<IVaultActiveUseAdmissionService>()
                 .AcquireAsync(cancellationToken);
+
+        Assert.Equal(
+            new VaultStartupObservation(
+                VaultStartupObservationCode.RestorePreparationCleanupCompleted),
+            Assert.Single(
+                fixture.Services
+                    .GetRequiredService<IVaultStartupObservationReader>()
+                    .ReadAll()));
 
         // Assert: all operation-owned directories are gone.
         Assert.False(
@@ -1763,6 +1818,14 @@ public sealed class VaultRestoreServiceIntegrationTests
                 .GetRequiredService<IVaultActiveUseAdmissionService>()
                 .AcquireAsync(cancellationToken));
 
+        Assert.Equal(
+            new VaultStartupObservation(
+                VaultStartupObservationCode.StartupRecoveryBlocked),
+            Assert.Single(
+                fixture.Services
+                    .GetRequiredService<IVaultStartupObservationReader>()
+                    .ReadAll()));
+
         // Assert: failed admission must release its shared maintenance lease.
         // Exclusive ownership should therefore be available to a recovery
         // or diagnostic workflow.
@@ -1984,18 +2047,41 @@ public sealed class VaultRestoreServiceIntegrationTests
     /// </summary>
     private sealed class RestoreServiceTestFixture : IAsyncDisposable
     {
+        /// <summary>
+        /// Owns the temporary parent directory containing this fixture's vault,
+        /// backup destination and source-document directory.
+        /// </summary>
         private readonly string _temporaryRoot;
+
+        /// <summary>
+        /// Owns the production-composition service provider and its scoped resources.
+        /// </summary>
         private readonly ServiceProvider _serviceProvider;
+
+        /// <summary>
+        /// Captures non-secret restore-service diagnostics for integration assertions.
+        /// </summary>
         private readonly RestoreRecordingLogger<VaultRestoreService> _restoreLogger = new();
 
-        // Retains an exclusive handle so rollback and startup recovery cannot read
-        // the previous candidate database until the test releases the blocker.
-        private System.IO.FileStream? _previousCandidateDatabaseBlocker;
+        /// <summary>
+        /// Holds an exclusive file handle that prevents rollback and startup recovery
+        /// from opening the previous candidate database until the test releases it.
+        /// </summary>
+        private FileStream? _previousCandidateDatabaseBlocker;
 
+        /// <summary>
+        /// Identifies the rollback-backup file made read-only to block terminal cleanup.
+        /// </summary>
         private string? _terminalCleanupBlockerFilePath;
 
+        /// <summary>
+        /// Retains the file attributes that must be restored when the cleanup blocker is released.
+        /// </summary>
         private FileAttributes? _terminalCleanupBlockerOriginalAttributes;
 
+        /// <summary>
+        /// Tracks whether the fixture has completed canonical-vault initialization.
+        /// </summary>
         private bool _canonicalVaultInitialized;
 
         /// <summary>
@@ -2344,7 +2430,7 @@ public sealed class VaultRestoreServiceIntegrationTests
 
                         // Deny subsequent opens until the test explicitly permits recovery.
                         _previousCandidateDatabaseBlocker =
-                            new System.IO.FileStream(
+                            new FileStream(
                                 previousCandidateDatabasePath,
                                 FileMode.Open,
                                 FileAccess.Read,
@@ -2527,16 +2613,49 @@ public sealed class VaultRestoreServiceIntegrationTests
     private sealed class FailingVaultKeyRecoveryService
         : IVaultKeyRecoveryService
     {
+        /// <summary>
+        /// Delegates recovery calls to the production session-authorized recovery service.
+        /// </summary>
         private readonly IVaultKeyRecoveryService _innerService;
 
+        /// <summary>
+        /// Identifies the backup for which one recovery invocation is deliberately failed.
+        /// </summary>
         private Guid _targetBackupId;
+
+        /// <summary>
+        /// Specifies the one-based matching recovery invocation that should fail.
+        /// </summary>
         private int _failureInvocation;
+
+        /// <summary>
+        /// Counts recovery invocations observed for the targeted backup.
+        /// </summary>
         private int _targetBackupRecoveryCount;
+
+        /// <summary>
+        /// Establishes an optional external test condition immediately before failure injection.
+        /// </summary>
         private Action? _beforeFailure;
 
+        /// <summary>
+        /// Identifies the backup for which a successful recovery callback is observed.
+        /// </summary>
         private Guid _observedBackupId;
+
+        /// <summary>
+        /// Specifies the one-based successful recovery invocation that triggers the callback.
+        /// </summary>
         private int _observedRecoveryInvocation;
+
+        /// <summary>
+        /// Counts successful recovery calls observed for the selected backup.
+        /// </summary>
         private int _observedBackupRecoveryCount;
+
+        /// <summary>
+        /// Runs the optional test callback after the selected delegated recovery succeeds.
+        /// </summary>
         private Action? _afterSuccessfulRecovery;
 
         /// <summary>

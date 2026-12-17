@@ -66,6 +66,18 @@ public static class DependencyInjection
             IVaultHealthCheckSource,
             ActiveEncryptedDatabaseHealthCheckSource>();
 
+        // Migration lifecycle evidence is inspected under the existing
+        // initialization coordinator without mutating residual artifacts.
+        services.AddSingleton<
+            IVaultHealthCheckSource,
+            MigrationLifecycleHealthCheckSource>();
+
+        // Restore lifecycle evidence uses the existing journal and operation
+        // path contracts. Host-owned startup admission remains authoritative.
+        services.AddSingleton<
+            IVaultHealthCheckSource,
+            RestoreLifecycleHealthCheckSource>();
+
         // Document-artifact cross-process coordination.
         services.AddSingleton<CanonicalVaultDirectoryResolver>();
 
