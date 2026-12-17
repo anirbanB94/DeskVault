@@ -93,6 +93,93 @@ public sealed class InfrastructureDependencyInjectionTests
             VaultHealthSourceId.DatabaseIntegrity,
             firstDatabaseSource.SourceId);
     }
+
+    /// <summary>
+    /// Verifies that the migration lifecycle health source is registered
+    /// through the Application health-source contract as a singleton.
+    /// </summary>
+    [Fact]
+    public void AddInfrastructure_RegistersMigrationLifecycleHealthSourceAsSingleton()
+    {
+        // Arrange
+        using ServiceProvider serviceProvider =
+            CreateServiceProvider();
+
+        // Act
+        IVaultHealthCheckSource[] firstSources =
+            [.. serviceProvider.GetServices<IVaultHealthCheckSource>()];
+
+        IVaultHealthCheckSource[] secondSources =
+            [.. serviceProvider.GetServices<IVaultHealthCheckSource>()];
+
+        IVaultHealthCheckSource firstMigrationSource =
+            Assert.Single(
+                firstSources,
+                source => source.SourceId ==
+                    VaultHealthSourceId.MigrationLifecycle);
+
+        IVaultHealthCheckSource secondMigrationSource =
+            Assert.Single(
+                secondSources,
+                source => source.SourceId ==
+                    VaultHealthSourceId.MigrationLifecycle);
+
+        // Assert
+        Assert.IsType<MigrationLifecycleHealthCheckSource>(
+            firstMigrationSource);
+
+        Assert.Same(
+            firstMigrationSource,
+            secondMigrationSource);
+
+        Assert.Equal(
+            VaultHealthSourceId.MigrationLifecycle,
+            firstMigrationSource.SourceId);
+    }
+
+    /// <summary>
+    /// Verifies that the restore lifecycle health source is registered
+    /// through the Application health-source contract as a singleton.
+    /// </summary>
+    [Fact]
+    public void AddInfrastructure_RegistersRestoreLifecycleHealthSourceAsSingleton()
+    {
+        // Arrange
+        using ServiceProvider serviceProvider =
+            CreateServiceProvider();
+
+        // Act
+        IVaultHealthCheckSource[] firstSources =
+            [.. serviceProvider.GetServices<IVaultHealthCheckSource>()];
+
+        IVaultHealthCheckSource[] secondSources =
+            [.. serviceProvider.GetServices<IVaultHealthCheckSource>()];
+
+        IVaultHealthCheckSource firstRestoreSource =
+            Assert.Single(
+                firstSources,
+                source => source.SourceId ==
+                    VaultHealthSourceId.RestoreLifecycle);
+
+        IVaultHealthCheckSource secondRestoreSource =
+            Assert.Single(
+                secondSources,
+                source => source.SourceId ==
+                    VaultHealthSourceId.RestoreLifecycle);
+
+        // Assert
+        Assert.IsType<RestoreLifecycleHealthCheckSource>(
+            firstRestoreSource);
+
+        Assert.Same(
+            firstRestoreSource,
+            secondRestoreSource);
+
+        Assert.Equal(
+            VaultHealthSourceId.RestoreLifecycle,
+            firstRestoreSource.SourceId);
+    }
+
     /// <summary>
     /// Verifies that the document-artifact coordination contract resolves
     /// to the Infrastructure implementation and its dependencies are
@@ -819,13 +906,6 @@ public sealed class InfrastructureDependencyInjectionTests
     }
 
     /// <summary>
-    /// Builds the same application and Infrastructure registrations
-    /// used by the production composition root.
-    /// </summary>
-    /// <returns>
-    /// A service provider containing the configured registrations.
-    /// </returns>
-    /// <summary>
     /// Verifies that production composition registers one inert restore
     /// checkpoint instance without requiring test-specific configuration.
     /// </summary>
@@ -852,6 +932,14 @@ public sealed class InfrastructureDependencyInjectionTests
 
         Assert.Same(firstCheckpoint, secondCheckpoint);
     }
+
+    /// <summary>
+    /// Builds the same Application and Infrastructure registrations
+    /// used by the production composition root.
+    /// </summary>
+    /// <returns>
+    /// A service provider containing the configured production registrations.
+    /// </returns>
     private static ServiceProvider CreateServiceProvider()
     {
         var services =

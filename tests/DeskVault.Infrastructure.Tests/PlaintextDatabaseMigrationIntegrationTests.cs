@@ -4,6 +4,7 @@ using DeskVault.Application.Documents.Chunking;
 using DeskVault.Application.Documents.Queries.SearchDocuments;
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Security.Sessions;
+using DeskVault.Application.Vaults.Queries.AssessVaultHealth;
 using DeskVault.Domain.Documents;
 using DeskVault.Infrastructure.Persistence;
 using DeskVault.Infrastructure.Persistence.Context;
@@ -21,11 +22,20 @@ using System.Text;
 
 namespace DeskVault.Infrastructure.Tests;
 
+/// <summary>
+/// Verifies plaintext database migration and recovery through the production
+/// Infrastructure initialization composition, including safe startup observations.
+/// </summary>
 public sealed class PlaintextDatabaseMigrationIntegrationTests
 {
+    /// <summary>
+    /// Verifies that successful plaintext migration publishes one controlled completion observation
+    /// and that a later clean initialization does not report migration recovery again.
+    /// </summary>
     [Fact]
     public async Task PlaintextDatabase_WhenInitializedThroughProductionInfrastructurePath_IsMigratedAndPreserved()
     {
+        // Arrange: initialize the native provider before constructing a legacy plaintext vault fixture.
         SqliteProviderBootstrap.EnsureInitialized();
 
         string rootDirectory =
@@ -66,6 +76,7 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
 
         try
         {
+            // Create the legacy database directly so the fixture starts in the plaintext state supported by migration.
             CreatePlaintextDeskVaultDatabase(
                 databasePath,
                 documentId,
@@ -90,14 +101,24 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
                     rootDirectory,
                     databaseKey);
 
+            // Act: run migration through the production Infrastructure initialization composition.
             await using (serviceProvider)
             {
                 var initializer =
                     serviceProvider.GetRequiredService<DatabaseInitializer>();
 
                 await initializer.InitializeAsync(TestContext.Current.CancellationToken);
+
+                IVaultStartupObservationReader observationReader =
+                    serviceProvider.GetRequiredService<IVaultStartupObservationReader>();
+
+                Assert.Equal(
+                    new VaultStartupObservation(
+                        VaultStartupObservationCode.MigrationCompleted),
+                    Assert.Single(observationReader.ReadAll()));
             }
 
+            // Assert: promotion produced an encrypted canonical database.
             Assert.False(
                 IsPlaintextSqliteDatabase(
                     databasePath));
@@ -123,6 +144,7 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
                 documentId,
                 databaseKey);
 
+            // A fresh provider models a later clean startup and must not republish migration completion.
             ServiceProvider verificationServiceProvider =
                 BuildServiceProvider(
                     rootDirectory,
@@ -134,6 +156,11 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
                     verificationServiceProvider.GetRequiredService<DatabaseInitializer>();
 
                 await initializer.InitializeAsync(TestContext.Current.CancellationToken);
+
+                Assert.Empty(
+                    verificationServiceProvider
+                        .GetRequiredService<IVaultStartupObservationReader>()
+                        .ReadAll());
 
                 Assert.False(
                     IsPlaintextSqliteDatabase(
@@ -414,9 +441,119 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
         }
     }
 
+    /// <summary>
+    /// Verifies that a failing process-local observation publisher cannot turn
+    /// a successfully completed plaintext migration into an initialization failure.
+    /// </summary>
+    [Fact]
+    public async Task PlaintextDatabase_WhenMigrationObservationPublicationFails_InitializationStillCompletesAndCleansAuthorizedArtifacts()
+    {
+        // Arrange: initialize the provider before creating the plaintext legacy database.
+        SqliteProviderBootstrap.EnsureInitialized();
+
+        string rootDirectory =
+            CreateTemporaryDirectory();
+
+        byte[] databaseKey =
+            RandomNumberGenerator.GetBytes(32);
+
+        Guid documentId = Guid.NewGuid();
+        Guid firstChunkId = Guid.NewGuid();
+        Guid secondChunkId = Guid.NewGuid();
+
+        DateTime importedAt =
+            new(
+                2026,
+                8,
+                1,
+                12,
+                0,
+                0,
+                DateTimeKind.Utc);
+
+        string databasePath =
+            Path.Combine(
+                rootDirectory,
+                "DeskVault.db");
+
+        Mock<IVaultStartupObservationPublisher> throwingPublisher =
+            new(MockBehavior.Strict);
+
+        throwingPublisher
+            .Setup(publisher => publisher.Publish(
+                It.Is<VaultStartupObservation>(
+                    observation =>
+                        observation.Code ==
+                        VaultStartupObservationCode.MigrationCompleted)))
+            .Throws(
+                new InvalidOperationException(
+                    "Injected diagnostic publication failure."));
+
+        try
+        {
+            CreatePlaintextDeskVaultDatabase(
+                databasePath,
+                documentId,
+                firstChunkId,
+                secondChunkId,
+                importedAt);
+
+            Assert.True(
+                IsPlaintextSqliteDatabase(databasePath));
+
+            // Act: production initialization must succeed even though the
+            // diagnostic-only publisher throws after successful migration.
+            ServiceProvider serviceProvider =
+                BuildServiceProvider(
+                    rootDirectory,
+                    databaseKey,
+                    startupObservationPublisherOverride: throwingPublisher.Object);
+
+            await using (serviceProvider)
+            {
+                DatabaseInitializer initializer =
+                    serviceProvider.GetRequiredService<DatabaseInitializer>();
+
+                await initializer.InitializeAsync(
+                    TestContext.Current.CancellationToken);
+            }
+
+            // Assert: migration and existing authorized cleanup completed.
+            Assert.True(File.Exists(databasePath));
+
+            Assert.False(
+                IsPlaintextSqliteDatabase(databasePath));
+
+            Assert.False(
+                File.Exists(databasePath + ".migration"));
+
+            Assert.False(
+                File.Exists(databasePath + ".migration-backup"));
+
+            throwingPublisher.Verify(
+                publisher => publisher.Publish(
+                    It.Is<VaultStartupObservation>(
+                        observation =>
+                            observation.Code ==
+                            VaultStartupObservationCode.MigrationCompleted)),
+                Times.Once);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(databaseKey);
+
+            DeleteTemporaryDirectory(rootDirectory);
+        }
+    }
+
+    /// <summary>
+    /// Verifies that migrating a legacy document marked as failed preserves its previously persisted
+    /// searchable chunks and keyword-search availability without treating migration as reprocessing.
+    /// </summary>
     [Fact]
     public async Task PlaintextDatabase_WhenLegacyFailedDocumentHasPersistedChunks_PreservesSearchableKnowledge()
     {
+        // Arrange: retain a legacy failed-processing state with previously generated search knowledge.
         SqliteProviderBootstrap.EnsureInitialized();
 
         string rootDirectory =
@@ -459,6 +596,7 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
                 importedAt,
                 DocumentStatus.Failed);
 
+            // Act: migrate the legacy database without invoking document processing.
             ServiceProvider serviceProvider =
                 BuildServiceProvider(
                     rootDirectory,
@@ -472,6 +610,7 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
                 await initializer.InitializeAsync(TestContext.Current.CancellationToken);
             }
 
+            // Assert: processing state, persisted chunks, and keyword-search results survive migration.
             ServiceProvider verificationServiceProvider =
                 BuildServiceProvider(
                     rootDirectory,
@@ -609,9 +748,14 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
         }
     }
 
+    /// <summary>
+    /// Verifies that startup cleanup of a retained migration backup publishes completion
+    /// only after the encrypted canonical database has completed initialization.
+    /// </summary>
     [Fact]
     public async Task EncryptedDatabase_WhenMigrationBackupRemainsAfterPromotion_IsRecoveredAndBackupRemoved()
     {
+        // Arrange: create a valid encrypted canonical database before introducing a retained recovery copy.
         SqliteProviderBootstrap.EnsureInitialized();
 
         string rootDirectory =
@@ -691,6 +835,7 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
                 secondChunkId,
                 importedAt);
 
+            // Reintroduce a verified plaintext backup to model interruption after canonical database promotion.
             File.Copy(
                 backupSourcePath,
                 migrationBackupPath);
@@ -703,6 +848,7 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
                 IsPlaintextSqliteDatabase(
                     migrationBackupPath));
 
+            // Act: let normal startup initialization classify and retire the retained backup.
             ServiceProvider recoveryServiceProvider =
                 BuildServiceProvider(
                     rootDirectory,
@@ -715,6 +861,15 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
 
                 await initializer.InitializeAsync(TestContext.Current.CancellationToken);
 
+                Assert.Equal(
+                    new VaultStartupObservation(
+                        VaultStartupObservationCode.MigrationCompleted),
+                    Assert.Single(
+                        recoveryServiceProvider
+                            .GetRequiredService<IVaultStartupObservationReader>()
+                            .ReadAll()));
+
+                // Assert: the encrypted canonical database remains authoritative after recovery.
                 Assert.False(
                     IsPlaintextSqliteDatabase(
                         databasePath));
@@ -743,6 +898,10 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
         }
     }
 
+    /// <summary>
+    /// Verifies that failure after promotion does not publish migration completion
+    /// until a subsequent initialization safely completes retained-backup cleanup.
+    /// </summary>
     [Fact]
     public async Task PlaintextDatabase_WhenInitializationFailsAfterPromotion_RetainedBackupIsProtectedAndRecoveryCleansIt()
     {
@@ -843,6 +1002,11 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
                 Assert.Equal(
                     injectedFailureMessage,
                     exception.Message);
+
+                Assert.Empty(
+                    failingProvider
+                        .GetRequiredService<IVaultStartupObservationReader>()
+                        .ReadAll());
             }
 
             failingFactory.Verify(
@@ -900,6 +1064,14 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
 
                 await recoveryInitializer.InitializeAsync(
                     cancellationToken);
+
+                Assert.Equal(
+                    new VaultStartupObservation(
+                        VaultStartupObservationCode.MigrationCompleted),
+                    Assert.Single(
+                        recoveryProvider
+                            .GetRequiredService<IVaultStartupObservationReader>()
+                            .ReadAll()));
             }
 
             // Assert: successful retry retains the encrypted database/data
@@ -930,6 +1102,10 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
         }
     }
 
+    /// <summary>
+    /// Verifies that cancellation after creation of the plaintext staging copy preserves the canonical
+    /// database and protected staging artifact, and that a later initialization safely retries migration.
+    /// </summary>
     [Fact]
     public async Task PlaintextDatabase_WhenMigrationIsCancelledAfterStagingCopy_StagingRemainsProtectedAndRecoveryCleansIt()
     {
@@ -1113,6 +1289,10 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
         }
     }
 
+    /// <summary>
+    /// Verifies that concurrent initialization attempts wait for the existing OS-held initialization
+    /// lock and converge on one encrypted canonical database without residual migration artifacts.
+    /// </summary>
     [Fact]
     public async Task PlaintextDatabase_WhenInitializedConcurrentlyThroughProductionInfrastructurePath_PreservesConsistentFinalState()
     {
@@ -1172,6 +1352,7 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
                     rootDirectory,
                     databaseKey);
 
+            // Hold the same exclusive file-sharing boundary used by the production initialization coordinator.
             await using (firstServiceProvider)
             await using (secondServiceProvider)
             using (FileStream initializationLock =
@@ -1195,19 +1376,19 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
 
                 Task firstInitialization =
                     Task.Run(async () =>
-                        {
-                            await startGate.Task;
+                    {
+                        await startGate.Task;
 
-                            await firstInitializer.InitializeAsync();
-                        }, TestContext.Current.CancellationToken);
+                        await firstInitializer.InitializeAsync();
+                    }, TestContext.Current.CancellationToken);
 
                 Task secondInitialization =
                     Task.Run(async () =>
-                        {
-                            await startGate.Task;
+                    {
+                        await startGate.Task;
 
-                            await secondInitializer.InitializeAsync();
-                        }, TestContext.Current.CancellationToken);
+                        await secondInitializer.InitializeAsync();
+                    }, TestContext.Current.CancellationToken);
 
                 // Act
                 startGate.SetResult(true);
@@ -1221,6 +1402,7 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
                 Assert.False(
                     secondInitialization.IsCompleted);
 
+                // Release the competing owner only after both initialization tasks are proven to be waiting.
                 initializationLock.Dispose();
 
                 await Task.WhenAll(
@@ -1259,6 +1441,10 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
         }
     }
 
+    /// <summary>
+    /// Verifies that upgrading a workspace-era plaintext vault preserves document metadata, chunk identity,
+    /// workspace membership, and encrypted document content while establishing the current database schema.
+    /// </summary>
     [Fact]
     public async Task ExistingWorkspaceEraVault_WhenUpgradedThroughProductionInfrastructurePath_PreservesExistingDataAndEstablishesCurrentSchema()
     {
@@ -1308,6 +1494,7 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
 
         try
         {
+            // Build the historical workspace-era schema first; production initialization must upgrade this existing data.
             DbContextOptions<DeskVaultDbContext> options =
                 new DbContextOptionsBuilder<DeskVaultDbContext>()
                     .UseSqlite(
@@ -1456,6 +1643,7 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
 
             await File.WriteAllBytesAsync(sourceFilePath, existingSourceContent, TestContext.Current.CancellationToken);
 
+            // Store an encrypted document artifact before database migration to verify schema evolution preserves it.
             string storedArtifactPath =
                 await storageService.StoreAsync(sourceFilePath, documentId, TestContext.Current.CancellationToken);
 
@@ -1717,6 +1905,10 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
         }
     }
 
+    /// <summary>
+    /// Verifies that a deliberately failing schema migration leaves existing vault data recoverable
+    /// and that correcting the fixture allows a subsequent initialization to complete the upgrade.
+    /// </summary>
     [Fact]
     public async Task ExistingWorkspaceEraVault_WhenSchemaMigrationFails_RetryCompletesUpgradeSafely()
     {
@@ -1772,6 +1964,7 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
 
         try
         {
+            // Construct the pre-upgrade workspace schema and seed data that must survive failure and retry.
             DbContextOptions<DeskVaultDbContext> legacyOptions =
                 new DbContextOptionsBuilder<DeskVaultDbContext>()
                     .UseSqlite(
@@ -1948,6 +2141,7 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
                 await using SqliteCommand setupCommand =
                     setupConnection.CreateCommand();
 
+                // Deliberately create a partial current-schema shape so the pending migration fails deterministically.
                 setupCommand.CommandText =
                     """
                 ALTER TABLE "Workspaces"
@@ -2263,45 +2457,44 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
                 File.Exists(
                     databasePath + ".migration-backup"));
 
-            await using (SqliteConnection finalConnection =
+            await using SqliteConnection finalConnection =
                 new(
-                    $"Data Source={databasePath};Password={databasePassword};Pooling=False"))
-            {
-                await finalConnection.OpenAsync(TestContext.Current.CancellationToken);
+                    $"Data Source={databasePath};Password={databasePassword};Pooling=False");
 
-                await using SqliteCommand finalMigrationHistoryCommand =
-                    finalConnection.CreateCommand();
+            await finalConnection.OpenAsync(TestContext.Current.CancellationToken);
 
-                finalMigrationHistoryCommand.CommandText =
-                    """
+            await using SqliteCommand finalMigrationHistoryCommand =
+                finalConnection.CreateCommand();
+
+            finalMigrationHistoryCommand.CommandText =
+                """
                 SELECT COUNT(*)
                 FROM "__EFMigrationsHistory"
                 WHERE "MigrationId" = '20260922113712_AddWorkspaceMetadata';
                 """;
 
-                object? finalResult =
-                    await finalMigrationHistoryCommand.ExecuteScalarAsync(TestContext.Current.CancellationToken);
+            object? finalResult =
+                await finalMigrationHistoryCommand.ExecuteScalarAsync(TestContext.Current.CancellationToken);
 
-                Assert.Equal(
-                    1L,
-                    Convert.ToInt64(finalResult));
+            Assert.Equal(
+                1L,
+                Convert.ToInt64(finalResult));
 
-                finalMigrationHistoryCommand.CommandText =
-                    """
+            finalMigrationHistoryCommand.CommandText =
+                """
                     SELECT COUNT(*)
                     FROM "__EFMigrationsHistory"
                     WHERE "MigrationId" =
                         '20261007051818_PersistIndependentKnowledgeAvailability';
                     """;
 
-                object? finalKnowledgeMigrationResult =
-                    await finalMigrationHistoryCommand.ExecuteScalarAsync(TestContext.Current.CancellationToken);
+            object? finalKnowledgeMigrationResult =
+                await finalMigrationHistoryCommand.ExecuteScalarAsync(TestContext.Current.CancellationToken);
 
-                Assert.Equal(
-                    1L,
-                    Convert.ToInt64(
-                        finalKnowledgeMigrationResult));
-            }
+            Assert.Equal(
+                1L,
+                Convert.ToInt64(
+                    finalKnowledgeMigrationResult));
         }
         finally
         {
@@ -2313,6 +2506,16 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
         }
     }
 
+    /// <summary>
+    /// Creates a representative plaintext DeskVault database at the historical schema boundary
+    /// used by the production plaintext-to-encrypted migration.
+    /// </summary>
+    /// <param name="databasePath">The canonical path at which the plaintext database is created.</param>
+    /// <param name="documentId">The identity of the seeded document.</param>
+    /// <param name="firstChunkId">The supplied identity of the first legacy document chunk.</param>
+    /// <param name="secondChunkId">The supplied identity of the second legacy document chunk.</param>
+    /// <param name="importedAt">The UTC import timestamp persisted for the seeded document.</param>
+    /// <param name="status">The document status to persist in the legacy fixture.</param>
     private static void CreatePlaintextDeskVaultDatabase(
         string databasePath,
         Guid documentId,
@@ -2325,6 +2528,7 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
 
         try
         {
+            // Use raw SQLite deliberately so this fixture is not affected by the production encrypted-provider setup.
             int openResult =
                 raw.sqlite3_open(
                     databasePath,
@@ -2466,6 +2670,12 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
         }
     }
 
+    /// <summary>
+    /// Opens a plaintext SQLite fixture through the native SQLite API and verifies that the expected
+    /// document row remains present in the database.
+    /// </summary>
+    /// <param name="databasePath">The path to the plaintext database being inspected.</param>
+    /// <param name="documentId">The document identity expected in the database.</param>
     private static void AssertPlaintextDocumentExists(
         string databasePath,
         Guid documentId)
@@ -2484,6 +2694,7 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
                 raw.SQLITE_OK,
                 openResult);
 
+            // Inspect only the document identity; document content is not needed for this migration-preservation assertion.
             int prepareResult =
                 raw.sqlite3_prepare_v2(
                     database,
@@ -2528,6 +2739,13 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
         }
     }
 
+    /// <summary>
+    /// Opens an encrypted SQLite fixture with the supplied database key and verifies that the expected
+    /// document row can still be read through the SQLite3MC native API.
+    /// </summary>
+    /// <param name="databasePath">The path to the encrypted database being inspected.</param>
+    /// <param name="documentId">The document identity expected in the database.</param>
+    /// <param name="databaseKey">The database key used to authenticate the encrypted database.</param>
     private static void AssertEncryptedDocumentExists(
         string databasePath,
         Guid documentId,
@@ -2547,6 +2765,7 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
                 raw.SQLITE_OK,
                 openResult);
 
+            // Match the encoded password representation consumed by the configured SQLite3MC provider.
             byte[] databasePasswordBytes =
                 Encoding.UTF8.GetBytes(
                     Convert.ToBase64String(
@@ -2565,6 +2784,7 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
             }
             finally
             {
+                // The encoded provider password is operation-owned transient key material.
                 CryptographicOperations.ZeroMemory(
                     databasePasswordBytes);
             }
@@ -2613,6 +2833,11 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
         }
     }
 
+    /// <summary>
+    /// Completes a successful authentication transition on the supplied test security session
+    /// so production Infrastructure services can exercise their authorized retrieval paths.
+    /// </summary>
+    /// <param name="securitySession">The application security session to authenticate.</param>
     private static void AuthenticateSession(
         IApplicationSecuritySession securitySession)
     {
@@ -2625,12 +2850,24 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
                 ApplicationAuthenticationOutcome.Succeeded));
     }
 
+    /// <summary>
+    /// Builds the production Application and Infrastructure dependency-injection composition for an
+    /// isolated vault root, using test key services and optional fault-injection overrides.
+    /// </summary>
+    /// <param name="rootDirectory">The isolated root directory used by the test vault.</param>
+    /// <param name="databaseKey">The database key supplied to the test key-service implementations.</param>
+    /// <param name="dbContextFactoryOverride">An optional database-context factory used to inject initialization failures.</param>
+    /// <param name="databaseEncryptionMigratorOverride">An optional migrator used to inject migration cancellation or failure.</param>
+    /// <param name="startupObservationPublisherOverride">An optional publisher used to inject diagnostic-publication failures.</param>
+    /// <returns>A service provider containing the production Application and Infrastructure registrations.</returns>
     private static ServiceProvider BuildServiceProvider(
         string rootDirectory,
         byte[] databaseKey,
         IDbContextFactory<DeskVaultDbContext>? dbContextFactoryOverride = null,
-        IDatabaseEncryptionMigrator? databaseEncryptionMigratorOverride = null)
+        IDatabaseEncryptionMigrator? databaseEncryptionMigratorOverride = null,
+        IVaultStartupObservationPublisher? startupObservationPublisherOverride = null)
     {
+        // Compose the same Application and Infrastructure registrations used by production startup.
         var services =
             new ServiceCollection();
 
@@ -2659,6 +2896,7 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
         services.AddSingleton<IDatabaseEncryptionKeyProvisioningService>(
             testDatabaseEncryptionKeyService);
 
+        // Overrides isolate the selected failure boundary while leaving the remaining production registrations intact.
         if (dbContextFactoryOverride is not null)
         {
             services.AddSingleton<IDbContextFactory<DeskVaultDbContext>>(
@@ -2671,6 +2909,14 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
                 databaseEncryptionMigratorOverride);
         }
 
+        // Register the publisher override last so the production initializer
+        // resolves the fault-injection publisher for this integration test.
+        if (startupObservationPublisherOverride is not null)
+        {
+            services.AddSingleton<IVaultStartupObservationPublisher>(
+                startupObservationPublisherOverride);
+        }
+
         ServiceProvider serviceProvider =
             services.BuildServiceProvider();
 
@@ -2680,6 +2926,11 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
         return serviceProvider;
     }
 
+    /// <summary>
+    /// Determines whether a database file exposes the standard SQLite plaintext header.
+    /// </summary>
+    /// <param name="databasePath">The database file to inspect.</param>
+    /// <returns><see langword="true"/> when the complete standard plaintext SQLite header is present; otherwise, <see langword="false"/>.</returns>
     private static bool IsPlaintextSqliteDatabase(
         string databasePath)
     {
@@ -2693,6 +2944,7 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
                 FileAccess.Read,
                 FileShare.Read);
 
+        // The standard SQLite file signature distinguishes plaintext fixtures from encrypted SQLite3MC databases.
         int bytesRead =
             stream.Read(
                 header,
@@ -2705,11 +2957,24 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
                        "SQLite format 3\0"u8);
     }
 
+    /// <summary>
+    /// Captures the isolated test root and the pre-existing state of its application-data parent
+    /// so cleanup can remove only directories created by the test.
+    /// </summary>
+    /// <param name="ApplicationRootDirectory">The product application-data root containing the isolated test directory.</param>
+    /// <param name="RootDirectory">The unique test-owned child directory.</param>
+    /// <param name="ApplicationRootExisted">Whether the application-data root existed before the test created its child.</param>
     private sealed record Pbi234MigrationTestRoot(
         string ApplicationRootDirectory,
         string RootDirectory,
         bool ApplicationRootExisted);
 
+    /// <summary>
+    /// Creates a unique child beneath the DeskVault application-data root so migration-artifact
+    /// access-control assertions exercise the production directory inheritance boundary.
+    /// </summary>
+    /// <param name="scenario">A non-sensitive scenario label used to distinguish the isolated directory.</param>
+    /// <returns>The isolated child path and the original existence state of its application-data parent.</returns>
     private static Pbi234MigrationTestRoot CreatePbi234MigrationTestRoot(
         string scenario)
     {
@@ -2721,6 +2986,7 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
             string.IsNullOrWhiteSpace(localApplicationData),
             "LocalApplicationData must resolve to a valid directory.");
 
+        // Use a unique child of the real application-data root so ACL inheritance is exercised without targeting user data.
         string applicationRootDirectory =
             new DeskVaultDataPaths().RootDirectory;
 
@@ -2737,6 +3003,10 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
             Directory.Exists(applicationRootDirectory));
     }
 
+    /// <summary>
+    /// Verifies that the isolated migration-test directory inherits the protected application-artifact ACL.
+    /// </summary>
+    /// <param name="rootDirectory">The isolated directory whose effective access rules are inspected.</param>
     private static void AssertPbi234MigrationTestRootAcl(
         string rootDirectory)
     {
@@ -2751,9 +3021,15 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
             rootDirectory);
     }
 
+    /// <summary>
+    /// Removes the isolated migration-test directory and removes its parent only when the test created
+    /// that parent and it remains empty.
+    /// </summary>
+    /// <param name="testRoot">The captured directory ownership and parent-existence information.</param>
     private static void DeletePbi234MigrationTestRoot(
         Pbi234MigrationTestRoot testRoot)
     {
+        // Remove only the unique test-owned child before considering whether its parent is disposable.
         DeleteTemporaryDirectory(testRoot.RootDirectory);
 
         // Remove the parent only if this test had to create it and it is
@@ -2767,6 +3043,10 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
         }
     }
 
+    /// <summary>
+    /// Creates and returns a unique temporary directory dedicated to plaintext migration tests.
+    /// </summary>
+    /// <returns>The absolute path to the newly created temporary directory.</returns>
     private static string CreateTemporaryDirectory()
     {
         string directory =
@@ -2781,9 +3061,14 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
         return directory;
     }
 
+    /// <summary>
+    /// Deletes a temporary directory owned by the current test after its resources have been released.
+    /// </summary>
+    /// <param name="directory">The test-owned temporary directory to remove when it exists.</param>
     private static void DeleteTemporaryDirectory(
         string directory)
     {
+        // The caller must provide a temporary directory created and owned by this test fixture.
         if (Directory.Exists(
                 directory))
         {
@@ -2793,49 +3078,94 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
         }
     }
 
+    /// <summary>
+    /// Provides deterministic document-encryption key material for production-composition integration tests.
+    /// Each retrieval returns an independent buffer with a stable test identity.
+    /// </summary>
     private sealed class TestDocumentEncryptionKeyService
         : IEncryptionKeyService
     {
+        /// <summary>
+        /// Holds the service-owned copy of the test document-encryption key bytes.
+        /// </summary>
         private readonly byte[] _key;
+
+        /// <summary>
+        /// Keeps the test key identity stable across retrievals.
+        /// </summary>
         private readonly Guid _keyId = Guid.NewGuid();
 
+        /// <summary>
+        /// Initializes the service with a defensive copy of the supplied key bytes.
+        /// </summary>
+        /// <param name="key">The key bytes copied into the service.</param>
         public TestDocumentEncryptionKeyService(
             byte[] key)
         {
-            _key = key.ToArray();
+            _key = [.. key];
         }
 
+        /// <summary>
+        /// Retrieves independently owned key material for the stable test key identity.
+        /// </summary>
+        /// <param name="cancellationToken">The token used to cancel retrieval before material is returned.</param>
+        /// <returns>A task containing independent test encryption-key material.</returns>
         public Task<EncryptionKeyMaterial> GetKeyAsync(
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+            // Return a fresh key buffer so callers own the material they receive.
             return Task.FromResult(
                 CreateMaterial());
         }
 
+        /// <summary>
+        /// Creates a fresh key-material instance without exposing the service-owned key buffer.
+        /// </summary>
+        /// <returns>New encryption-key material with the stable test identity and version.</returns>
         private EncryptionKeyMaterial CreateMaterial()
         {
             return new EncryptionKeyMaterial(
-                _key.ToArray(),
+                [.. _key],
                 _keyId,
                 keyVersion: 1);
         }
     }
 
+    /// <summary>
+    /// Supplies stable database-key retrieval and provisioning capabilities for isolated integration tests.
+    /// Both interfaces return independent material with one deterministic test identity.
+    /// </summary>
     private sealed class TestDatabaseEncryptionKeyService :
         IDatabaseEncryptionKeyService,
         IDatabaseEncryptionKeyProvisioningService
     {
+        /// <summary>
+        /// Holds the service-owned copy of the test database-key bytes.
+        /// </summary>
         private readonly byte[] _key;
+
+        /// <summary>
+        /// Keeps the database-key identity stable across retrieval and provisioning calls.
+        /// </summary>
         private readonly Guid _keyId = Guid.NewGuid();
 
+        /// <summary>
+        /// Initializes the service with a defensive copy of the supplied database-key bytes.
+        /// </summary>
+        /// <param name="key">The database key bytes copied into the service.</param>
         public TestDatabaseEncryptionKeyService(
             byte[] key)
         {
-            _key = key.ToArray();
+            _key = [.. key];
         }
 
+        /// <summary>
+        /// Supplies the deterministic test key through the provisioning contract without persisting or replacing it.
+        /// </summary>
+        /// <param name="cancellationToken">The token used to cancel provisioning before material is returned.</param>
+        /// <returns>A task containing independent test database-key material.</returns>
         public Task<EncryptionKeyMaterial> GetOrCreateKeyAsync(
             CancellationToken cancellationToken = default)
         {
@@ -2845,19 +3175,29 @@ public sealed class PlaintextDatabaseMigrationIntegrationTests
                 CreateMaterial());
         }
 
+        /// <summary>
+        /// Retrieves the existing deterministic test key without invoking the provisioning capability.
+        /// </summary>
+        /// <param name="cancellationToken">The token used to cancel retrieval before material is returned.</param>
+        /// <returns>A task containing independent test database-key material.</returns>
         public Task<EncryptionKeyMaterial> GetKeyAsync(
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+            // Strict retrieval remains distinct from the provisioning interface implemented above.
             return Task.FromResult(
                 CreateMaterial());
         }
 
+        /// <summary>
+        /// Creates fresh key material with the stable test database-key identity.
+        /// </summary>
+        /// <returns>A new key-material instance that owns a copy of the service key bytes.</returns>
         private EncryptionKeyMaterial CreateMaterial()
         {
             return new EncryptionKeyMaterial(
-                _key.ToArray(),
+                [.. _key],
                 _keyId,
                 keyVersion: 1);
         }
