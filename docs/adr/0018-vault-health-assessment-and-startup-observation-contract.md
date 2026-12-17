@@ -107,6 +107,38 @@ process-local observation buffer and exposes the same singleton through its
 publisher and reader ports. It does not register Infrastructure source
 implementations or presentation services.
 
+### Active Encrypted Database Integrity Source
+
+The database-integrity source assesses the active canonical encrypted database
+itself. It uses the configured SQLite3MC provider and strict existing-key
+retrieval through `IDatabaseEncryptionKeyService.GetKeyAsync()`. It does not
+create a database, provision or replace key material, use a plaintext fallback,
+create a backup snapshot, or invoke database initialization or migration.
+
+The source opens the canonical database through an explicitly read-only SQLite
+connection and verifies that the provider reports the main database as
+read-only before executing SQL. It applies the existing database key to that
+connection and performs the full `PRAGMA integrity_check` within one deferred
+read transaction. The first database read establishes the SQLite read snapshot
+used for the complete integrity scan; the result therefore does not combine
+rows observed across different committed database states.
+
+The read transaction relies on ordinary SQLite concurrency and lock semantics.
+It does not acquire the exclusive whole-vault maintenance gate or introduce a
+new vault-wide coordination mechanism. Provider busy/lock waiting is bounded.
+When the integrity check cannot complete reliably because of contention,
+provider failure, or unavailable evidence, the source reports an incomplete
+result rather than a healthy result or unverified corruption. Cancellation
+interrupts the native SQLite operation and propagates as cancellation; it is
+not converted into a health finding or source-completion result.
+
+Provider integrity details are evaluated only to determine whether the result
+is healthy or establishes a confirmed integrity finding. Raw provider strings
+are discarded and never enter the Application health result or ordinary logs.
+A confirmed integrity finding remains retained if a later part of the scan
+cannot complete, while the source completion remains `Incomplete`. Transient
+key and provider-password buffers are cleared by the operation that owns them.
+
 ### Health State and Completeness
 
 The overall health state is one of:
