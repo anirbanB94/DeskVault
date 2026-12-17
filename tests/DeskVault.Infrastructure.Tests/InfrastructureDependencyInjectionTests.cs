@@ -1,6 +1,7 @@
 using DeskVault.Application;
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Security.Sessions;
+using DeskVault.Application.Vaults.Queries.AssessVaultHealth;
 using DeskVault.Infrastructure.Backup;
 using DeskVault.Infrastructure.Persistence;
 using DeskVault.Infrastructure.Persistence.Context;
@@ -50,6 +51,48 @@ public sealed class InfrastructureDependencyInjectionTests
         Assert.NotNull(documentReader);
     }
 
+    /// <summary>
+    /// Verifies that the active encrypted database integrity source is
+    /// registered through the Application health-source port as a singleton.
+    /// </summary>
+    [Fact]
+    public void AddInfrastructure_RegistersActiveDatabaseIntegrityHealthSourceAsSingleton()
+    {
+        // Arrange
+        using ServiceProvider serviceProvider =
+            CreateServiceProvider();
+
+        // Act
+        IVaultHealthCheckSource[] firstSources =
+            [.. serviceProvider.GetServices<IVaultHealthCheckSource>()];
+
+        IVaultHealthCheckSource[] secondSources =
+            [.. serviceProvider.GetServices<IVaultHealthCheckSource>()];
+
+        IVaultHealthCheckSource firstDatabaseSource =
+            Assert.Single(
+                firstSources,
+                source => source.SourceId ==
+                    VaultHealthSourceId.DatabaseIntegrity);
+
+        IVaultHealthCheckSource secondDatabaseSource =
+            Assert.Single(
+                secondSources,
+                source => source.SourceId ==
+                    VaultHealthSourceId.DatabaseIntegrity);
+
+        // Assert
+        Assert.IsType<ActiveEncryptedDatabaseHealthCheckSource>(
+            firstDatabaseSource);
+
+        Assert.Same(
+            firstDatabaseSource,
+            secondDatabaseSource);
+
+        Assert.Equal(
+            VaultHealthSourceId.DatabaseIntegrity,
+            firstDatabaseSource.SourceId);
+    }
     /// <summary>
     /// Verifies that the document-artifact coordination contract resolves
     /// to the Infrastructure implementation and its dependencies are

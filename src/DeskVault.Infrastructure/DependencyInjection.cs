@@ -59,6 +59,13 @@ public static class DependencyInjection
 
         services.TryAddSingleton<DeskVaultDataPaths>();
 
+        // Active-vault database-integrity evidence.
+        // The Application-facing source contract allows the health
+        // orchestrator to consume this evidence alongside independent sources.
+        services.AddSingleton<
+            IVaultHealthCheckSource,
+            ActiveEncryptedDatabaseHealthCheckSource>();
+
         // Document-artifact cross-process coordination.
         services.AddSingleton<CanonicalVaultDirectoryResolver>();
 
