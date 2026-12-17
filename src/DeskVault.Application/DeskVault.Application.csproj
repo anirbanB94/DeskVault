@@ -17,6 +17,7 @@
     <Folder Include="Documents\Mappings\" />
     <Folder Include="Services\" />
     <Folder Include="Documents\Validators\" />
+    <Folder Include="Vaults\Exceptions\" />
   </ItemGroup>
 
   <ItemGroup>

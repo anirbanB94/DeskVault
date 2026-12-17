@@ -27,6 +27,7 @@ using DeskVault.Application.Security.Workstation;
 using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
 using DeskVault.Application.Vaults.Commands.CreateVaultBackupPackage;
 using DeskVault.Application.Vaults.Commands.RestoreVault;
+using DeskVault.Application.Vaults.Queries.AssessVaultHealth;
 using DeskVault.Application.Workspaces;
 using DeskVault.Application.Workspaces.Commands.ActivateWorkspace;
 using DeskVault.Application.Workspaces.Commands.AddDocumentToWorkspace;
@@ -67,6 +68,18 @@ public static class DependencyInjection
         services.AddSingleton<CreateVaultBackupPackageHandler>();
 
         services.AddSingleton<RestoreVaultHandler>();
+
+        // Startup lifecycle owners publish only controlled outcomes through
+        // the shared bounded process-local observation buffer.
+        services.AddSingleton<VaultStartupObservationBuffer>();
+
+        services.AddSingleton<IVaultStartupObservationPublisher>(
+            serviceProvider =>
+                serviceProvider.GetRequiredService<VaultStartupObservationBuffer>());
+
+        services.AddSingleton<IVaultStartupObservationReader>(
+            serviceProvider =>
+                serviceProvider.GetRequiredService<VaultStartupObservationBuffer>());
 
         services.AddSingleton<ISearchDocumentsRanker, SearchDocumentsRanker>();
 
