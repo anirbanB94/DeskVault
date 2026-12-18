@@ -18,6 +18,10 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+      # Keep the title-generation regression suite inside the main Test job.
+      - name: Validate Dependabot PR title regression tests
+        shell: pwsh
+        run: node --test .github/scripts/dependabot-pr-title.test.mjs
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
