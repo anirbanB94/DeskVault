@@ -718,6 +718,110 @@ public sealed class VaultHealthAssessmentAggregatorTests
     }
 
     /// <summary>
+    /// Verifies startup observations are preserved separately and do not
+    /// influence the aggregate health outcome or its source findings.
+    /// </summary>
+    [Fact]
+    public void Aggregate_WhenStartupObservationsAreSupplied_PreservesSeparateImmutableSnapshot()
+    {
+        // Arrange
+        VaultHealthSourceResult[] sourceResults =
+            CreateAllCompletedSources();
+
+        VaultHealthAssessment baseline =
+            VaultHealthAssessmentAggregator.Aggregate(sourceResults);
+
+        List<VaultStartupObservation> startupObservations =
+        [
+            new(VaultStartupObservationCode.MigrationCompleted),
+            new(VaultStartupObservationCode.StartupRecoveryBlocked)
+        ];
+
+        // Act
+        VaultHealthAssessment assessment =
+            VaultHealthAssessmentAggregator.Aggregate(
+                sourceResults,
+                startupObservations);
+
+        startupObservations.Add(
+            new VaultStartupObservation(
+                VaultStartupObservationCode.RestoreTerminalCleanupCompleted));
+
+        // Assert
+        Assert.Equal(baseline.State, assessment.State);
+        Assert.Equal(baseline.Completeness, assessment.Completeness);
+        Assert.Equal(baseline.RecommendedAction, assessment.RecommendedAction);
+        Assert.Equal(baseline.SourceResults, assessment.SourceResults);
+        Assert.Equal(baseline.Findings, assessment.Findings);
+        Assert.Equal(baseline.IncompleteSourceIds, assessment.IncompleteSourceIds);
+
+        Assert.Equal(
+            [
+                VaultStartupObservationCode.MigrationCompleted,
+                VaultStartupObservationCode.StartupRecoveryBlocked
+            ],
+            assessment.StartupObservations.Select(
+                static observation => observation.Code));
+
+        ICollection<VaultStartupObservation> exposedObservations =
+            (ICollection<VaultStartupObservation>)assessment.StartupObservations;
+
+        Assert.Throws<NotSupportedException>(
+            () => exposedObservations.Clear());
+    }
+
+    /// <summary>
+    /// Verifies that a null startup-observation collection is rejected.
+    /// </summary>
+    [Fact]
+    public void Aggregate_WhenStartupObservationsAreNull_ThrowsArgumentNullException()
+    {
+        // Arrange
+        VaultHealthSourceResult[] sourceResults =
+            CreateAllCompletedSources();
+
+        IEnumerable<VaultStartupObservation> startupObservations = null!;
+
+        // Act
+        ArgumentNullException exception =
+            Assert.Throws<ArgumentNullException>(
+                () =>
+                    VaultHealthAssessmentAggregator.Aggregate(
+                        sourceResults,
+                        startupObservations));
+
+        // Assert
+        Assert.Equal("startupObservations", exception.ParamName);
+    }
+
+    /// <summary>
+    /// Verifies that null entries cannot enter the assessment observation snapshot.
+    /// </summary>
+    [Fact]
+    public void Aggregate_WhenStartupObservationsContainNull_ThrowsArgumentException()
+    {
+        // Arrange
+        VaultHealthSourceResult[] sourceResults =
+            CreateAllCompletedSources();
+
+        VaultStartupObservation[] startupObservations =
+        [
+            null!
+        ];
+
+        // Act
+        ArgumentException exception =
+            Assert.Throws<ArgumentException>(
+                () =>
+                    VaultHealthAssessmentAggregator.Aggregate(
+                        sourceResults,
+                        startupObservations));
+
+        // Assert
+        Assert.Equal("startupObservations", exception.ParamName);
+    }
+
+    /// <summary>
     /// Creates completed, finding-free results for all currently required sources.
     /// </summary>
     /// <param name="overrides">

@@ -46,8 +46,16 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace DeskVault.Application;
 
+/// <summary>
+/// Provides dependency-injection registrations for the Application layer.
+/// </summary>
 public static class DependencyInjection
 {
+    /// <summary>
+    /// Registers Application-layer handlers and services in the supplied service collection.
+    /// </summary>
+    /// <param name="services">The service collection receiving the Application registrations.</param>
+    /// <returns>The same service collection so registrations can be chained.</returns>
     public static IServiceCollection AddApplication(
         this IServiceCollection services)
     {
@@ -90,6 +98,8 @@ public static class DependencyInjection
         services.AddSingleton<SearchDocumentsHandler>();
 
         services.AddSingleton<ReconcileDocumentArtifactsHandler>();
+
+        services.AddSingleton<AssessVaultHealthHandler>();
 
         services.AddSingleton<IDocumentTextExtractor>(
             serviceProvider =>

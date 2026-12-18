@@ -30,13 +30,17 @@ public sealed class VaultHealthAssessment
     /// <param name="incompleteSourceIds">
     /// Required sources that were incomplete or did not provide a result.
     /// </param>
+    /// <param name="startupObservations">
+    /// The controlled startup lifecycle observations captured separately from health findings.
+    /// </param>
     internal VaultHealthAssessment(
         VaultHealthState state,
         VaultHealthAssessmentCompleteness completeness,
         VaultHealthRecommendedAction recommendedAction,
         IEnumerable<VaultHealthSourceResult> sourceResults,
         IEnumerable<VaultHealthFinding> findings,
-        IEnumerable<VaultHealthSourceId> incompleteSourceIds)
+        IEnumerable<VaultHealthSourceId> incompleteSourceIds,
+        IEnumerable<VaultStartupObservation> startupObservations)
     {
         State = ValidateDefinedValue(state, nameof(state));
         Completeness = ValidateDefinedValue(completeness, nameof(completeness));
@@ -47,6 +51,7 @@ public sealed class VaultHealthAssessment
         ArgumentNullException.ThrowIfNull(sourceResults);
         ArgumentNullException.ThrowIfNull(findings);
         ArgumentNullException.ThrowIfNull(incompleteSourceIds);
+        ArgumentNullException.ThrowIfNull(startupObservations);
 
         VaultHealthSourceResult[] sourceResultsSnapshot =
             [.. sourceResults];
@@ -56,6 +61,9 @@ public sealed class VaultHealthAssessment
 
         VaultHealthSourceId[] incompleteSourceIdsSnapshot =
             [.. incompleteSourceIds];
+
+        VaultStartupObservation[] startupObservationsSnapshot =
+            [.. startupObservations];
 
         if (sourceResultsSnapshot.Any(static result => result is null))
         {
@@ -71,6 +79,13 @@ public sealed class VaultHealthAssessment
                 nameof(findings));
         }
 
+        if (startupObservationsSnapshot.Any(static observation => observation is null))
+        {
+            throw new ArgumentException(
+                "Startup observations cannot contain null entries.",
+                nameof(startupObservations));
+        }
+
         foreach (VaultHealthSourceId sourceId in incompleteSourceIdsSnapshot)
         {
             ValidateDefinedValue(sourceId, nameof(incompleteSourceIds));
@@ -79,6 +94,7 @@ public sealed class VaultHealthAssessment
         SourceResults = Array.AsReadOnly(sourceResultsSnapshot);
         Findings = Array.AsReadOnly(findingsSnapshot);
         IncompleteSourceIds = Array.AsReadOnly(incompleteSourceIdsSnapshot);
+        StartupObservations = Array.AsReadOnly(startupObservationsSnapshot);
     }
 
     /// <summary>
@@ -110,6 +126,15 @@ public sealed class VaultHealthAssessment
     /// Gets the required source identifiers that were incomplete or unavailable.
     /// </summary>
     public IReadOnlyList<VaultHealthSourceId> IncompleteSourceIds { get; }
+
+    /// <summary>
+    /// Gets the immutable startup lifecycle observations captured for this assessment.
+    /// </summary>
+    /// <remarks>
+    /// These observations remain separate from health findings and do not affect
+    /// aggregate state, completeness, or recommended action.
+    /// </remarks>
+    public IReadOnlyList<VaultStartupObservation> StartupObservations { get; }
 
     /// <summary>
     /// Ensures an aggregate contract enumeration contains a defined member.
