@@ -21,6 +21,9 @@ namespace DeskVault.Application.Vaults.Queries.AssessVaultHealth;
 /// </remarks>
 public static class VaultHealthAssessmentAggregator
 {
+    /// <summary>
+    /// Defines the required health-check source identifiers in deterministic assessment order.
+    /// </summary>
     private static readonly IReadOnlyList<VaultHealthSourceId> RequiredSourceIds =
         Array.AsReadOnly<VaultHealthSourceId>(
         [
@@ -51,7 +54,25 @@ public static class VaultHealthAssessmentAggregator
     public static VaultHealthAssessment Aggregate(
         IEnumerable<VaultHealthSourceResult> sourceResults)
     {
+        return Aggregate(
+            sourceResults,
+            []);
+    }
+
+    /// <summary>
+    /// Aggregates source results and attaches startup observations separately
+    /// without using those observations to calculate health precedence.
+    /// </summary>
+    /// <param name="sourceResults">The results reported by available health-check sources.</param>
+    /// <param name="startupObservations">The controlled process-local startup observations.</param>
+    /// <returns>The immutable aggregate assessment with separate startup observations.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when either collection is null.</exception>
+    public static VaultHealthAssessment Aggregate(
+        IEnumerable<VaultHealthSourceResult> sourceResults,
+        IEnumerable<VaultStartupObservation> startupObservations)
+    {
         ArgumentNullException.ThrowIfNull(sourceResults);
+        ArgumentNullException.ThrowIfNull(startupObservations);
 
         VaultHealthSourceResult[] suppliedResults =
             [.. sourceResults];
@@ -139,7 +160,8 @@ public static class VaultHealthAssessmentAggregator
             recommendedAction,
             orderedSourceResults,
             orderedFindings,
-            incompleteSourceIds);
+            incompleteSourceIds,
+            startupObservations);
     }
 
     /// <summary>

@@ -1,4 +1,5 @@
 using DeskVault.Application;
+using DeskVault.Application.Configurations;
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Security.Sessions;
 using DeskVault.Application.Vaults.Queries.AssessVaultHealth;
@@ -178,6 +179,44 @@ public sealed class InfrastructureDependencyInjectionTests
         Assert.Equal(
             VaultHealthSourceId.RestoreLifecycle,
             firstRestoreSource.SourceId);
+    }
+
+    /// <summary>
+    /// Verifies production composition resolves the Application health
+    /// orchestrator with the three Infrastructure-owned health sources.
+    /// </summary>
+    [Fact]
+    public void AddInfrastructure_ResolvesVaultHealthAssessmentHandlerWithAllRequiredSources()
+    {
+        // Arrange
+        using ServiceProvider serviceProvider =
+            CreateServiceProvider();
+
+        // Act
+        AssessVaultHealthHandler firstHandler =
+            serviceProvider.GetRequiredService<AssessVaultHealthHandler>();
+
+        AssessVaultHealthHandler secondHandler =
+            serviceProvider.GetRequiredService<AssessVaultHealthHandler>();
+
+        IVaultHealthCheckSource[] healthSources =
+            [.. serviceProvider.GetServices<IVaultHealthCheckSource>()];
+
+        // Assert
+        Assert.Same(firstHandler, secondHandler);
+
+        VaultHealthSourceId[] expectedRegisteredSourceIds =
+        [
+            VaultHealthSourceId.DatabaseIntegrity,
+            VaultHealthSourceId.MigrationLifecycle,
+            VaultHealthSourceId.RestoreLifecycle
+        ];
+
+        Assert.Equal(
+            expectedRegisteredSourceIds,
+            healthSources
+                .Select(static source => source.SourceId)
+                .OrderBy(static sourceId => (int)sourceId));
     }
 
     /// <summary>
@@ -684,6 +723,13 @@ public sealed class InfrastructureDependencyInjectionTests
         true,
         ApplicationAuthenticationOutcome.Unavailable,
         ApplicationSecuritySessionState.Unavailable)]
+    /// <summary>
+    /// Verifies that document and database key retrieval remain denied when
+    /// authentication or unlock does not complete successfully.
+    /// </summary>
+    /// <param name="beginFromLockedState">Whether the scenario begins from a previously locked session.</param>
+    /// <param name="outcome">The authentication outcome applied to the session.</param>
+    /// <param name="expectedState">The expected security-session state after the outcome is processed.</param>
     public async Task AddInfrastructure_DeniesDocumentAndDatabaseKeyRetrievalAfterUnsuccessfulAuthenticationOrUnlock(
         bool beginFromLockedState,
         ApplicationAuthenticationOutcome outcome,
@@ -951,6 +997,8 @@ public sealed class InfrastructureDependencyInjectionTests
         IConfiguration configuration =
             new ConfigurationBuilder()
                 .Build();
+
+        services.AddSingleton(new DocumentProcessingOptions());
 
         services.AddLogging();
 
