@@ -94,18 +94,88 @@ data, credentials, or key material.
 
 The pure `VaultHealthAssessmentAggregator` combines already-produced source
 results. It does not invoke sources or own orchestration. The consolidated
-Application use case that coordinates sources belongs to its separate
-Application orchestration task. The existing document/artifact reconciliation
-capability remains the only owner of reconciliation semantics; the health
-orchestrator consumes its results using its explicitly coordinated assessment
-mode. Database integrity and migration/restore evidence remain with their
+Application use case that coordinates sources belongs to the Application
+vertical slice. The existing document/artifact reconciliation capability
+remains the only owner of reconciliation semantics; the health orchestrator
+consumes its results using its explicitly coordinated assessment mode.
+Database integrity and migration/restore evidence remain with their
 respective Infrastructure source implementations and existing lifecycle
 owners.
 
-The Application dependency-injection composition registers the
-process-local observation buffer and exposes the same singleton through its
-publisher and reader ports. It does not register Infrastructure source
-implementations or presentation services.
+### Application Health Orchestration
+
+`AssessVaultHealthHandler` is the Application use case that coordinates the
+required health evidence. It invokes the database-integrity, migration-lifecycle,
+and restore-lifecycle `IVaultHealthCheckSource` implementations and consumes
+document/artifact evidence from the existing
+`ReconcileDocumentArtifactsHandler`. Source execution is sequential and uses a
+deterministic order; it does not launch concurrent full-database or filesystem
+scans. The handler retains confirmed findings from sources that complete even
+when another required source is incomplete or unavailable. An expected
+operational source failure is represented as incomplete evidence, while
+cancellation propagates as cancellation and no completed partial assessment is
+returned. Unexpected programming or source-contract failures are not silently
+reclassified as operational health findings.
+
+The use case requires an authenticated `IApplicationSecuritySession`
+snapshot before starting the assessment. It captures that snapshot's revision
+and verifies immediately before returning that protected access remains
+available and the revision is unchanged. A lock, unavailable state, or any
+intervening session revision change prevents publication of the assessment as
+current. This is an application-use-case authorization check; the application
+security session remains the authority for session state and revision.
+
+The normal active-vault admission boundary remains owned by the host's
+`DeskVaultStartupCoordinator`. The health use case relies on the host-owned
+shared active-use admission already being held for the active-vault lifetime.
+It neither acquires nor releases shared admission, does not acquire the
+exclusive whole-vault maintenance gate, and does not replace startup recovery
+or restore admission checks. The assessment is a coordinated diagnostic
+observation, not an atomic transaction spanning the database and filesystem.
+
+### Coordinated Document/Artifact Health Assessment
+
+The health use case invokes the authoritative #102
+`ReconcileDocumentArtifactsHandler` with its explicit coordinated-assessment
+option enabled. `ReconcileDocumentArtifactsQuery.UseDocumentArtifactCoordination`
+defaults to `false`, preserving the established behavior of existing
+reconciliation and recovery callers that do not opt in. The health-specific
+mode reuses the existing `IDocumentArtifactCoordinator`; it does not add a
+second scanner, a second coordination mechanism, or a repair path.
+
+For each persisted document, the reconciler acquires that document's existing
+lease before validating its expected encrypted artifact. After acquisition,
+it re-reads the authoritative document metadata rather than relying on a page
+that may have become stale while waiting. It then validates the current
+canonical artifact ownership and existence and, when present, validates the
+artifact's content identity while the lease is held. The lease is released
+before the next document is assessed, so no more than one document lease is
+held by the scan at a time.
+
+For an enumerated artifact with a parseable document ID, the reconciler
+acquires that document's lease and revalidates current metadata, canonical
+path ownership, and artifact existence before retaining an orphan finding.
+If the document appeared, became associated, or the artifact disappeared while
+the scan waited for the lease, the stale orphan candidate is discarded. An
+artifact that cannot be associated with a usable document ID cannot use the
+per-document lease; it is retained only as an unverified/unassociated
+observation. That observation is not authority to delete, repair, or otherwise
+change the artifact.
+
+The coordinated mode holds no vault-wide lock and does not hold a document
+lease for the entire enumeration. An expected coordination or access failure
+marks the reconciliation result incomplete while preserving findings already
+established for other documents. Cancellation remains cancellation. Existing
+callers that use the default, non-coordinated query retain their previous
+behavior.
+
+The Application dependency-injection composition registers
+`AssessVaultHealthHandler`, the existing reconciliation handler, and the
+process-local observation buffer, exposing the same buffer singleton through
+its publisher and reader ports. It does not register Infrastructure source
+implementations or presentation services. Infrastructure composition
+registers the database-integrity, migration-lifecycle, and restore-lifecycle
+source implementations behind `IVaultHealthCheckSource`.
 
 ### Active Encrypted Database Integrity Source
 
@@ -407,8 +477,9 @@ The contract preserves these established boundaries:
   take the exclusive maintenance gate, or make an independent restore
   authority decision.
 - The existing document-artifact reconciliation handler remains authoritative
-  for document/artifact relationship findings. Health assessment does not
-  create a parallel scanner or repair path.
+  for document/artifact relationship findings. Health assessment uses its
+  opt-in coordinated read-only mode and the existing per-document lease
+  contract; it does not create a parallel scanner or repair path.
 - The application security session remains authoritative for authentication,
   lock state, protected access, and session revision.
 - The Application layer remains independent of Infrastructure and WinForms.
@@ -592,6 +663,29 @@ The contract and its implementation must demonstrate at least:
     original failure, and cancellation remains cancellation.
 32. Startup-observation publication does not change migration, restore,
     rollback, cleanup, or active-use admission outcomes.
+33. The Application orchestrator invokes the required health sources
+    sequentially, preserves confirmed findings from successful sources when
+    another required source is incomplete, and never returns a completed
+    partial assessment after cancellation.
+34. The orchestrator requires an authenticated session snapshot and refuses
+    to return an assessment when protected access is lost or the session
+    revision changes before publication.
+35. Health assessment uses the existing #102 reconciliation handler in its
+    opt-in coordinated mode; the default query behavior of existing callers
+    remains unchanged.
+36. Coordinated document assessment acquires no more than one document lease
+    at a time, re-reads authoritative metadata after acquisition, and
+    revalidates canonical artifact ownership and existence before retaining a
+    finding.
+37. An orphan candidate that becomes associated, or an artifact that
+    disappears while the scan waits for its lease, does not produce a stale
+    orphan finding. An artifact without a usable document ID remains an
+    unverified observation and never authorizes cleanup or repair.
+38. The health scan does not acquire a vault-wide lock or change host-owned
+    shared active-use admission or exclusive maintenance ownership.
+39. Production dependency injection resolves the Application health
+    orchestrator together with the three Infrastructure health sources and
+    the authoritative reconciliation handler.
 
 ## Related Decisions
 
