@@ -1,14 +1,91 @@
 using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
 using DeskVault.Application.Vaults.Commands.RestoreVault;
+using DeskVault.Application.Vaults.Queries.AssessVaultHealth;
 
 namespace DeskVault.Application.Tests;
 
 /// <summary>
-/// Verifies the immutable progress contracts used by vault backup
-/// and restore operations.
+/// Verifies the immutable progress contracts used by vault backup,
+/// restore, and health-assessment operations.
 /// </summary>
 public sealed class VaultOperationProgressContractTests
 {
+    /// <summary>
+    /// Verifies that health progress notifications retain the actual stage
+    /// and the supported cancellation capability.
+    /// </summary>
+    [Theory]
+    [InlineData(VaultHealthProgressStage.DatabaseIntegrity, true)]
+    [InlineData(VaultHealthProgressStage.DocumentArtifactReconciliation, true)]
+    [InlineData(VaultHealthProgressStage.MigrationLifecycle, true)]
+    [InlineData(VaultHealthProgressStage.RestoreLifecycle, true)]
+    [InlineData(VaultHealthProgressStage.FinalizingAssessment, false)]
+    public void VaultHealthProgress_WhenConstructed_StoresStageAndCancellationCapability(
+        VaultHealthProgressStage stage,
+        bool canCancel)
+    {
+        // Arrange
+
+        // Act
+        var progress =
+            new VaultHealthProgress(
+                stage,
+                canCancel);
+
+        // Assert
+        Assert.Equal(stage, progress.Stage);
+        Assert.Equal(canCancel, progress.CanCancel);
+    }
+
+    /// <summary>
+    /// Verifies that an undefined health stage cannot enter the
+    /// Application progress contract.
+    /// </summary>
+    [Fact]
+    public void VaultHealthProgress_WhenStageIsUndefined_ThrowsArgumentOutOfRangeException()
+    {
+        // Arrange
+        VaultHealthProgressStage invalidStage =
+            (VaultHealthProgressStage)999;
+
+        // Act
+        void act()
+        {
+            _ = new VaultHealthProgress(
+                invalidStage,
+                canCancel: true);
+        }
+
+        // Assert
+        Assert.Throws<ArgumentOutOfRangeException>(act);
+    }
+
+    /// <summary>
+    /// Verifies that the cancellation capability cannot contradict the
+    /// actual health-assessment stage.
+    /// </summary>
+    [Theory]
+    [InlineData(VaultHealthProgressStage.DatabaseIntegrity, false)]
+    [InlineData(VaultHealthProgressStage.DocumentArtifactReconciliation, false)]
+    [InlineData(VaultHealthProgressStage.MigrationLifecycle, false)]
+    [InlineData(VaultHealthProgressStage.RestoreLifecycle, false)]
+    [InlineData(VaultHealthProgressStage.FinalizingAssessment, true)]
+    public void VaultHealthProgress_WhenCancellationCapabilityContradictsStage_ThrowsArgumentException(
+        VaultHealthProgressStage stage,
+        bool canCancel)
+    {
+        // Act
+        void act()
+        {
+            _ = new VaultHealthProgress(
+                stage,
+                canCancel);
+        }
+
+        // Assert
+        Assert.Throws<ArgumentException>(act);
+    }
+
     /// <summary>
     /// Verifies that a backup progress notification retains its stage
     /// and cancellation capability.

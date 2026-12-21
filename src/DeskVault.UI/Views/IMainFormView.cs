@@ -72,6 +72,11 @@ public interface IMainFormView
     event EventHandler VaultRestoreRequested;
 
     /// <summary>
+    /// Occurs when the user requests an on-demand vault-health assessment.
+    /// </summary>
+    event EventHandler VaultHealthCheckRequested;
+
+    /// <summary>
     /// Occurs when the user requests cancellation at a supported safe boundary.
     /// </summary>
     event EventHandler CancelVaultOperationRequested;
@@ -227,7 +232,7 @@ public interface IMainFormView
     void SetStatus(string message);
 
     /// <summary>
-    /// Enables or disables the authenticated-user backup and restore entry points.
+    /// Enables or disables the authenticated-user backup, restore and health-assessment entry points.
     /// </summary>
     /// <param name="enabled">
     /// <see langword="true"/> when a new operation may be submitted; otherwise,
@@ -239,7 +244,7 @@ public interface IMainFormView
     /// Updates the visibility and enabled state of the safe-boundary cancellation action.
     /// </summary>
     /// <param name="operationInProgress">
-    /// <see langword="true"/> while a backup or restore is running.
+    /// <see langword="true"/> while a backup, restore or health assessment is running.
     /// </param>
     /// <param name="canCancel">
     /// <see langword="true"/> only when the Application progress contract permits cancellation.
@@ -258,6 +263,7 @@ public interface IMainFormView
     /// <param name="initialStage">The initial safe stage description.</param>
     /// <param name="expectedSessionRevision">The authenticated session revision that owns the operation.</param>
     /// <param name="operation">The asynchronous operation run while the dialog is active.</param>
+    /// <param name="presentationMode">The progress layout required by the operation.</param>
     /// <returns>A task representing the progress dialog and operation lifetime.</returns>
     Task ShowVaultOperationProgressDialogAsync(
         string windowTitle,
@@ -265,7 +271,9 @@ public interface IMainFormView
         string description,
         string initialStage,
         long expectedSessionRevision,
-        Func<Task> operation);
+        Func<Task> operation,
+        VaultOperationProgressPresentationMode presentationMode =
+            VaultOperationProgressPresentationMode.StandardVaultOperation);
 
     /// <summary>
     /// Updates the safe stage description shown in the active vault-operation dialog.
@@ -277,6 +285,21 @@ public interface IMainFormView
         string message,
         int? completedDocuments = null,
         int? totalDocuments = null);
+    /// <summary>
+    /// Updates the current health-assessment stage and retains the execution
+    /// status of each health check in the active progress dialog.
+    /// </summary>
+    /// <param name="currentStageMessage">The safe description of the current stage.</param>
+    /// <param name="checkName">
+    /// The safe name of the health check that has started, or null during finalization.
+    /// </param>
+    /// <param name="isFinalizing">
+    /// True when the assessment is aggregating the collected results.
+    /// </param>
+    void UpdateVaultHealthAssessmentProgress(
+        string currentStageMessage,
+        string? checkName,
+        bool isFinalizing);
 
     /// <summary>
     /// Enables or disables ordinary vault-facing main-form interaction while
@@ -305,6 +328,19 @@ public interface IMainFormView
     /// </summary>
     /// <param name="count">The number of workspaces to display.</param>
     void SetWorkspacesCount(int count);
+
+    /// <summary>
+    /// Displays the completed health assessment in a separate session-bound results dialog.
+    /// </summary>
+    /// <param name="viewModel">The safe presentation model created from the Application assessment.</param>
+    /// <param name="expectedSessionRevision">The authenticated session revision that owns the assessment.</param>
+    /// <returns>
+    /// <see langword="true"/> only when the user selects Check again while the owning
+    /// session remains authorized; otherwise, <see langword="false"/>.
+    /// </returns>
+    bool ShowVaultHealthResults(
+        VaultHealthResultsViewData viewModel,
+        long expectedSessionRevision);
 
     /// <summary>
     /// Displays an informational message.

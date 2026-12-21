@@ -8,6 +8,7 @@ using DeskVault.Domain.Documents;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 
 namespace DeskVault.Application.Tests;
 
@@ -121,6 +122,166 @@ public sealed class AssessVaultHealthHandlerTests
         ];
 
         Assert.Equal(expectedOrder, executionOrder);
+    }
+
+    /// <summary>
+    /// Verifies that existing callers can continue to use the original
+    /// cancellation-token overload after the progress-aware overload is introduced.
+    /// </summary>
+    [Fact]
+    public async Task HandleAsync_WhenCancellationTokenProvided_UsesCompatibilityOverload()
+    {
+        // Arrange
+        AssessVaultHealthHandler handler =
+            CreateHandler(
+                CreateHealthySources(),
+                CreateSecuritySession().Object);
+
+        // Act
+        VaultHealthAssessment assessment =
+            await handler.HandleAsync(
+                new AssessVaultHealthQuery(),
+                TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.Equal(VaultHealthState.Healthy, assessment.State);
+    }
+
+    /// <summary>
+    /// Verifies that the Application orchestrator reports each actual health
+    /// source stage in its deterministic execution order.
+    /// </summary>
+    [Fact]
+    public async Task HandleAsync_WhenProgressObserverProvided_ReportsStagesInDeterministicOrder()
+    {
+        // Arrange
+        var reportedProgress = new List<VaultHealthProgress>();
+
+        var progressObserver =
+            new Mock<IProgress<VaultHealthProgress>>();
+
+        progressObserver
+            .Setup(observer => observer.Report(
+                It.IsAny<VaultHealthProgress>()))
+            .Callback<VaultHealthProgress>(reportedProgress.Add);
+
+        AssessVaultHealthHandler handler =
+            CreateHandler(
+                CreateHealthySources(),
+                CreateSecuritySession().Object);
+
+        VaultHealthProgressStage[] expectedStages =
+        [
+            VaultHealthProgressStage.DatabaseIntegrity,
+            VaultHealthProgressStage.DocumentArtifactReconciliation,
+            VaultHealthProgressStage.MigrationLifecycle,
+            VaultHealthProgressStage.RestoreLifecycle,
+            VaultHealthProgressStage.FinalizingAssessment
+        ];
+
+        // Act
+        VaultHealthAssessment assessment =
+            await handler.HandleAsync(
+                new AssessVaultHealthQuery(),
+                progressObserver.Object,
+                TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.Equal(VaultHealthState.Healthy, assessment.State);
+
+        Assert.Equal(
+            expectedStages,
+            reportedProgress.Select(static notification => notification.Stage));
+
+        Assert.Equal(
+            [true, true, true, true, false],
+            reportedProgress.Select(static notification => notification.CanCancel));
+    }
+
+    /// <summary>
+    /// Verifies that unregistered optional source stages are omitted while
+    /// reconciliation and final aggregate-assessment finalization remain visible.
+    /// </summary>
+    [Fact]
+    public async Task HandleAsync_WhenOptionalSourcesAreNotRegistered_ReportsOnlyExecutedStagesAndFinalization()
+    {
+        // Arrange
+        var reportedProgress = new List<VaultHealthProgress>();
+
+        var progressObserver =
+            new Mock<IProgress<VaultHealthProgress>>();
+
+        progressObserver
+            .Setup(observer => observer.Report(
+                It.IsAny<VaultHealthProgress>()))
+            .Callback<VaultHealthProgress>(reportedProgress.Add);
+
+        AssessVaultHealthHandler handler =
+            CreateHandler(
+                [
+                    CreateCompletedSource(
+                        VaultHealthSourceId.DatabaseIntegrity)
+                ],
+                CreateSecuritySession().Object);
+
+        VaultHealthProgressStage[] expectedStages =
+        [
+            VaultHealthProgressStage.DatabaseIntegrity,
+            VaultHealthProgressStage.DocumentArtifactReconciliation,
+            VaultHealthProgressStage.FinalizingAssessment
+        ];
+
+        // Act
+        _ = await handler.HandleAsync(
+            new AssessVaultHealthQuery(),
+            progressObserver.Object,
+            TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.Equal(
+            expectedStages,
+            reportedProgress.Select(static notification => notification.Stage));
+
+        Assert.Equal(
+            [true, true, false],
+            reportedProgress.Select(static notification => notification.CanCancel));
+    }
+
+    /// <summary>
+    /// Verifies that a progress-observer failure does not interrupt the
+    /// underlying read-only health assessment.
+    /// </summary>
+    [Fact]
+    public async Task HandleAsync_WhenProgressObserverThrows_ContinuesAssessment()
+    {
+        // Arrange
+        var progressObserver =
+            new Mock<IProgress<VaultHealthProgress>>();
+
+        progressObserver
+            .Setup(observer => observer.Report(
+                It.IsAny<VaultHealthProgress>()))
+            .Throws(new InvalidOperationException("observer-only-failure"));
+
+        AssessVaultHealthHandler handler =
+            CreateHandler(
+                CreateHealthySources(),
+                CreateSecuritySession().Object);
+
+        // Act
+        VaultHealthAssessment assessment =
+            await handler.HandleAsync(
+                new AssessVaultHealthQuery(),
+                progressObserver.Object,
+                TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.Equal(VaultHealthState.Healthy, assessment.State);
+
+        progressObserver.Verify(
+            observer => observer.Report(
+                It.IsAny<VaultHealthProgress>()),
+            Times.Exactly(5));
     }
 
     /// <summary>
@@ -707,7 +868,7 @@ public sealed class AssessVaultHealthHandlerTests
         }
 
         string serializedAssessment =
-            System.Text.Json.JsonSerializer.Serialize(assessment);
+            JsonSerializer.Serialize(assessment);
 
         foreach (Document document in documents)
         {

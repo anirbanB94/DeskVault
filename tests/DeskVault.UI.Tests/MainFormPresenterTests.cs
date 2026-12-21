@@ -12,6 +12,7 @@ using DeskVault.Application.Security.Sessions;
 using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
 using DeskVault.Application.Vaults.Commands.CreateVaultBackupPackage;
 using DeskVault.Application.Vaults.Commands.RestoreVault;
+using DeskVault.Application.Vaults.Queries.AssessVaultHealth;
 using DeskVault.Application.Workspaces.Commands.AddDocumentToWorkspace;
 using DeskVault.Application.Workspaces.Commands.CloseWorkspace;
 using DeskVault.Application.Workspaces.Commands.CreateWorkspace;
@@ -6637,8 +6638,8 @@ public sealed class MainFormPresenterTests
             .Setup(x => x.AddDocumentPresentation(
                 It.IsAny<Guid>(),
                 It.IsAny<string?>(),
-                It.IsAny<System.Windows.Forms.Form>()))
-            .Callback<Guid, string?, System.Windows.Forms.Form>(
+                It.IsAny<Form>()))
+            .Callback<Guid, string?, Form>(
                 (documentId, _, _) =>
                     presentationEvents.Add(
                         ("Added", documentId)));
@@ -8420,6 +8421,250 @@ public sealed class MainFormPresenterTests
     }
 
     /// <summary>
+    /// Verifies health assessment is serialized, cancelled and drained by quiescence.
+    /// </summary>
+    [Fact]
+    public async Task QuiesceAsync_WhenHealthAssessmentIsActive_CancelsAndDrainsItAndRejectsDuplicateRequests()
+    {
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var workspaceManager = new Mock<IWorkspacePresentationManager>();
+        var securitySession = new Mock<IApplicationSecuritySession>();
+        var healthSource = new BlockingVaultHealthCheckSource();
+        var operationCompleted = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        securitySession
+            .SetupGet(session => session.CurrentSnapshot)
+            .Returns(new ApplicationSecuritySessionSnapshot(
+                ApplicationSecuritySessionState.Authenticated,
+                0));
+
+        workspaceManager
+            .Setup(manager => manager.QuiesceAsync())
+            .Returns(Task.CompletedTask);
+
+        workspaceManager
+            .Setup(manager => manager.ResumeAfterQuiescence());
+
+        ConfigureVaultHealthRequestFlow(view, operationCompleted);
+
+        AssessVaultHealthHandler healthHandler =
+            MainFormDialogTests.CreateAssessVaultHealthHandler(
+                securitySession.Object,
+                [healthSource]);
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            workspacePresentationManager: workspaceManager,
+            applicationSecuritySession: securitySession,
+            assessVaultHealthHandler: healthHandler);
+
+        // Start the first assessment and hold its source open.
+        view.Raise(
+            target => target.VaultHealthCheckRequested += null,
+            EventArgs.Empty);
+
+        CancellationToken assessmentToken =
+            await healthSource.AssessmentStarted.WaitAsync(
+                TimeSpan.FromSeconds(5),
+                TestContext.Current.CancellationToken);
+
+        // A second menu event must not start another request flow.
+        view.Raise(
+            target => target.VaultHealthCheckRequested += null,
+            EventArgs.Empty);
+
+        // Close admission. Quiescence must cancel and then await the tracked assessment.
+        Task quiescence = presenter.QuiesceAsync();
+
+        await healthSource.CancellationObserved.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        Assert.True(assessmentToken.IsCancellationRequested);
+        Assert.False(quiescence.IsCompleted);
+        Assert.Equal(1, healthSource.AssessmentCount);
+
+        workspaceManager.Verify(
+            manager => manager.QuiesceAsync(),
+            Times.Never);
+
+        // Allow the cancelled source to unwind; only then may workspace quiescence complete.
+        healthSource.ReleaseAssessment();
+
+        await Task.WhenAll(
+            operationCompleted.Task,
+            quiescence).WaitAsync(
+                TimeSpan.FromSeconds(5),
+                TestContext.Current.CancellationToken);
+
+        workspaceManager.Verify(
+            manager => manager.QuiesceAsync(),
+            Times.Once);
+
+        view.Verify(
+            target => target.ShowVaultOperationProgressDialogAsync(
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<long>(),
+                It.IsAny<Func<Task>>(),
+                DeskVault.UI.Views.VaultOperationProgressPresentationMode.HealthAssessment),
+            Times.Once);
+
+        presenter.ResumeAfterQuiescence();
+        view.Verify(
+            target => target.ShowVaultHealthResults(
+                It.IsAny<VaultHealthResultsViewData>(),
+                It.IsAny<long>()),
+            Times.Never);
+    }
+
+    /// <summary>
+    /// Verifies locked and unavailable session notifications cancel an active health assessment immediately.
+    /// </summary>
+    [Theory]
+    [InlineData(ApplicationSecuritySessionState.Locked, 1L)]
+    [InlineData(ApplicationSecuritySessionState.Unavailable, 1L)]
+    public async Task OnApplicationSecuritySessionStateChanged_WhenSessionIsRevoked_CancelsHealthAssessment(
+        ApplicationSecuritySessionState revokedState,
+        long revokedRevision)
+    {
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var securitySession = new Mock<IApplicationSecuritySession>();
+        var healthSource = new BlockingVaultHealthCheckSource();
+        var operationCompleted = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        ApplicationSecuritySessionSnapshot currentSnapshot =
+            new(ApplicationSecuritySessionState.Authenticated, 0);
+
+        securitySession
+            .SetupGet(session => session.CurrentSnapshot)
+            .Returns(() => currentSnapshot);
+
+        ConfigureVaultHealthRequestFlow(view, operationCompleted);
+
+        AssessVaultHealthHandler healthHandler =
+            MainFormDialogTests.CreateAssessVaultHealthHandler(
+                securitySession.Object,
+                [healthSource]);
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            applicationSecuritySession: securitySession,
+            assessVaultHealthHandler: healthHandler);
+
+        view.Raise(
+            target => target.VaultHealthCheckRequested += null,
+            EventArgs.Empty);
+
+        CancellationToken assessmentToken =
+            await healthSource.AssessmentStarted.WaitAsync(
+                TimeSpan.FromSeconds(5),
+                TestContext.Current.CancellationToken);
+
+        // Revoke the originating session while its health source is still active.
+        currentSnapshot = new ApplicationSecuritySessionSnapshot(
+            revokedState,
+            revokedRevision);
+
+        securitySession.Raise(
+            session => session.StateChanged += null,
+            currentSnapshot);
+
+        await healthSource.CancellationObserved.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        Assert.True(assessmentToken.IsCancellationRequested);
+
+        healthSource.ReleaseAssessment();
+
+        await operationCompleted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        view.Verify(
+            target => target.ShowError(
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<long>()),
+            Times.Never);
+        view.Verify(
+            target => target.ShowVaultHealthResults(
+                It.IsAny<VaultHealthResultsViewData>(),
+                It.IsAny<long>()),
+            Times.Never);
+    }
+
+    /// <summary>
+    /// Verifies Presenter disposal requests cancellation of an active health assessment.
+    /// </summary>
+    [Fact]
+    public async Task Dispose_WhenHealthAssessmentIsActive_CancelsTheAssessment()
+    {
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var securitySession = new Mock<IApplicationSecuritySession>();
+        var healthSource = new BlockingVaultHealthCheckSource();
+        var operationCompleted = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        securitySession
+            .SetupGet(session => session.CurrentSnapshot)
+            .Returns(new ApplicationSecuritySessionSnapshot(
+                ApplicationSecuritySessionState.Authenticated,
+                0));
+
+        ConfigureVaultHealthRequestFlow(view, operationCompleted);
+
+        AssessVaultHealthHandler healthHandler =
+            MainFormDialogTests.CreateAssessVaultHealthHandler(
+                securitySession.Object,
+                [healthSource]);
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            applicationSecuritySession: securitySession,
+            assessVaultHealthHandler: healthHandler);
+
+        view.Raise(
+            target => target.VaultHealthCheckRequested += null,
+            EventArgs.Empty);
+
+        CancellationToken assessmentToken =
+            await healthSource.AssessmentStarted.WaitAsync(
+                TimeSpan.FromSeconds(5),
+                TestContext.Current.CancellationToken);
+
+        presenter.Dispose();
+
+        await healthSource.CancellationObserved.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        Assert.True(assessmentToken.IsCancellationRequested);
+
+        healthSource.ReleaseAssessment();
+
+        await operationCompleted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+        view.Verify(
+            target => target.ShowVaultHealthResults(
+                It.IsAny<VaultHealthResultsViewData>(),
+                It.IsAny<long>()),
+            Times.Never);
+    }
+
+    /// <summary>
     /// Verifies that the backup request event selects a destination and invokes
     /// the Application backup workflow exactly once.
     /// </summary>
@@ -8543,7 +8788,8 @@ public sealed class MainFormPresenterTests
                 It.IsAny<string>(),
                 It.IsAny<string>(),
                 It.IsAny<long>(),
-                It.IsAny<Func<Task>>()),
+                It.IsAny<Func<Task>>(),
+                DeskVault.UI.Views.VaultOperationProgressPresentationMode.StandardVaultOperation),
             Times.Never);
 
         backupService.VerifyNoOtherCalls();
@@ -8594,7 +8840,8 @@ public sealed class MainFormPresenterTests
                 It.IsAny<string>(),
                 It.IsAny<string>(),
                 It.IsAny<long>(),
-                It.IsAny<Func<Task>>()),
+                It.IsAny<Func<Task>>(),
+                DeskVault.UI.Views.VaultOperationProgressPresentationMode.StandardVaultOperation),
             Times.Never);
     }
 
@@ -8784,12 +9031,7 @@ public sealed class MainFormPresenterTests
         restoreService.VerifyNoOtherCalls();
     }
 
-    /// <summary>
-    /// Configures the mocked main view to execute the operation supplied to
-    /// its progress dialog and signal completion after the request has drained.
-    /// </summary>
-    /// <param name="view">The mocked view used by the presenter.</param>
-    /// <param name="requestCompleted">The signal completed by request cleanup.</param>
+
     /// <summary>
     /// Verifies that package files and legacy manifest selections are forwarded
     /// unchanged through the authenticated restore request flow.
@@ -8856,6 +9098,12 @@ public sealed class MainFormPresenterTests
                 It.IsAny<IProgress<RestoreVaultProgress>>()),
             Times.Once);
     }
+    /// <summary>
+    /// Configures the mocked main view to execute the operation supplied to
+    /// its progress dialog and signal completion after the request has drained.
+    /// </summary>
+    /// <param name="view">The mocked view used by the presenter.</param>
+    /// <param name="requestCompleted">The signal completed by request cleanup.</param>
     private static void ConfigureVaultRequestFlow(
         Mock<IMainFormView> view,
         TaskCompletionSource<bool> requestCompleted)
@@ -8869,14 +9117,17 @@ public sealed class MainFormPresenterTests
                 It.IsAny<string>(),
                 It.IsAny<string>(),
                 It.IsAny<long>(),
-                It.IsAny<Func<Task>>()))
+                It.IsAny<Func<Task>>(),
+                DeskVault.UI.Views.VaultOperationProgressPresentationMode.StandardVaultOperation))
             .Returns((
                 string _,
                 string _,
                 string _,
                 string _,
                 long _,
-                Func<Task> operation) => operation());
+                Func<Task> operation,
+                DeskVault.UI.Views.VaultOperationProgressPresentationMode _) =>
+                    operation());
 
         view.Setup(target => target.SetVaultOperationCancellationState(
                 false,
@@ -8885,8 +9136,829 @@ public sealed class MainFormPresenterTests
     }
 
     /// <summary>
+    /// Verifies all registered health sources update the shared progress dialog
+    /// in deterministic order without introducing determinate progress values.
+    /// </summary>
+    [Fact]
+    public async Task VaultHealthCheckRequested_WhenAllSourcesAreRegistered_ReportsOrderedIndeterminateStages()
+    {
+        // Arrange
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var securitySession = new Mock<IApplicationSecuritySession>();
+        var operationCompleted = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var reportedProgress =
+            new List<(string Message, string? CheckName, bool IsFinalizing)>();
+
+        securitySession
+            .SetupGet(session => session.CurrentSnapshot)
+            .Returns(new ApplicationSecuritySessionSnapshot(
+                ApplicationSecuritySessionState.Authenticated,
+                0));
+
+        view
+            .Setup(target => target.UpdateVaultHealthAssessmentProgress(
+                It.IsAny<string>(),
+                It.IsAny<string?>(),
+                It.IsAny<bool>()))
+            .Callback<string, string?, bool>(
+                (message, checkName, isFinalizing) =>
+                    reportedProgress.Add((message, checkName, isFinalizing)));
+
+        ConfigureVaultHealthRequestFlow(view, operationCompleted);
+
+        IVaultHealthCheckSource[] healthSources =
+        [
+            CreateCompletedVaultHealthCheckSource(
+                VaultHealthSourceId.DatabaseIntegrity),
+            CreateCompletedVaultHealthCheckSource(
+                VaultHealthSourceId.MigrationLifecycle),
+            CreateCompletedVaultHealthCheckSource(
+                VaultHealthSourceId.RestoreLifecycle)
+        ];
+
+        AssessVaultHealthHandler healthHandler =
+            MainFormDialogTests.CreateAssessVaultHealthHandler(
+                securitySession.Object,
+                healthSources);
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            applicationSecuritySession: securitySession,
+            assessVaultHealthHandler: healthHandler);
+
+        string[] expectedMessages =
+        [
+            UiMessages.VaultHealthDatabaseIntegrityStatus,
+            UiMessages.VaultHealthDocumentArtifactReconciliationStatus,
+            UiMessages.VaultHealthMigrationLifecycleStatus,
+            UiMessages.VaultHealthRestoreLifecycleStatus,
+            UiMessages.VaultHealthFinalizingAssessmentStatus
+        ];
+
+        // Act
+        view.Raise(
+            target => target.VaultHealthCheckRequested += null,
+            EventArgs.Empty);
+
+        await operationCompleted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.Equal(
+            expectedMessages,
+            reportedProgress.Select(static update => update.Message));
+
+        Assert.Equal(
+            [
+                UiMessages.VaultHealthSourceDatabaseIntegrity,
+                UiMessages.VaultHealthSourceDocumentArtifactReconciliation,
+                UiMessages.VaultHealthSourceMigrationLifecycle,
+                UiMessages.VaultHealthSourceRestoreLifecycle,
+                null
+            ],
+            reportedProgress.Select(static update => update.CheckName));
+
+        Assert.Equal(
+            [false, false, false, false, true],
+            reportedProgress.Select(static update => update.IsFinalizing));
+
+        // The four source stages remain cancellable; synchronous finalization does not.
+        view.Verify(
+            target => target.SetVaultOperationCancellationState(true, true),
+            Times.Exactly(expectedMessages.Length - 1));
+
+        // One non-cancellable state is established before the dialog starts and
+        // another is reported by the finalization stage.
+        view.Verify(
+            target => target.SetVaultOperationCancellationState(true, false),
+            Times.AtLeast(2));
+    }
+
+    /// <summary>
+    /// Verifies finalization disables cancellation synchronously, even while
+    /// its visual progress update is waiting for UI-thread dispatch.
+    /// </summary>
+    [Fact]
+    public async Task CancelVaultOperationRequested_WhenFinalizationProgressAwaitsUiDispatch_CannotCancelAssessment()
+    {
+        // Arrange
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var securitySession = new Mock<IApplicationSecuritySession>();
+        var databaseSource = new BlockingVaultHealthCheckSource();
+
+        var operationCompleted = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // The progress delegate can finish before the Presenter continuation
+        // reaches results presentation. Observe that later lifecycle boundary
+        // independently rather than relying on operationCompleted.
+        var resultsDialogDisplayed = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        int resultsDialogInvocationCount = 0;
+
+        var finalizationDispatchStarted = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var allowFinalizationDispatch = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        int progressDispatchCount = 0;
+
+        securitySession
+            .SetupGet(session => session.CurrentSnapshot)
+            .Returns(new ApplicationSecuritySessionSnapshot(
+                ApplicationSecuritySessionState.Authenticated,
+                0));
+
+        ConfigureVaultHealthRequestFlow(view, operationCompleted);
+
+        view.Setup(target => target.ShowVaultHealthResults(
+                It.IsAny<VaultHealthResultsViewData>(),
+                It.IsAny<long>()))
+            .Returns((VaultHealthResultsViewData _, long _) =>
+            {
+                Interlocked.Increment(ref resultsDialogInvocationCount);
+                resultsDialogDisplayed.TrySetResult(true);
+                return false;
+            });
+
+        AssessVaultHealthHandler healthHandler =
+            MainFormDialogTests.CreateAssessVaultHealthHandler(
+                securitySession.Object,
+                [
+                    databaseSource,
+                    CreateCompletedVaultHealthCheckSource(
+                        VaultHealthSourceId.MigrationLifecycle),
+                    CreateCompletedVaultHealthCheckSource(
+                        VaultHealthSourceId.RestoreLifecycle)
+                ]);
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            applicationSecuritySession: securitySession,
+            postToUi: action =>
+            {
+                int dispatchNumber =
+                    Interlocked.Increment(ref progressDispatchCount);
+
+                // The five actual notifications are:
+                // database, reconciliation, migration, restore, finalization.
+                // Hold only finalization before its UI action can run.
+                if (dispatchNumber == 5)
+                {
+                    finalizationDispatchStarted.TrySetResult(true);
+
+                    allowFinalizationDispatch.Task.GetAwaiter().GetResult();
+                }
+
+                action();
+            },
+            assessVaultHealthHandler: healthHandler);
+
+        // Act: begin the assessment and release its database source.
+        view.Raise(
+            target => target.VaultHealthCheckRequested += null,
+            EventArgs.Empty);
+
+        CancellationToken assessmentToken =
+            await databaseSource.AssessmentStarted.WaitAsync(
+                TimeSpan.FromSeconds(5),
+                TestContext.Current.CancellationToken);
+
+        databaseSource.ReleaseAssessment();
+
+        // Wait until Application finalization has been reported but its
+        // corresponding UI-thread update is still deliberately blocked.
+        await finalizationDispatchStarted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(assessmentToken.IsCancellationRequested);
+
+        // A Cancel click during this interval must already be rejected.
+        view.Raise(
+            target => target.CancelVaultOperationRequested += null,
+            EventArgs.Empty);
+
+        Assert.False(assessmentToken.IsCancellationRequested);
+
+        // Allow the finalization UI update and the operation to unwind.
+        allowFinalizationDispatch.TrySetResult(true);
+
+        await operationCompleted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        // The progress operation's completion signal is raised before the
+        // Presenter continuation necessarily reaches results presentation.
+        await resultsDialogDisplayed.Task.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.False(assessmentToken.IsCancellationRequested);
+        Assert.Equal(
+            1,
+            Volatile.Read(ref resultsDialogInvocationCount));
+    }
+
+    /// <summary>
+    /// Verifies progress omits stages belonging to optional sources that are
+    /// not registered with the Application health assessment.
+    /// </summary>
+    [Fact]
+    public async Task VaultHealthCheckRequested_WhenOptionalSourcesAreNotRegistered_SkipsTheirStages()
+    {
+        // Arrange
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var securitySession = new Mock<IApplicationSecuritySession>();
+        var operationCompleted = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var reportedProgress =
+            new List<(string Message, string? CheckName, bool IsFinalizing)>();
+
+        securitySession
+            .SetupGet(session => session.CurrentSnapshot)
+            .Returns(new ApplicationSecuritySessionSnapshot(
+                ApplicationSecuritySessionState.Authenticated,
+                0));
+
+        view
+            .Setup(target => target.UpdateVaultHealthAssessmentProgress(
+                It.IsAny<string>(),
+                It.IsAny<string?>(),
+                It.IsAny<bool>()))
+            .Callback<string, string?, bool>(
+                (message, checkName, isFinalizing) =>
+                    reportedProgress.Add((message, checkName, isFinalizing)));
+
+        ConfigureVaultHealthRequestFlow(view, operationCompleted);
+
+        AssessVaultHealthHandler healthHandler =
+            MainFormDialogTests.CreateAssessVaultHealthHandler(
+                securitySession.Object,
+                [
+                    CreateCompletedVaultHealthCheckSource(
+                        VaultHealthSourceId.DatabaseIntegrity)
+                ]);
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            applicationSecuritySession: securitySession,
+            assessVaultHealthHandler: healthHandler);
+
+        string[] expectedMessages =
+        [
+            UiMessages.VaultHealthDatabaseIntegrityStatus,
+            UiMessages.VaultHealthDocumentArtifactReconciliationStatus,
+            UiMessages.VaultHealthFinalizingAssessmentStatus
+        ];
+
+        // Act
+        view.Raise(
+            target => target.VaultHealthCheckRequested += null,
+            EventArgs.Empty);
+
+        await operationCompleted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.Equal(
+            expectedMessages,
+            reportedProgress.Select(static update => update.Message));
+
+        Assert.Equal(
+            [
+                UiMessages.VaultHealthSourceDatabaseIntegrity,
+                UiMessages.VaultHealthSourceDocumentArtifactReconciliation,
+                null
+            ],
+            reportedProgress.Select(static update => update.CheckName));
+
+        Assert.Equal(
+            [false, false, true],
+            reportedProgress.Select(static update => update.IsFinalizing));
+
+        view.Verify(
+            target => target.SetVaultOperationCancellationState(true, true),
+            Times.Exactly(2));
+
+        view.Verify(
+            target => target.SetVaultOperationCancellationState(true, false),
+            Times.AtLeast(2));
+    }
+
+    /// <summary>
+    /// Verifies the shared Cancel action cancels the health assessment
+    /// when its current Application stage permits cancellation.
+    /// </summary>
+    [Fact]
+    public async Task CancelVaultOperationRequested_WhenHealthAssessmentAllowsCancellation_CancelsAssessment()
+    {
+        // Arrange
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var securitySession = new Mock<IApplicationSecuritySession>();
+        var healthSource = new CancellableVaultHealthProgressSource();
+        var operationCompleted = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        securitySession
+            .SetupGet(session => session.CurrentSnapshot)
+            .Returns(new ApplicationSecuritySessionSnapshot(
+                ApplicationSecuritySessionState.Authenticated,
+                0));
+
+        ConfigureVaultHealthRequestFlow(view, operationCompleted);
+
+        AssessVaultHealthHandler healthHandler =
+            MainFormDialogTests.CreateAssessVaultHealthHandler(
+                securitySession.Object,
+                [healthSource]);
+
+        using MainFormPresenter presenter = CreatePresenter(
+            view,
+            searchStore,
+            applicationSecuritySession: securitySession,
+            assessVaultHealthHandler: healthHandler);
+
+        // Act: start the assessment and wait for its database source to start.
+        view.Raise(
+            target => target.VaultHealthCheckRequested += null,
+            EventArgs.Empty);
+
+        CancellationToken assessmentToken =
+            await healthSource.AssessmentStarted.WaitAsync(
+                TimeSpan.FromSeconds(5),
+                TestContext.Current.CancellationToken);
+
+        // The Application stage must have enabled the shared Cancel action.
+        view.Verify(
+            target => target.SetVaultOperationCancellationState(true, true),
+            Times.Once);
+
+        view.Raise(
+            target => target.CancelVaultOperationRequested += null,
+            EventArgs.Empty);
+
+        await healthSource.CancellationObserved.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        // Assert cancellation reached the registered Application health source.
+        Assert.True(assessmentToken.IsCancellationRequested);
+
+        await operationCompleted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        view.Verify(
+            target => target.UpdateVaultHealthAssessmentProgress(
+                UiMessages.VaultHealthDatabaseIntegrityStatus,
+                UiMessages.VaultHealthSourceDatabaseIntegrity,
+                false),
+            Times.Once);
+
+        view.Verify(
+            target => target.ShowError(
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<long>()),
+            Times.Never);
+        view.Verify(
+            target => target.ShowVaultHealthResults(
+                It.IsAny<VaultHealthResultsViewData>(),
+                It.IsAny<long>()),
+            Times.Never);
+    }
+
+    /// <summary>
+    /// Creates a strict health-source mock that completes without findings.
+    /// </summary>
+    /// <param name="sourceId">The health-source identity exercised by the test.</param>
+    /// <returns>A source that reports the requested identity and completed result.</returns>
+    private static IVaultHealthCheckSource CreateCompletedVaultHealthCheckSource(
+        VaultHealthSourceId sourceId)
+    {
+        var source = new Mock<IVaultHealthCheckSource>(MockBehavior.Strict);
+
+        source
+            .SetupGet(healthSource => healthSource.SourceId)
+            .Returns(sourceId);
+
+        // Keep the result empty so the test isolates progress-reporting behavior.
+        source
+            .Setup(healthSource => healthSource.AssessAsync(
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+                new VaultHealthSourceResult(
+                    sourceId,
+                    VaultHealthSourceCompletion.Completed,
+                    []));
+
+        return source.Object;
+    }
+
+    /// <summary>
+    /// Provides a cancellable source that signals when assessment begins
+    /// and when the supplied cancellation token is observed.
+    /// </summary>
+    private sealed class CancellableVaultHealthProgressSource : IVaultHealthCheckSource
+    {
+        /// <summary>
+        /// Signals the cancellation token received by the active assessment.
+        /// </summary>
+        private readonly TaskCompletionSource<CancellationToken> _assessmentStarted =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>
+        /// Signals that cancellation reached the active source assessment.
+        /// </summary>
+        private readonly TaskCompletionSource<bool> _cancellationObserved =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>
+        /// Gets the stable identity of the database-integrity source.
+        /// </summary>
+        public VaultHealthSourceId SourceId =>
+            VaultHealthSourceId.DatabaseIntegrity;
+
+        /// <summary>
+        /// Gets the task that completes when the source receives its cancellation token.
+        /// </summary>
+        public Task<CancellationToken> AssessmentStarted =>
+            _assessmentStarted.Task;
+
+        /// <summary>
+        /// Gets the task that completes when source cancellation is observed.
+        /// </summary>
+        public Task CancellationObserved =>
+            _cancellationObserved.Task;
+
+        /// <summary>
+        /// Holds the source operation until cancellation is requested.
+        /// </summary>
+        /// <param name="cancellationToken">The cancellation token supplied by the Application handler.</param>
+        /// <returns>A completed source result if the operation is not cancelled.</returns>
+        /// <exception cref="OperationCanceledException">The assessment was cancelled.</exception>
+        public async Task<VaultHealthSourceResult> AssessAsync(
+            CancellationToken cancellationToken = default)
+        {
+            _assessmentStarted.TrySetResult(cancellationToken);
+
+            try
+            {
+                await Task.Delay(
+                    Timeout.InfiniteTimeSpan,
+                    cancellationToken);
+
+                return new VaultHealthSourceResult(
+                    SourceId,
+                    VaultHealthSourceCompletion.Completed,
+                    []);
+            }
+            catch (OperationCanceledException)
+            {
+                _cancellationObserved.TrySetResult(true);
+                throw;
+            }
+        }
+    }
+
+
+    /// <summary>
+    /// Verifies Check again starts a fresh assessment only after the previous
+    /// results presentation has returned and the next progress cycle is admitted.
+    /// </summary>
+    [Fact]
+    public async Task VaultHealthCheckRequested_WhenResultsRequestCheckAgain_RunsFreshAssessmentAfterResultsClose()
+    {
+        // Arrange
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var securitySession = new Mock<IApplicationSecuritySession>();
+
+        securitySession
+            .SetupGet(session => session.CurrentSnapshot)
+            .Returns(new ApplicationSecuritySessionSnapshot(
+                ApplicationSecuritySessionState.Authenticated,
+                0));
+
+        int sourceAssessmentCount = 0;
+        int progressDialogCount = 0;
+        int resultsDialogCount = 0;
+        int secondResultsReturned = 0;
+
+        var requestCompleted =
+            new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+
+
+
+        view.Setup(target => target.ShowVaultOperationProgressDialogAsync(
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<long>(),
+                It.IsAny<Func<Task>>(),
+                DeskVault.UI.Views.VaultOperationProgressPresentationMode.HealthAssessment))
+            .Returns((
+                string _,
+                string _,
+                string _,
+                string _,
+                long _,
+                Func<Task> operation,
+                DeskVault.UI.Views.VaultOperationProgressPresentationMode _) =>
+            {
+                int currentProgressDialog =
+                    Interlocked.Increment(ref progressDialogCount);
+
+                // The second assessment must not start until the first result
+                // dialog has returned and selected Check again.
+                if (currentProgressDialog == 2)
+                {
+                    Assert.Equal(1, Volatile.Read(ref resultsDialogCount));
+                }
+
+                return operation();
+            });
+
+        view.Setup(target => target.ShowVaultHealthResults(
+                It.IsAny<VaultHealthResultsViewData>(),
+                It.IsAny<long>()))
+            .Returns((
+                VaultHealthResultsViewData viewModel,
+                long expectedSessionRevision) =>
+            {
+                Assert.Equal(0, expectedSessionRevision);
+
+                int currentResultsDialog =
+                    Interlocked.Increment(ref resultsDialogCount);
+
+                if (currentResultsDialog == 2)
+                {
+                    Volatile.Write(ref secondResultsReturned, 1);
+                }
+
+                return currentResultsDialog == 1;
+            });
+
+        var healthSource =
+            new Mock<IVaultHealthCheckSource>(MockBehavior.Strict);
+
+        healthSource
+            .SetupGet(source => source.SourceId)
+            .Returns(VaultHealthSourceId.DatabaseIntegrity);
+
+        healthSource
+            .Setup(source => source.AssessAsync(
+                It.IsAny<CancellationToken>()))
+            .Returns((CancellationToken cancellationToken) =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Interlocked.Increment(ref sourceAssessmentCount);
+
+                return Task.FromResult(
+                    new VaultHealthSourceResult(
+                        VaultHealthSourceId.DatabaseIntegrity,
+                        VaultHealthSourceCompletion.Completed,
+                        []));
+            });
+
+        AssessVaultHealthHandler healthHandler =
+            MainFormDialogTests.CreateAssessVaultHealthHandler(
+                securitySession.Object,
+                [healthSource.Object]);
+
+        using MainFormPresenter presenter =
+            CreatePresenter(
+                view,
+                searchStore,
+                applicationSecuritySession: securitySession,
+                assessVaultHealthHandler: healthHandler,
+                postToUi: action =>
+                {
+                    action();
+
+                    // Complete only after the final UI dispatch following the
+                    // second results dialog's non-retry response.
+                    if (Volatile.Read(ref secondResultsReturned) == 1)
+                    {
+                        requestCompleted.TrySetResult(true);
+                    }
+                });
+
+        // Act
+        view.Raise(
+            target => target.VaultHealthCheckRequested += null,
+            EventArgs.Empty);
+
+        await requestCompleted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.Equal(2, Volatile.Read(ref sourceAssessmentCount));
+        Assert.Equal(2, Volatile.Read(ref progressDialogCount));
+        Assert.Equal(2, Volatile.Read(ref resultsDialogCount));
+
+        view.Verify(
+            target => target.ShowVaultOperationProgressDialogAsync(
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<long>(),
+                It.IsAny<Func<Task>>(),
+                DeskVault.UI.Views.VaultOperationProgressPresentationMode.HealthAssessment),
+            Times.Exactly(2));
+
+        view.Verify(
+            target => target.ShowVaultHealthResults(
+                It.IsAny<VaultHealthResultsViewData>(),
+                0),
+            Times.Exactly(2));
+    }
+
+    /// <summary>
+    /// Configures the mocked main view to execute a health assessment and signal
+    /// when the supplied progress-operation delegate has fully unwound.
+    /// </summary>
+    /// <param name="view">The mocked main view used by the Presenter.</param>
+    /// <param name="operationCompleted">Signals completion of the progress-operation delegate.</param>
+    private static void ConfigureVaultHealthRequestFlow(
+        Mock<IMainFormView> view,
+        TaskCompletionSource<bool> operationCompleted)
+    {
+        ArgumentNullException.ThrowIfNull(view);
+        ArgumentNullException.ThrowIfNull(operationCompleted);
+
+        view.Setup(target => target.PostToUi(It.IsAny<Action>()))
+            .Callback<Action>(action => action());
+
+        view.Setup(target => target.ShowVaultOperationProgressDialogAsync(
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<long>(),
+                It.IsAny<Func<Task>>(),
+                DeskVault.UI.Views.VaultOperationProgressPresentationMode.HealthAssessment))
+            .Returns((
+                string _,
+                string _,
+                string _,
+                string _,
+                long _,
+                Func<Task> operation,
+                DeskVault.UI.Views.VaultOperationProgressPresentationMode _) =>
+                    ExecuteVaultHealthOperationAsync(
+                        operation,
+                        operationCompleted));
+    }
+
+    /// <summary>
+    /// Executes a health progress operation and signals only after its delegate has unwound.
+    /// </summary>
+    /// <param name="operation">The progress-dialog operation delegate.</param>
+    /// <param name="operationCompleted">Signals normal or cancelled operation completion.</param>
+    /// <returns>A task representing the operation delegate.</returns>
+    private static async Task ExecuteVaultHealthOperationAsync(
+        Func<Task> operation,
+        TaskCompletionSource<bool> operationCompleted)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        ArgumentNullException.ThrowIfNull(operationCompleted);
+
+        try
+        {
+            await operation();
+        }
+        catch (OperationCanceledException)
+        {
+            operationCompleted.TrySetResult(true);
+            throw;
+        }
+        catch (Exception exception)
+        {
+            operationCompleted.TrySetException(exception);
+            throw;
+        }
+
+        operationCompleted.TrySetResult(true);
+    }
+
+    /// <summary>
+    /// Provides a deterministic health source that remains active until a test releases it.
+    /// </summary>
+    private sealed class BlockingVaultHealthCheckSource : IVaultHealthCheckSource
+    {
+        /// <summary>
+        /// Signals when the source begins its assessment and exposes the received cancellation token.
+        /// </summary>
+        private readonly TaskCompletionSource<CancellationToken> _assessmentStarted =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>
+        /// Signals when the assessment cancellation token is requested.
+        /// </summary>
+        private readonly TaskCompletionSource<bool> _cancellationObserved =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>
+        /// Holds source completion until the test explicitly releases the assessment.
+        /// </summary>
+        private readonly TaskCompletionSource<bool> _releaseAssessment =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>
+        /// Counts the assessment invocations received by this source.
+        /// </summary>
+        private int _assessmentCount;
+
+        /// <summary>Gets the stable database-integrity source identity.</summary>
+        public VaultHealthSourceId SourceId => VaultHealthSourceId.DatabaseIntegrity;
+
+        /// <summary>Gets the task signalled when source assessment begins.</summary>
+        public Task<CancellationToken> AssessmentStarted => _assessmentStarted.Task;
+
+        /// <summary>Gets the task signalled when cancellation is observed.</summary>
+        public Task CancellationObserved => _cancellationObserved.Task;
+
+        /// <summary>Gets the number of assessment invocations.</summary>
+        public int AssessmentCount => Volatile.Read(ref _assessmentCount);
+
+        /// <inheritdoc />
+        public async Task<VaultHealthSourceResult> AssessAsync(
+            CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _assessmentCount);
+
+            using CancellationTokenRegistration registration =
+                cancellationToken.Register(
+                    () => _cancellationObserved.TrySetResult(true));
+
+            _assessmentStarted.TrySetResult(cancellationToken);
+
+            // Deliberately hold the operation open after cancellation is requested.
+            // This allows quiescence tests to prove that cleanup is actually drained.
+            await _releaseAssessment.Task;
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            return new VaultHealthSourceResult(
+                VaultHealthSourceId.DatabaseIntegrity,
+                VaultHealthSourceCompletion.Completed,
+                []);
+        }
+
+        /// <summary>
+        /// Releases the assessment so its cancellation or completion can unwind.
+        /// </summary>
+        public void ReleaseAssessment()
+        {
+            _releaseAssessment.TrySetResult(true);
+        }
+    }
+
+    /// <summary>
     /// Creates a MainFormPresenter using the supplied mocks and optional test-specific service overrides.
     /// </summary>
+    /// <param name="view">The mocked main-form view.</param>
+    /// <param name="searchStore">The mocked document-search store.</param>
+    /// <param name="repository">The optional document repository mock.</param>
+    /// <param name="documentReader">The optional encrypted document reader mock.</param>
+    /// <param name="hashService">The optional document hash service mock.</param>
+    /// <param name="importValidator">The optional import validator mock.</param>
+    /// <param name="storageService">The optional document storage service mock.</param>
+    /// <param name="processingService">The optional document-processing service mock.</param>
+    /// <param name="documentTextExtractorResolver">The optional document text extractor resolver.</param>
+    /// <param name="workspacePresentationManager">The optional workspace presentation manager mock.</param>
+    /// <param name="workspaceRepository">The optional workspace repository mock.</param>
+    /// <param name="activeWorkspaceRegistry">The optional active-workspace registry mock.</param>
+    /// <param name="logger">The optional Presenter logger.</param>
+    /// <param name="applicationSecuritySession">The optional authoritative security-session mock.</param>
+    /// <param name="postToUi">An optional callback that controls UI-dispatch execution in tests.</param>
+    /// <param name="vaultBackupPackageService">The optional Application backup-package service mock.</param>
+    /// <param name="vaultRestoreService">The optional Application vault-restore service mock.</param>
+    /// <param name="startupCoordinator">The optional startup coordinator used by restore tests.</param>
+    /// <param name="assessVaultHealthHandler">An optional isolated health handler used by health lifecycle tests.</param>
+    /// <returns>A Presenter configured with isolated Application and UI dependencies.</returns>
     private static MainFormPresenter CreatePresenter(
         Mock<IMainFormView> view,
         Mock<IDocumentSearchStore> searchStore,
@@ -8905,7 +9977,8 @@ public sealed class MainFormPresenterTests
         Action<Action>? postToUi = null,
         Mock<IVaultBackupPackageService>? vaultBackupPackageService = null,
         Mock<IVaultRestoreService>? vaultRestoreService = null,
-        DeskVaultStartupCoordinator? startupCoordinator = null)
+        DeskVaultStartupCoordinator? startupCoordinator = null,
+        AssessVaultHealthHandler? assessVaultHealthHandler = null)
     {
         // Preserve caller-configured mock behavior. Defaults apply only to a helper-created mock.
         if (vaultBackupPackageService is null)
@@ -9078,6 +10151,8 @@ public sealed class MainFormPresenterTests
             view.Object,
             new CreateVaultBackupPackageHandler(vaultBackupPackageService.Object),
             new RestoreVaultHandler(vaultRestoreService.Object),
+            assessVaultHealthHandler ?? MainFormDialogTests.CreateAssessVaultHealthHandler(
+                applicationSecuritySession.Object),
             startupCoordinator,
             importDocumentHandler,
             removeDocumentHandler,

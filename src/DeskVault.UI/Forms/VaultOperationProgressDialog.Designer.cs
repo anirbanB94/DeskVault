@@ -13,6 +13,10 @@ partial class VaultOperationProgressDialog
     private Label descriptionLabel;
     private Label stageLabel;
     private Label documentProgressLabel;
+    private Label healthCheckHeadingLabel;
+    private ListView healthCheckListView;
+    private ColumnHeader healthCheckNameColumnHeader;
+    private ColumnHeader healthCheckStatusColumnHeader;
     private ProgressBar operationProgressBar;
     private Panel footerPanel;
     private Button cancelButton;
@@ -44,6 +48,10 @@ partial class VaultOperationProgressDialog
         descriptionLabel = new Label();
         stageLabel = new Label();
         documentProgressLabel = new Label();
+        healthCheckHeadingLabel = new Label();
+        healthCheckListView = new ListView();
+        healthCheckNameColumnHeader = new ColumnHeader();
+        healthCheckStatusColumnHeader = new ColumnHeader();
         operationProgressBar = new ProgressBar();
         footerPanel = new Panel();
         cancelButton = new Button();
@@ -78,6 +86,45 @@ partial class VaultOperationProgressDialog
         descriptionLabel.TextAlign = ContentAlignment.TopLeft;
         descriptionLabel.UseMnemonic = false;
 
+        //
+        // healthCheckHeadingLabel
+        //
+        healthCheckHeadingLabel.AutoSize = false;
+        healthCheckHeadingLabel.Font = new Font("Segoe UI", 10F, FontStyle.Bold);
+        healthCheckHeadingLabel.Location = new Point(42, 184);
+        healthCheckHeadingLabel.Name = "healthCheckHeadingLabel";
+        healthCheckHeadingLabel.Size = new Size(816, 24);
+        healthCheckHeadingLabel.TabIndex = 6;
+        healthCheckHeadingLabel.Text = UiMessages.VaultHealthProgressChecksHeading;
+        healthCheckHeadingLabel.TextAlign = ContentAlignment.MiddleLeft;
+        healthCheckHeadingLabel.Visible = false;
+
+        //
+        // healthCheckListView
+        //
+        healthCheckNameColumnHeader.Text = UiMessages.VaultHealthProgressCheckColumnHeading;
+        healthCheckNameColumnHeader.Width = 580;
+        healthCheckStatusColumnHeader.Text = UiMessages.VaultHealthProgressStatusColumnHeading;
+        healthCheckStatusColumnHeader.Width = 200;
+
+        healthCheckListView.BorderStyle = BorderStyle.FixedSingle;
+        healthCheckListView.Columns.AddRange(
+            new ColumnHeader[]
+            {
+                healthCheckNameColumnHeader,
+                healthCheckStatusColumnHeader
+            });
+        healthCheckListView.FullRowSelect = false;
+        healthCheckListView.HideSelection = false;
+        healthCheckListView.Location = new Point(42, 212);
+        healthCheckListView.MultiSelect = false;
+        healthCheckListView.Name = "healthCheckListView";
+        healthCheckListView.Size = new Size(816, 164);
+        healthCheckListView.TabIndex = 7;
+        healthCheckListView.UseCompatibleStateImageBehavior = false;
+        healthCheckListView.View = View.Details;
+        healthCheckListView.Visible = false;
+        healthCheckListView.AccessibleName = UiMessages.VaultHealthProgressChecksHeading;
         //
         // stageLabel
         //
@@ -148,6 +195,8 @@ partial class VaultOperationProgressDialog
         ClientSize = new Size(900, 450);
         ControlBox = true;
         Controls.Add(operationProgressBar);
+        Controls.Add(healthCheckListView);
+        Controls.Add(healthCheckHeadingLabel);
         Controls.Add(documentProgressLabel);
         Controls.Add(stageLabel);
         Controls.Add(descriptionLabel);
