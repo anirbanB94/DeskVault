@@ -169,9 +169,42 @@ public sealed class AssessVaultHealthHandler
     /// Thrown when the assessment or one of its required sources is cancelled.
     /// No partial assessment is returned.
     /// </exception>
-    public async Task<VaultHealthAssessment> HandleAsync(
+    public Task<VaultHealthAssessment> HandleAsync(
         AssessVaultHealthQuery query,
         CancellationToken cancellationToken = default)
+    {
+        return HandleAsync(
+            query,
+            progress: null,
+            cancellationToken: cancellationToken);
+    }
+
+    /// <summary>
+    /// Executes the required health sources while reporting each actual
+    /// assessment stage to an optional progress observer.
+    /// </summary>
+    /// <param name="query">The health-assessment request.</param>
+    /// <param name="progress">The optional observer receiving safe stage notifications.</param>
+    /// <param name="cancellationToken">Cancels the assessment and every active source.</param>
+    /// <returns>
+    /// The deterministic aggregate assessment, including any available startup
+    /// observations as a separate collection.
+    /// </returns>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when the query is null.
+    /// </exception>
+    /// <exception cref="UnauthorizedAccessException">
+    /// Thrown when protected access is unavailable or the authenticated session
+    /// revision changes before the assessment can be returned.
+    /// </exception>
+    /// <exception cref="OperationCanceledException">
+    /// Thrown when the assessment or one of its required sources is cancelled.
+    /// No partial assessment is returned.
+    /// </exception>
+    public async Task<VaultHealthAssessment> HandleAsync(
+        AssessVaultHealthQuery query,
+        IProgress<VaultHealthProgress>? progress,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(query);
 
@@ -196,8 +229,11 @@ public sealed class AssessVaultHealthHandler
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+
             if (sourceId == VaultHealthSourceId.DocumentArtifactReconciliation)
             {
+                ReportProgress(progress, sourceId);
+
                 sourceResults.Add(
                     await AssessDocumentArtifactsAsync(
                         cancellationToken).ConfigureAwait(false));
@@ -210,6 +246,8 @@ public sealed class AssessVaultHealthHandler
                     out IVaultHealthCheckSource? source)
                 && source is not null)
             {
+                ReportProgress(progress, sourceId);
+
                 sourceResults.Add(
                     await AssessRegisteredSourceAsync(
                         sourceId,
@@ -225,6 +263,13 @@ public sealed class AssessVaultHealthHandler
                 "The startup-observation reader returned no collection.");
 
         cancellationToken.ThrowIfCancellationRequested();
+
+        // All source checks and process-local startup observations have now been collected.
+        // Synchronous aggregation is the final stage and does not support user cancellation.
+        ReportProgress(
+            progress,
+            VaultHealthProgressStage.FinalizingAssessment,
+            canCancel: false);
 
         VaultHealthAssessment assessment =
             VaultHealthAssessmentAggregator.Aggregate(
@@ -244,6 +289,81 @@ public sealed class AssessVaultHealthHandler
         }
 
         return assessment;
+    }
+
+    /// <summary>
+    /// Resolves and reports the progress stage for a registered source that is
+    /// about to execute. Missing optional sources are never reported.
+    /// </summary>
+    /// <param name="progress">The optional stage-progress observer.</param>
+    /// <param name="sourceId">The registered source whose execution is about to begin.</param>
+    private void ReportProgress(
+        IProgress<VaultHealthProgress>? progress,
+        VaultHealthSourceId sourceId)
+    {
+        if (progress is null)
+        {
+            return;
+        }
+
+        VaultHealthProgressStage stage =
+            sourceId switch
+            {
+                VaultHealthSourceId.DatabaseIntegrity =>
+                    VaultHealthProgressStage.DatabaseIntegrity,
+
+                VaultHealthSourceId.DocumentArtifactReconciliation =>
+                    VaultHealthProgressStage.DocumentArtifactReconciliation,
+
+                VaultHealthSourceId.MigrationLifecycle =>
+                    VaultHealthProgressStage.MigrationLifecycle,
+
+                VaultHealthSourceId.RestoreLifecycle =>
+                    VaultHealthProgressStage.RestoreLifecycle,
+
+                _ => throw new ArgumentOutOfRangeException(
+                    nameof(sourceId),
+                    sourceId,
+                    "The health source does not have a progress-stage mapping.")
+            };
+
+        ReportProgress(
+            progress,
+            stage,
+            canCancel: true);
+    }
+
+    /// <summary>
+    /// Publishes a validated assessment stage without allowing a presentation
+    /// observer failure to change the read-only health assessment outcome.
+    /// </summary>
+    /// <param name="progress">The optional stage-progress observer.</param>
+    /// <param name="stage">The actual assessment stage being entered.</param>
+    /// <param name="canCancel">Whether user-requested cancellation is supported during this stage.</param>
+    private void ReportProgress(
+        IProgress<VaultHealthProgress>? progress,
+        VaultHealthProgressStage stage,
+        bool canCancel)
+    {
+        if (progress is null)
+        {
+            return;
+        }
+
+        try
+        {
+            progress.Report(
+                new VaultHealthProgress(
+                    stage,
+                    canCancel));
+        }
+        catch (Exception observerException)
+        {
+            // Presentation telemetry must never change assessment execution or authority.
+            _logger.LogWarning(
+                "Vault-health progress observer failed. FailureType={FailureType}.",
+                observerException.GetType().Name);
+        }
     }
 
     /// <summary>

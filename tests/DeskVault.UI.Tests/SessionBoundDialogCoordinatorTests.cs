@@ -1,5 +1,3 @@
-using System.Runtime.ExceptionServices;
-using System.Windows.Forms;
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Security.Sessions;
 using DeskVault.UI.Hosting;
@@ -9,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using System.Runtime.ExceptionServices;
 
 namespace DeskVault.UI.Tests;
 
@@ -78,8 +77,12 @@ public sealed class SessionBoundDialogCoordinatorTests
         });
     }
 
-    [Fact]
-    public void ShowDialog_WhenSessionLocksWhileDialogIsOpen_ClosesDialogWithCancelOnUiThread()
+    [Theory]
+    [InlineData(ApplicationSecuritySessionState.Locked, 21L)]
+    [InlineData(ApplicationSecuritySessionState.Unavailable, 21L)]
+    public void ShowDialog_WhenSessionIsRevokedWhileDialogIsOpen_ClosesDialogWithCancelOnUiThread(
+        ApplicationSecuritySessionState revokedState,
+        long revokedRevision)
     {
         RunOnStaThread(() =>
         {
@@ -110,8 +113,8 @@ public sealed class SessionBoundDialogCoordinatorTests
                 transitionTask = Task.Run(() =>
                 {
                     currentSnapshot = new ApplicationSecuritySessionSnapshot(
-                        ApplicationSecuritySessionState.Locked,
-                        revision: 21);
+                        revokedState,
+                        revision: revokedRevision);
 
                     securitySession.Raise(
                         x => x.StateChanged += null,

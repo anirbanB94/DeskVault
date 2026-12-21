@@ -49,6 +49,8 @@ partial class MainForm
     private ToolStripMenuItem backupVaultMenuItem;
     /// <summary>Starts restoration from a selected complete vault backup.</summary>
     private ToolStripMenuItem restoreVaultMenuItem;
+    /// <summary>Starts an on-demand assessment of the current vault health.</summary>
+    private ToolStripMenuItem checkVaultHealthMenuItem;
 
     private ToolStripButton unlockButton;
 
@@ -130,6 +132,7 @@ partial class MainForm
         operationsMenuItem = new ToolStripMenuItem();
         backupVaultMenuItem = new ToolStripMenuItem();
         restoreVaultMenuItem = new ToolStripMenuItem();
+        checkVaultHealthMenuItem = new ToolStripMenuItem();
 
         unlockButton = new ToolStripButton();
         headerPanel.SuspendLayout();
@@ -612,9 +615,9 @@ partial class MainForm
         //
         // operationsMenuItem
         //
-        // Keep the two vault commands together as sibling menu items. Future
+        // Keep vault operations together as sibling menu items. Future
         // application operations can be appended without changing this grouping.
-        operationsMenuItem.DropDownItems.AddRange(new ToolStripItem[] { backupVaultMenuItem, restoreVaultMenuItem });
+        operationsMenuItem.DropDownItems.AddRange(new ToolStripItem[] { backupVaultMenuItem, restoreVaultMenuItem, checkVaultHealthMenuItem });
         operationsMenuItem.Name = "operationsMenuItem";
         operationsMenuItem.Text = UiMessages.OperationsMenu;
         //
@@ -631,6 +634,13 @@ partial class MainForm
         restoreVaultMenuItem.Name = "restoreVaultMenuItem";
         restoreVaultMenuItem.Text = UiMessages.RestoreVaultButton;
         restoreVaultMenuItem.ToolTipText = UiMessages.VaultRestoreButtonToolTip;
+        //
+        // checkVaultHealthMenuItem
+        //
+        checkVaultHealthMenuItem.Enabled = false;
+        checkVaultHealthMenuItem.Name = "checkVaultHealthMenuItem";
+        checkVaultHealthMenuItem.Text = UiMessages.CheckVaultHealthButton;
+        checkVaultHealthMenuItem.ToolTipText = UiMessages.VaultHealthButtonToolTip;
         //
         // statusStrip
         //

@@ -22,6 +22,11 @@ public partial class MainForm : Form, IMainFormView
     /// Provides the application name and version displayed by the form.
     /// </summary>
     private readonly IApplicationInfoService _applicationInfo;
+
+    /// <summary>
+    /// Provides the authoritative security-session snapshot for guarded UI actions.
+    /// </summary>
+    private readonly IApplicationSecuritySession _applicationSecuritySession;
     /// <summary>
     /// Coordinates application operations and updates the main form through its view contract.
     /// </summary>
@@ -139,6 +144,7 @@ public partial class MainForm : Form, IMainFormView
         statusStrip.Renderer = new UnlockActionToolStripRenderer(unlockButton);
 
         _applicationInfo = applicationInfo;
+        _applicationSecuritySession = session;
         _presenter = presenterFactory.Create(this);
         _logger = logger;
         _dialogCoordinator = dialogCoordinator;
@@ -200,6 +206,7 @@ public partial class MainForm : Form, IMainFormView
         unlockButton.Click += OnUnlockButtonClick;
         backupVaultMenuItem.Click += OnVaultBackupButtonClick;
         restoreVaultMenuItem.Click += OnVaultRestoreButtonClick;
+        checkVaultHealthMenuItem.Click += OnVaultHealthCheckButtonClick;
     }
 
     /// <inheritdoc />
@@ -240,6 +247,9 @@ public partial class MainForm : Form, IMainFormView
 
     /// <inheritdoc />
     public event EventHandler? VaultRestoreRequested;
+
+    /// <inheritdoc />
+    public event EventHandler? VaultHealthCheckRequested;
 
     /// <inheritdoc />
     public event EventHandler? CancelVaultOperationRequested;
@@ -451,6 +461,18 @@ public partial class MainForm : Form, IMainFormView
         EventArgs e)
     {
         VaultRestoreRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>
+    /// Raises the request to assess the current vault health.
+    /// </summary>
+    /// <param name="sender">The object that raised the event.</param>
+    /// <param name="e">The event data.</param>
+    private void OnVaultHealthCheckButtonClick(
+        object? sender,
+        EventArgs e)
+    {
+        VaultHealthCheckRequested?.Invoke(this, EventArgs.Empty);
     }
 
 
@@ -1135,6 +1157,7 @@ public partial class MainForm : Form, IMainFormView
 
         backupVaultMenuItem.Enabled = commandsEnabled;
         restoreVaultMenuItem.Enabled = commandsEnabled;
+        checkVaultHealthMenuItem.Enabled = commandsEnabled;
     }
 
     /// <inheritdoc />
@@ -1185,13 +1208,39 @@ public partial class MainForm : Form, IMainFormView
     }
 
     /// <inheritdoc />
+    public void UpdateVaultHealthAssessmentProgress(
+        string currentStageMessage,
+        string? checkName,
+        bool isFinalizing)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(currentStageMessage);
+
+        VaultOperationProgressDialog? progressDialog =
+            _vaultOperationProgressDialog;
+
+        if (progressDialog is null ||
+            progressDialog.IsDisposed ||
+            progressDialog.Disposing)
+        {
+            return;
+        }
+
+        progressDialog.UpdateHealthAssessmentProgress(
+            currentStageMessage,
+            checkName,
+            isFinalizing);
+    }
+
+    /// <inheritdoc />
     public async Task ShowVaultOperationProgressDialogAsync(
         string windowTitle,
         string heading,
         string description,
         string initialStage,
         long expectedSessionRevision,
-        Func<Task> operation)
+        Func<Task> operation,
+        DeskVault.UI.Views.VaultOperationProgressPresentationMode presentationMode =
+            DeskVault.UI.Views.VaultOperationProgressPresentationMode.StandardVaultOperation)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(windowTitle);
         ArgumentException.ThrowIfNullOrWhiteSpace(heading);
@@ -1218,7 +1267,8 @@ public partial class MainForm : Form, IMainFormView
                 windowTitle,
                 heading,
                 description,
-                initialStage);
+                initialStage,
+                presentationMode);
 
         _vaultOperationProgressDialog = progressDialog;
 
@@ -1391,6 +1441,90 @@ public partial class MainForm : Form, IMainFormView
     public void SetWorkspacesCount(int count)
     {
         workspacesCountLabel.Text = string.Format(UiMessages.WorkspaceCount, count);
+    }
+
+    /// <inheritdoc />
+    public bool ShowVaultHealthResults(
+        DeskVault.UI.Views.VaultHealthResultsViewData viewModel,
+        long expectedSessionRevision)
+    {
+        ArgumentNullException.ThrowIfNull(viewModel);
+
+        ObjectDisposedException.ThrowIf(IsDisposed || Disposing, this);
+
+        if (InvokeRequired)
+        {
+            throw new InvalidOperationException(
+                "Vault-health results must be displayed on the MainForm owning UI thread.");
+        }
+
+        bool checkAgain;
+
+        // The using scope ends before the Presenter can request another assessment.
+        using (var dialog = new VaultHealthResultsDialog(
+            viewModel,
+            summary => CopyVaultHealthDiagnosticSummary(
+                summary,
+                expectedSessionRevision)))
+        {
+            DialogResult result = _dialogCoordinator.ShowDialog(
+                dialog,
+                expectedSessionRevision,
+                this);
+
+            // The coordinator returns Retry only while the initiating revision remains authorized.
+            checkAgain = result == DialogResult.Retry;
+        }
+
+        return checkAgain;
+    }
+
+    /// <summary>
+    /// Copies only the controlled diagnostic summary generated by the health presentation mapper.
+    /// </summary>
+    /// <param name="summary">The immutable safe diagnostic summary.</param>
+    /// <param name="expectedSessionRevision">
+    /// The authenticated-session revision that requested the results dialog.
+    /// </param>
+    /// <exception cref="ExternalException">
+    /// Thrown when the operating-system clipboard cannot accept the summary.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when clipboard access is unavailable.
+    /// </exception>
+    private void CopyVaultHealthDiagnosticSummary(
+        string summary,
+        long expectedSessionRevision)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(summary);
+
+        try
+        {
+            // A results dialog may remain visible while a session transition is
+            // being processed. Revalidate authorization at the clipboard boundary.
+            var currentSnapshot = _applicationSecuritySession.CurrentSnapshot;
+
+            if (!currentSnapshot.IsProtectedAccessAvailable ||
+                currentSnapshot.Revision != expectedSessionRevision)
+            {
+                throw new InvalidOperationException(
+                    "The vault-health results no longer belong to the current authorized session.");
+            }
+
+            Clipboard.SetText(summary);
+        }
+        catch (Exception exception) when (
+            exception is System.Runtime.InteropServices.ExternalException or
+            InvalidOperationException or
+            System.Threading.ThreadStateException)
+        {
+            // Log only the failure type. Never log the copied diagnostic content.
+            _logger.LogWarning(
+                "Vault-health diagnostic summary copy failed. FailureType={FailureType}.",
+                exception.GetType().Name);
+
+            throw;
+        }
     }
 
     /// <inheritdoc />

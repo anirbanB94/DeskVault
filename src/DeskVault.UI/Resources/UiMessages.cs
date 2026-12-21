@@ -22,6 +22,19 @@ public static class UiMessages
         "DeskVault could not initialize its local database. " +
         "The application will now close.";
 
+    /// <summary>Gets the title displayed when vault startup cannot be verified.</summary>
+    public const string VaultStartupFailedTitle = "Vault Startup Blocked";
+
+    /// <summary>Gets the controlled message for a typed blocked-startup observation.</summary>
+    public const string VaultStartupRecoveryBlockedMessage =
+        "DeskVault could not verify a safe vault state during startup recovery. " +
+        "Normal vault access remains blocked.";
+
+    /// <summary>Gets the generic safe fallback when startup safety cannot be established.</summary>
+    public const string VaultStartupVerificationUnavailableMessage =
+        "DeskVault could not verify that vault startup completed safely. " +
+        "Normal vault access remains blocked.";
+
     public const string StartupConfigurationFailedTitle =
         "Startup Configuration Failed";
 
@@ -87,6 +100,311 @@ public static class UiMessages
     public const string NoButtonText =
         "No";
 
+
+    // Vault health assessment
+
+    /// <summary>Gets the title used for vault-health progress and failure dialogs.</summary>
+    public const string VaultHealthCheckTitle =
+        "Vault Health Check";
+
+    /// <summary>Gets the heading displayed while assessing vault health.</summary>
+    public const string VaultHealthProgressHeading =
+        "Checking your vault health";
+
+    /// <summary>Gets the description displayed while assessing vault health.</summary>
+    public const string VaultHealthProgressDescription =
+        "DeskVault is checking the integrity and consistency of your vault. This read-only assessment does not modify your vault. Keep the application open until the assessment finishes.";
+
+    /// <summary>Gets the initial indeterminate health-assessment stage.</summary>
+    public const string AssessingVaultHealthStatus =
+        "Assessing vault health...";
+
+    /// <summary>Gets the safe fallback message shown when health assessment cannot complete.</summary>
+    public const string UnableToAssessVaultHealth =
+        "DeskVault could not complete the vault-health assessment. No changes were made to your vault.";
+
+
+    /// <summary>Gets the stage message displayed during database integrity assessment.</summary>
+    public const string VaultHealthDatabaseIntegrityStatus =
+        "Checking database integrity...";
+
+    /// <summary>Gets the stage message displayed during document and artifact reconciliation.</summary>
+    public const string VaultHealthDocumentArtifactReconciliationStatus =
+        "Reconciling documents and artifacts...";
+
+    /// <summary>Gets the stage message displayed during migration-lifecycle assessment.</summary>
+    public const string VaultHealthMigrationLifecycleStatus =
+        "Checking migration lifecycle...";
+
+    /// <summary>Gets the stage message displayed during restore-lifecycle assessment.</summary>
+    public const string VaultHealthRestoreLifecycleStatus =
+        "Checking restore and recovery lifecycle...";
+
+    /// <summary>Gets the stage message displayed during synchronous health-assessment finalization.</summary>
+    public const string VaultHealthFinalizingAssessmentStatus =
+        "Finalizing vault health assessment...";
+    /// <summary>Gets the heading displayed above the health-check execution history.</summary>
+    public const string VaultHealthProgressChecksHeading = "Assessment checks";
+
+    /// <summary>Gets the health-check column heading.</summary>
+    public const string VaultHealthProgressCheckColumnHeading = "Health check";
+
+    /// <summary>Gets the health-check status column heading.</summary>
+    public const string VaultHealthProgressStatusColumnHeading = "Status";
+
+    /// <summary>Gets the status shown while a health check is executing.</summary>
+    public const string VaultHealthProgressCheckInProgress = "In progress";
+
+    /// <summary>
+    /// Gets the status shown when a health-check execution has returned.
+    /// This status does not imply that the check found no issue.
+    /// </summary>
+    public const string VaultHealthProgressCheckFinished = "Executed";
+
+    /// <summary>Gets the status shown before a health check begins.</summary>
+    public const string VaultHealthProgressCheckNotStarted = "Not started";
+
+    /// <summary>Gets the heading for the individual health-check outcomes.</summary>
+    public const string VaultHealthResultsCheckOutcomesHeading = "Health check outcomes";
+
+    /// <summary>Gets the result when a source completes without actionable findings.</summary>
+    public const string VaultHealthResultsCheckPassed = "Passed";
+
+    /// <summary>Gets the result when a source establishes a verified warning.</summary>
+    public const string VaultHealthResultsCheckWarning = "Warning";
+
+    /// <summary>Gets the result when a source establishes a verified unsafe condition.</summary>
+    public const string VaultHealthResultsCheckUnsafe = "Unsafe";
+
+    /// <summary>Gets the result when a source cannot complete its required assessment.</summary>
+    public const string VaultHealthResultsCheckIncomplete = "Incomplete";
+
+    /// <summary>Gets the result when source evidence is not sufficiently verified.</summary>
+    public const string VaultHealthResultsCheckInconclusive = "Inconclusive";
+
+    /// <summary>Gets the result when a required source did not report an outcome.</summary>
+    public const string VaultHealthResultsCheckUnavailable = "Unavailable";
+
+    /// <summary>Gets the title of the completed health-assessment results dialog.</summary>
+    public const string VaultHealthResultsTitle = "Vault health assessment";
+
+    /// <summary>Gets the heading for supplementary assessment details.</summary>
+    public const string VaultHealthResultsDetailsHeading = "Assessment details";
+
+    /// <summary>Gets the healthy state heading.</summary>
+    public const string VaultHealthStateHealthyHeading = "Healthy";
+
+    /// <summary>Gets the warning state heading.</summary>
+    public const string VaultHealthStateWarningHeading = "Attention required";
+
+    /// <summary>Gets the unsafe state heading.</summary>
+    public const string VaultHealthStateUnsafeHeading = "Stop and investigate";
+
+    /// <summary>Gets the indeterminate state heading.</summary>
+    public const string VaultHealthStateIndeterminateHeading = "Health could not be determined";
+
+    /// <summary>Gets the healthy-state description.</summary>
+    public const string VaultHealthStateHealthyDescription =
+        "The completed checks found no conditions requiring attention.";
+
+    /// <summary>Gets the warning-state description.</summary>
+    public const string VaultHealthStateWarningDescription =
+        "One or more verified conditions require attention. Review the findings below.";
+
+    /// <summary>Gets the unsafe-state description.</summary>
+    public const string VaultHealthStateUnsafeDescription =
+        "A verified condition requires you to stop and investigate before continuing.";
+
+    /// <summary>Gets the indeterminate-state description.</summary>
+    public const string VaultHealthStateIndeterminateDescription =
+        "The available evidence could not establish a reliable health state.";
+
+    /// <summary>Gets the complete-assessment description.</summary>
+    public const string VaultHealthCompletenessCompleteDescription =
+        "All required health checks completed reliably.";
+
+    /// <summary>Gets the incomplete-assessment description.</summary>
+    public const string VaultHealthCompletenessIncompleteDescription =
+        "Some required health checks did not complete reliably. Findings from completed checks are still preserved.";
+
+    /// <summary>Gets the safe-to-continue recommendation.</summary>
+    public const string VaultHealthRecommendedActionSafeToContinue =
+        "Normal vault use may continue.";
+
+    /// <summary>Gets the continue-with-caution recommendation.</summary>
+    public const string VaultHealthRecommendedActionContinueWithCaution =
+        "Review the findings and proceed cautiously.";
+
+    /// <summary>Gets the stop-and-investigate recommendation.</summary>
+    public const string VaultHealthRecommendedActionStopAndInvestigate =
+        "Stop using the vault and investigate before continuing.";
+
+    /// <summary>Gets the findings section heading.</summary>
+    public const string VaultHealthResultsFindingsHeading = "Findings";
+
+    /// <summary>Gets the incomplete-source section heading.</summary>
+    public const string VaultHealthResultsIncompleteSourcesHeading = "Checks not completed";
+
+    /// <summary>Gets the startup-observations section heading.</summary>
+    public const string VaultHealthResultsStartupObservationsHeading = "Startup lifecycle information";
+
+    /// <summary>Gets the empty-findings description.</summary>
+    public const string VaultHealthResultsNoFindings =
+        "No findings were reported by the completed checks.";
+
+    /// <summary>Gets the empty-incomplete-source description.</summary>
+    public const string VaultHealthResultsNoIncompleteSources =
+        "All required checks completed reliably.";
+
+    /// <summary>Gets the empty-startup-observation description.</summary>
+    public const string VaultHealthResultsNoStartupObservations =
+        "No startup lifecycle observations were recorded.";
+
+    /// <summary>Gets the diagnostic-summary copy button label.</summary>
+    public const string VaultHealthResultsCopyDiagnosticSummaryButton = "Copy summary";
+
+    /// <summary>Gets the fresh-assessment button label.</summary>
+    public const string VaultHealthResultsCheckAgainButton = "Check again";
+
+    /// <summary>Gets the results-dialog close button label.</summary>
+    public const string VaultHealthResultsCloseButton = "Close";
+
+    /// <summary>Gets the diagnostic-summary copy success message.</summary>
+    public const string VaultHealthResultsCopySucceededStatus =
+        "Summary copied.";
+
+    /// <summary>Gets the diagnostic-summary copy failure message.</summary>
+    public const string VaultHealthResultsCopyFailedStatus =
+        "Unable to copy the summary.";
+
+    /// <summary>Gets the label introducing the aggregate completeness description.</summary>
+    public const string VaultHealthResultsCompletenessLabel = "Assessment completeness:";
+
+    /// <summary>Gets the label introducing the aggregate recommended action.</summary>
+    public const string VaultHealthResultsRecommendedActionLabel = "Recommended action:";
+
+    /// <summary>Gets the label introducing finding guidance.</summary>
+    public const string VaultHealthResultsGuidanceLabel = "Guidance:";
+
+    /// <summary>Gets the database integrity finding description.</summary>
+    public const string VaultHealthFindingDatabaseIntegrityFailure =
+        "The encrypted database integrity check reported a failure.";
+
+    /// <summary>Gets the unavailable database evidence description.</summary>
+    public const string VaultHealthFindingDatabaseEvidenceUnavailable =
+        "The encrypted database evidence could not be established reliably.";
+
+    /// <summary>Gets the unavailable database-key description.</summary>
+    public const string VaultHealthFindingDatabaseKeyUnavailable =
+        "The established database encryption key could not be retrieved.";
+
+    /// <summary>Gets the missing document-artifact description.</summary>
+    public const string VaultHealthFindingDocumentArtifactMissing =
+        "A persisted document record has no corresponding encrypted artifact.";
+
+    /// <summary>Gets the orphaned document-artifact description.</summary>
+    public const string VaultHealthFindingDocumentArtifactOrphaned =
+        "An encrypted artifact has no corresponding persisted document record.";
+
+    /// <summary>Gets the unreadable document-artifact description.</summary>
+    public const string VaultHealthFindingDocumentArtifactUnreadable =
+        "An encrypted document artifact could not be read or validated.";
+
+    /// <summary>Gets the document-artifact path mismatch description.</summary>
+    public const string VaultHealthFindingDocumentArtifactPathMismatch =
+        "Stored document metadata and encrypted artifact ownership do not agree.";
+
+    /// <summary>Gets the document-artifact content mismatch description.</summary>
+    public const string VaultHealthFindingDocumentArtifactContentMismatch =
+        "Encrypted artifact content does not match the persisted content identity.";
+
+    /// <summary>Gets the unassociated artifact description.</summary>
+    public const string VaultHealthFindingDocumentArtifactUnassociated =
+        "An artifact could not be associated reliably with a document record.";
+
+    /// <summary>Gets the retained migration backup description.</summary>
+    public const string VaultHealthFindingResidualPlaintextMigrationBackup =
+        "A residual plaintext migration backup remains.";
+
+    /// <summary>Gets the ambiguous migration evidence description.</summary>
+    public const string VaultHealthFindingAmbiguousMigrationArtifact =
+        "Migration lifecycle evidence is ambiguous or incomplete.";
+
+    /// <summary>Gets the unexpected restore state description.</summary>
+    public const string VaultHealthFindingUnexpectedRestoreLifecycleState =
+        "Restore lifecycle evidence reports an unexpected state.";
+
+    /// <summary>Gets the unavailable restore evidence description.</summary>
+    public const string VaultHealthFindingRestoreLifecycleEvidenceUnavailable =
+        "Restore lifecycle evidence could not be established reliably.";
+
+    /// <summary>Gets guidance for database integrity failures.</summary>
+    public const string VaultHealthGuidanceInvestigateDatabaseIntegrity =
+        "Stop vault use and investigate the database integrity issue.";
+
+    /// <summary>Gets guidance for unavailable database evidence.</summary>
+    public const string VaultHealthGuidanceRetryDatabaseAssessment =
+        "Verify vault availability and run the health check again. Seek support if the issue persists.";
+
+    /// <summary>Gets guidance for document-artifact findings.</summary>
+    public const string VaultHealthGuidanceReviewDocumentArtifact =
+        "Review the document and its encrypted artifact before relying on it.";
+
+    /// <summary>Gets guidance for unverified artifacts.</summary>
+    public const string VaultHealthGuidancePreserveUnverifiedArtifact =
+        "Preserve the artifact. Do not delete or replace it based only on unverified evidence.";
+
+    /// <summary>Gets guidance for migration lifecycle findings.</summary>
+    public const string VaultHealthGuidanceInvestigateMigrationState =
+        "Stop vault use and investigate the migration lifecycle before proceeding.";
+
+    /// <summary>Gets guidance for restore lifecycle findings.</summary>
+    public const string VaultHealthGuidanceInvestigateRestoreState =
+        "Stop vault use and investigate the restore lifecycle before proceeding.";
+
+    /// <summary>Gets the database source label.</summary>
+    public const string VaultHealthSourceDatabaseIntegrity = "Encrypted database integrity";
+
+    /// <summary>Gets the document-artifact source label.</summary>
+    public const string VaultHealthSourceDocumentArtifactReconciliation = "Document and artifact consistency";
+
+    /// <summary>Gets the migration source label.</summary>
+    public const string VaultHealthSourceMigrationLifecycle = "Migration lifecycle";
+
+    /// <summary>Gets the restore source label.</summary>
+    public const string VaultHealthSourceRestoreLifecycle = "Restore lifecycle";
+
+    /// <summary>Gets the database category label.</summary>
+    public const string VaultHealthCategoryDatabaseIntegrity = "Database integrity";
+
+    /// <summary>Gets the document-artifact category label.</summary>
+    public const string VaultHealthCategoryDocumentArtifactConsistency = "Document and artifact consistency";
+
+    /// <summary>Gets the migration category label.</summary>
+    public const string VaultHealthCategoryMigrationLifecycle = "Migration lifecycle";
+
+    /// <summary>Gets the restore category label.</summary>
+    public const string VaultHealthCategoryRestoreLifecycle = "Restore lifecycle";
+
+    /// <summary>Gets the successful migration startup observation description.</summary>
+    public const string VaultHealthStartupObservationMigrationCompleted =
+        "Vault database initialization and migration completed.";
+
+    /// <summary>Gets the interrupted-restore rollback observation description.</summary>
+    public const string VaultHealthStartupObservationInterruptedRestoreRollbackCompleted =
+        "An interrupted restore was rolled back and the previous vault state was verified.";
+
+    /// <summary>Gets the restore-preparation cleanup observation description.</summary>
+    public const string VaultHealthStartupObservationRestorePreparationCleanupCompleted =
+        "Cleanup of an interrupted restore preparation completed.";
+
+    /// <summary>Gets the restore-terminal cleanup observation description.</summary>
+    public const string VaultHealthStartupObservationRestoreTerminalCleanupCompleted =
+        "Cleanup following a terminal restore decision completed.";
+
+    /// <summary>Gets the blocked startup recovery observation description.</summary>
+    public const string VaultHealthStartupObservationRecoveryBlocked =
+        "A startup recovery boundary previously blocked normal vault admission.";
 
     // Vault backup and restore
 
@@ -195,6 +513,14 @@ public static class UiMessages
     /// <summary>Gets the restore button tooltip.</summary>
     public const string VaultRestoreButtonToolTip =
         "Restore a complete published backup under its supported recovery target.";
+
+    /// <summary>Gets the label used for the vault-health assessment entry point.</summary>
+    public const string CheckVaultHealthButton =
+        "Check Vault Health";
+
+    /// <summary>Gets the vault-health assessment tooltip.</summary>
+    public const string VaultHealthButtonToolTip =
+        "Review the vault's current integrity and recovery status.";
 
     /// <summary>Gets the supported file filter for publishing a new backup package.</summary>
     public const string SelectVaultBackupSaveFilter =

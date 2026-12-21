@@ -1,12 +1,15 @@
+using DeskVault.Application.Configurations;
 using DeskVault.Application.Documents.Commands.ImportDocument;
 using DeskVault.Application.Documents.Commands.RemoveDocument;
 using DeskVault.Application.Documents.Extraction;
 using DeskVault.Application.Documents.Queries.ListDocuments;
+using DeskVault.Application.Documents.Queries.ReconcileDocumentArtifacts;
 using DeskVault.Application.Documents.Queries.SearchDocuments;
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Security.Sessions;
 using DeskVault.Application.Vaults.Commands.CreateVaultBackupPackage;
 using DeskVault.Application.Vaults.Commands.RestoreVault;
+using DeskVault.Application.Vaults.Queries.AssessVaultHealth;
 using DeskVault.Application.Workspaces.Commands.CloseWorkspace;
 using DeskVault.Application.Workspaces.Commands.CreateWorkspace;
 using DeskVault.Application.Workspaces.Commands.DeleteWorkspace;
@@ -18,6 +21,8 @@ using DeskVault.UI.Presenters;
 using DeskVault.UI.Resources;
 using DeskVault.UI.Services.Interfaces;
 using DeskVault.UI.Tests.TestDoubles;
+using DeskVault.UI.Views;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -170,6 +175,301 @@ public sealed class MainFormDialogTests
     }
 
     /// <summary>
+    /// Verifies the production host resolves the MainForm presenter factory
+    /// with the Application health-assessment handler registered by AddApplication.
+    /// </summary>
+    [Fact]
+    public void HostConfigurator_ResolvesMainFormPresenterFactoryWithHealthAssessmentHandler()
+    {
+        // Arrange
+        using var host = HostConfigurator.Build();
+
+        // Act
+        IMainFormPresenterFactory presenterFactory =
+            host.Services.GetRequiredService<IMainFormPresenterFactory>();
+
+        // Assert
+        Assert.IsType<MainFormPresenterFactory>(presenterFactory);
+    }
+
+    /// <summary>
+    /// Creates an isolated health-assessment handler for presenter and view tests.
+    /// The reconciliation inventory and startup observations remain empty, while tests
+    /// may supply deterministic health sources.
+    /// </summary>
+    /// <param name="securitySession">The authoritative session used by the health handler.</param>
+    /// <param name="healthCheckSources">Optional isolated health sources used by lifecycle tests.</param>
+    /// <returns>A health handler with the supplied sources, empty reconciliation inventory and empty startup observations.</returns>
+    internal static AssessVaultHealthHandler CreateAssessVaultHealthHandler(
+        IApplicationSecuritySession securitySession,
+        IEnumerable<IVaultHealthCheckSource>? healthCheckSources = null)
+    {
+        ArgumentNullException.ThrowIfNull(securitySession);
+
+        var documentRepository =
+            new Mock<IDocumentRepository>();
+
+        documentRepository
+            .Setup(repository => repository.GetPageAsync(
+                It.IsAny<DocumentPageCursor?>(),
+                It.IsAny<int>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+
+        var startupObservationReader =
+            new Mock<IVaultStartupObservationReader>();
+
+        startupObservationReader
+            .Setup(reader => reader.ReadAll())
+            .Returns([]);
+
+        var reconciliationHandler =
+            new ReconcileDocumentArtifactsHandler(
+                documentRepository.Object,
+                new EmptyDocumentArtifactEnumerator(),
+                Mock.Of<IDocumentReader>(),
+                Mock.Of<IStorageService>(),
+                new DocumentProcessingOptions(),
+                NullLogger<ReconcileDocumentArtifactsHandler>.Instance,
+                Mock.Of<IDocumentArtifactCoordinator>());
+
+        return new AssessVaultHealthHandler(
+            healthCheckSources ?? [],
+            reconciliationHandler,
+            startupObservationReader.Object,
+            securitySession,
+            NullLogger<AssessVaultHealthHandler>.Instance);
+    }
+
+    /// <summary>
+    /// Verifies results are displayed through the session-bound coordinator
+    /// and disposed before the Presenter receives the Check again decision.
+    /// </summary>
+    [Fact]
+    public void ShowVaultHealthResults_WhenCoordinatorReturnsRetry_DisposesResultsBeforeReturning()
+    {
+        // Arrange
+        const long expectedSessionRevision = 17;
+
+        Form shownDialog = null!;
+
+        var coordinator =
+            new Mock<ISessionBoundDialogCoordinator>(MockBehavior.Strict);
+
+        coordinator
+            .Setup(dialogCoordinator => dialogCoordinator.ShowDialog(
+                It.IsAny<Form>(),
+                expectedSessionRevision,
+                It.IsAny<IWin32Window?>()))
+            .Callback<Form, long, IWin32Window?>(
+                (dialog, _, _) => shownDialog = dialog)
+            .Returns(DialogResult.Retry);
+
+        VaultHealthAssessment assessment =
+            VaultHealthAssessmentAggregator.Aggregate(
+                [],
+                []);
+
+        VaultHealthResultsViewData viewModel =
+            VaultHealthPresentationMapper.Map(assessment);
+
+        using MainForm form =
+            CreateMainForm(coordinator.Object);
+
+        // Act
+        bool checkAgain =
+            form.ShowVaultHealthResults(
+                viewModel,
+                expectedSessionRevision);
+
+        // Assert
+        Assert.True(checkAgain);
+
+        VaultHealthResultsDialog resultsDialog =
+            Assert.IsType<VaultHealthResultsDialog>(shownDialog);
+
+        // The results Form is disposed before the view method returns to the Presenter.
+        Assert.True(resultsDialog.IsDisposed);
+
+        coordinator.Verify(dialogCoordinator => dialogCoordinator.ShowDialog(
+            resultsDialog,
+            expectedSessionRevision,
+            form),
+            Times.Once);
+    }
+
+    /// <summary>
+    /// Verifies a session-revocation cancellation never becomes a Check again request.
+    /// </summary>
+    [Fact]
+    public void ShowVaultHealthResults_WhenCoordinatorCancels_ReturnsFalse()
+    {
+        // Arrange
+        const long expectedSessionRevision = 18;
+
+        var coordinator =
+            new Mock<ISessionBoundDialogCoordinator>(MockBehavior.Strict);
+
+        coordinator
+            .Setup(dialogCoordinator => dialogCoordinator.ShowDialog(
+                It.IsAny<Form>(),
+                expectedSessionRevision,
+                It.IsAny<IWin32Window?>()))
+            .Returns(DialogResult.Cancel);
+
+        VaultHealthAssessment assessment =
+            VaultHealthAssessmentAggregator.Aggregate(
+                [],
+                []);
+
+        VaultHealthResultsViewData viewModel =
+            VaultHealthPresentationMapper.Map(assessment);
+
+        using MainForm form =
+            CreateMainForm(coordinator.Object);
+
+        // Act
+        bool checkAgain =
+            form.ShowVaultHealthResults(
+                viewModel,
+                expectedSessionRevision);
+
+        // Assert
+        Assert.False(checkAgain);
+    }
+
+    /// <summary>
+    /// Verifies a results dialog cannot replace clipboard contents after its
+    /// originating security session becomes unavailable.
+    /// </summary>
+    [Fact]
+    public void ShowVaultHealthResults_WhenSessionBecomesUnavailableBeforeCopy_DoesNotReplaceClipboard()
+    {
+        RunOnStaThread(() =>
+        {
+            const long expectedSessionRevision = 27;
+            const string existingClipboardText = "existing clipboard sentinel";
+
+            IDataObject? originalClipboardData =
+                Clipboard.GetDataObject();
+
+            try
+            {
+                Clipboard.SetText(existingClipboardText);
+
+                ApplicationSecuritySessionSnapshot currentSnapshot =
+                    new(
+                        ApplicationSecuritySessionState.Authenticated,
+                        expectedSessionRevision);
+
+                var securitySession =
+                    new Mock<IApplicationSecuritySession>();
+
+                securitySession
+                    .SetupGet(session => session.CurrentSnapshot)
+                    .Returns(() => currentSnapshot);
+
+                string? copyStatus = null;
+
+                var coordinator =
+                    new Mock<ISessionBoundDialogCoordinator>(MockBehavior.Strict);
+
+                coordinator
+                    .Setup(dialogCoordinator => dialogCoordinator.ShowDialog(
+                        It.IsAny<Form>(),
+                        expectedSessionRevision,
+                        It.IsAny<IWin32Window?>()))
+                    .Callback<Form, long, IWin32Window?>(
+                        (dialog, _, _) =>
+                        {
+                            var resultsDialog =
+                                Assert.IsType<VaultHealthResultsDialog>(dialog);
+
+                            resultsDialog.Show();
+                            System.Windows.Forms.Application.DoEvents();
+
+                            // Invalidate the initiating session while the
+                            // results dialog is still open.
+                            currentSnapshot =
+                                new ApplicationSecuritySessionSnapshot(
+                                    ApplicationSecuritySessionState.Unavailable,
+                                    expectedSessionRevision + 1);
+
+                            Button copyButton =
+                                Assert.IsType<Button>(
+                                    Assert.Single(
+                                        resultsDialog.Controls.Find(
+                                            "copyDiagnosticSummaryButton",
+                                            searchAllChildren: true)));
+
+                            copyButton.PerformClick();
+                            System.Windows.Forms.Application.DoEvents();
+
+                            Label copyStatusLabel =
+                                Assert.IsType<Label>(
+                                    Assert.Single(
+                                        resultsDialog.Controls.Find(
+                                            "copyStatusLabel",
+                                            searchAllChildren: true)));
+
+                            copyStatus = copyStatusLabel.Text;
+
+                            resultsDialog.Close();
+                        })
+                    .Returns(DialogResult.Cancel);
+
+                VaultHealthAssessment assessment =
+                    VaultHealthAssessmentAggregator.Aggregate(
+                        [],
+                        []);
+
+                VaultHealthResultsViewData viewModel =
+                    VaultHealthPresentationMapper.Map(assessment);
+
+                using MainForm form =
+                    CreateMainForm(
+                        coordinator.Object,
+                        applicationSecuritySession: securitySession);
+
+                // Act
+                bool checkAgain =
+                    form.ShowVaultHealthResults(
+                        viewModel,
+                        expectedSessionRevision);
+
+                // Assert
+                Assert.False(checkAgain);
+
+                Assert.Equal(
+                    UiMessages.VaultHealthResultsCopyFailedStatus,
+                    copyStatus);
+
+                Assert.Equal(
+                    existingClipboardText,
+                    Clipboard.GetText());
+
+                coordinator.Verify(dialogCoordinator => dialogCoordinator.ShowDialog(
+                    It.IsAny<Form>(),
+                    expectedSessionRevision,
+                    form),
+                    Times.Once);
+            }
+            finally
+            {
+                if (originalClipboardData is null)
+                {
+                    Clipboard.Clear();
+                }
+                else
+                {
+                    Clipboard.SetDataObject(
+                        originalClipboardData,
+                        copy: true);
+                }
+            }
+        });
+    }
+    /// <summary>
     /// Creates a MainForm with the supplied dialog coordinator and optional authentication and workspace
     /// services.
     /// </summary>
@@ -182,13 +482,17 @@ public sealed class MainFormDialogTests
     /// <param name="workspacePresentationManager">
     /// The optional manager used for workspace presentation.
     /// </param>
+    /// <param name="applicationSecuritySession">
+    /// An optional mutable session mock used to exercise session transitions.
+    /// </param>
     /// <returns>
     /// A configured MainForm instance with isolated test dependencies.
     /// </returns>
     internal static MainForm CreateMainForm(
         ISessionBoundDialogCoordinator dialogCoordinator,
         IStartupAuthenticationDialogService? reauthenticationDialogService = null,
-        IWorkspacePresentationManager? workspacePresentationManager = null)
+        IWorkspacePresentationManager? workspacePresentationManager = null,
+        Mock<IApplicationSecuritySession>? applicationSecuritySession = null)
     {
         var applicationInfo =
             new Mock<IApplicationInfoService>();
@@ -241,14 +545,17 @@ public sealed class MainFormDialogTests
             new Mock<IDocumentProcessingService>();
 
         var securitySession =
-            new Mock<IApplicationSecuritySession>();
+            applicationSecuritySession ?? new Mock<IApplicationSecuritySession>();
 
-        securitySession
-            .SetupGet(x => x.CurrentSnapshot)
-            .Returns(
-                new ApplicationSecuritySessionSnapshot(
-                    ApplicationSecuritySessionState.Authenticated,
-                    0));
+        if (applicationSecuritySession is null)
+        {
+            securitySession
+                .SetupGet(x => x.CurrentSnapshot)
+                .Returns(
+                    new ApplicationSecuritySessionSnapshot(
+                        ApplicationSecuritySessionState.Authenticated,
+                        0));
+        }
 
         var userActivityService =
             new Mock<IApplicationUserActivityService>();
@@ -327,6 +634,7 @@ public sealed class MainFormDialogTests
                     new Mock<IVaultBackupPackageService>().Object),
                 new RestoreVaultHandler(
                     new Mock<IVaultRestoreService>().Object),
+                CreateAssessVaultHealthHandler(securitySession.Object),
                 new DeskVaultStartupCoordinator(
                     securitySession.Object,
                     _ => Task.CompletedTask,
@@ -527,5 +835,62 @@ public sealed class MainFormDialogTests
 
         Assert.DoesNotContain("DPAPI", message);
         Assert.DoesNotContain("CurrentUser", message);
+    }
+
+    /// <summary>
+    /// Supplies an empty artifact inventory for isolated health-assessment tests.
+    /// </summary>
+    private sealed class EmptyDocumentArtifactEnumerator : IDocumentArtifactEnumerator
+    {
+        /// <inheritdoc />
+        public bool ExistsForDocument(Guid documentId)
+        {
+            return false;
+        }
+
+        /// <inheritdoc />
+        public async IAsyncEnumerable<string> EnumerateIncrementallyAsync(
+            [System.Runtime.CompilerServices.EnumeratorCancellation]
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await Task.CompletedTask;
+            yield break;
+        }
+    }
+    /// <summary>
+    /// Executes a synchronous WinForms test action on a dedicated STA thread.
+    /// </summary>
+    /// <param name="action">The test action to execute.</param>
+    private static void RunOnStaThread(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+
+        Exception? capturedException = null;
+
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception exception)
+            {
+                capturedException = exception;
+            }
+        });
+
+        thread.SetApartmentState(
+            ApartmentState.STA);
+
+        thread.Start();
+        thread.Join();
+
+        if (capturedException is not null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo
+                .Capture(capturedException)
+                .Throw();
+        }
     }
 }

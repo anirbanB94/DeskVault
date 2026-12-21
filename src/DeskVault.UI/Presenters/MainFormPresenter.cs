@@ -8,6 +8,7 @@ using DeskVault.Application.Security.Sessions;
 using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
 using DeskVault.Application.Vaults.Commands.CreateVaultBackupPackage;
 using DeskVault.Application.Vaults.Commands.RestoreVault;
+using DeskVault.Application.Vaults.Queries.AssessVaultHealth;
 using DeskVault.Application.Workspaces.Commands.CloseWorkspace;
 using DeskVault.Application.Workspaces.Commands.CreateWorkspace;
 using DeskVault.Application.Workspaces.Commands.DeleteWorkspace;
@@ -165,12 +166,17 @@ public sealed class MainFormPresenter : IDisposable
     /// Handles Application-level vault restoration requests.
     /// </summary>
     private readonly RestoreVaultHandler _restoreVaultHandler;
+
+    /// <summary>
+    /// Handles read-only Application-level vault-health assessments.
+    /// </summary>
+    private readonly AssessVaultHealthHandler _assessVaultHealthHandler;
     /// <summary>
     /// Controls process-local shared active-use admission around vault maintenance.
     /// </summary>
     private readonly DeskVaultStartupCoordinator _startupCoordinator;
     /// <summary>
-    /// Prevents concurrent backup and restore submissions from the main window.
+    /// Prevents concurrent backup, restore and health-assessment operations.
     /// </summary>
     private int _isVaultOperationInProgress;
     /// <summary>
@@ -185,6 +191,11 @@ public sealed class MainFormPresenter : IDisposable
     /// Carries user cancellation to the currently admitted backup or restore operation.
     /// </summary>
     private CancellationTokenSource? _vaultOperationCancellationTokenSource;
+
+    /// <summary>
+    /// Carries lock, disposal and quiescence cancellation to the active health assessment.
+    /// </summary>
+    private CancellationTokenSource? _vaultHealthCancellationTokenSource;
     /// <summary>
     /// Mirrors the current Application progress contract cancellation boundary.
     /// </summary>
@@ -195,6 +206,7 @@ public sealed class MainFormPresenter : IDisposable
     /// </summary>
     /// <param name="view">The main-window view controlled by this presenter.</param>
     /// <param name="restoreVaultHandler">Handles Application-level vault restoration requests.</param>
+    /// <param name="assessVaultHealthHandler">Runs the read-only Application vault-health assessment.</param>
     /// <param name="startupCoordinator">Coordinates process-local vault admission around exclusive maintenance.</param>
     /// <param name="createVaultBackupPackageHandler">Creates and validates encrypted vault backups through the Application boundary.</param>
     /// <param name="importDocumentHandler">Handles document imports.</param>
@@ -220,6 +232,7 @@ public sealed class MainFormPresenter : IDisposable
         IMainFormView view,
         CreateVaultBackupPackageHandler createVaultBackupPackageHandler,
         RestoreVaultHandler restoreVaultHandler,
+        AssessVaultHealthHandler assessVaultHealthHandler,
         DeskVaultStartupCoordinator startupCoordinator,
         ImportDocumentHandler importDocumentHandler,
         RemoveDocumentHandler removeDocumentHandler,
@@ -240,6 +253,7 @@ public sealed class MainFormPresenter : IDisposable
         ArgumentNullException.ThrowIfNull(view);
         ArgumentNullException.ThrowIfNull(createVaultBackupPackageHandler);
         ArgumentNullException.ThrowIfNull(restoreVaultHandler);
+        ArgumentNullException.ThrowIfNull(assessVaultHealthHandler);
         ArgumentNullException.ThrowIfNull(startupCoordinator);
         ArgumentNullException.ThrowIfNull(importDocumentHandler);
         ArgumentNullException.ThrowIfNull(removeDocumentHandler);
@@ -260,6 +274,7 @@ public sealed class MainFormPresenter : IDisposable
         _view = view;
         _createVaultBackupPackageHandler = createVaultBackupPackageHandler;
         _restoreVaultHandler = restoreVaultHandler;
+        _assessVaultHealthHandler = assessVaultHealthHandler;
         _startupCoordinator = startupCoordinator;
         _importDocumentHandler = importDocumentHandler;
         _removeDocumentHandler = removeDocumentHandler;
@@ -310,6 +325,7 @@ public sealed class MainFormPresenter : IDisposable
         _view.WorkspaceOpenRequested += OnWorkspaceOpenRequested;
         _view.DeleteWorkspaceRequested += OnMainFormDeleteWorkspaceRequested;
         _view.VaultBackupRequested += OnVaultBackupRequested;
+        _view.VaultHealthCheckRequested += OnVaultHealthCheckRequested;
         _view.VaultRestoreRequested += OnVaultRestoreRequested;
         _view.CancelVaultOperationRequested += OnCancelVaultOperationRequested;
     }
@@ -345,6 +361,7 @@ public sealed class MainFormPresenter : IDisposable
                 observedRevision = previousRevision;
             }
 
+            CancelVaultHealthAssessmentImmediately();
             InvalidateSearchOperationImmediately();
         }
 
@@ -869,6 +886,8 @@ public sealed class MainFormPresenter : IDisposable
             _isQuiescing = true;
         }
 
+        CancelVaultHealthAssessmentImmediately();
+
         _applicationSecuritySession.StateChanged -=
             OnApplicationSecuritySessionStateChanged;
 
@@ -884,6 +903,7 @@ public sealed class MainFormPresenter : IDisposable
         _view.WorkspaceOpenRequested -= OnWorkspaceOpenRequested;
         _view.DeleteWorkspaceRequested -= OnMainFormDeleteWorkspaceRequested;
         _view.VaultBackupRequested -= OnVaultBackupRequested;
+        _view.VaultHealthCheckRequested -= OnVaultHealthCheckRequested;
         _view.VaultRestoreRequested -= OnVaultRestoreRequested;
         _view.CancelVaultOperationRequested -= OnCancelVaultOperationRequested;
 
@@ -924,6 +944,9 @@ public sealed class MainFormPresenter : IDisposable
             _quiescenceTask = completion.Task;
             activeOperations = [.. _activeOperations];
         }
+
+        // Cancel the health scan first so its tracked task can unwind before maintenance proceeds.
+        CancelVaultHealthAssessmentImmediately();
 
         // Cancel a potentially long search immediately, then await its tracked cleanup before maintenance.
         InvalidateSearchOperationImmediately();
@@ -1119,6 +1142,208 @@ public sealed class MainFormPresenter : IDisposable
         {
             completion.TrySetException(exception);
         }
+    }
+
+    /// <summary>
+    /// Executes the read-only health assessment as a tracked main-window operation.
+    /// </summary>
+    /// <param name="expectedSessionRevision">The authenticated session revision that owns the request.</param>
+    /// <param name="cancellationToken">Cancels the assessment when access is revoked or admission is quiesced.</param>
+    /// <returns>The completed assessment, or null when the request is no longer admitted or authorized.</returns>
+    /// <remarks>
+    /// The assessment uses ordinary shared-vault access and participates in the presenter
+    /// quiescence barrier. It never requests exclusive vault-maintenance admission.
+    /// Progress callbacks are fenced until the owning modal request has drained.
+    /// </remarks>
+    private async Task<VaultHealthAssessment?> AssessVaultHealthTrackedAsync(
+        long expectedSessionRevision,
+        CancellationToken cancellationToken)
+    {
+        VaultHealthAssessment? assessment = null;
+
+        await TrackOperationAsync(async () =>
+        {
+            // Share the same operation slot as backup and restore.
+            if (Interlocked.CompareExchange(
+                    ref _isVaultOperationInProgress,
+                    1,
+                    0) != 0)
+            {
+                return;
+            }
+
+            // Capture a generation used to reject callbacks from earlier operations.
+            long operationVersion =
+                Interlocked.Increment(ref _vaultOperationVersion);
+
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (!EnsureProtectedAccessAvailable() ||
+                    !IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+                {
+                    return;
+                }
+
+                // Reuse the presenter's callback-backed progress adapter.
+                // PostToUi keeps every view update on the owning UI thread.
+                IProgress<VaultHealthProgress> progress =
+                    new DelegateProgress<VaultHealthProgress>(notification =>
+                    {
+                        string stageMessage =
+                            GetVaultHealthProgressMessage(notification.Stage);
+
+                        // Cancellation authority changes with the Application stage,
+                        // not when its visual update eventually reaches the UI thread.
+                        // In particular, finalization must become non-cancellable before
+                        // the synchronous aggregate calculation begins.
+                        if (_disposed ||
+                            IsQuiescing() ||
+                            !IsAuthorizedSessionRevisionCurrent(expectedSessionRevision) ||
+                            Volatile.Read(ref _vaultOperationVersion) != operationVersion)
+                        {
+                            return;
+                        }
+
+                        Volatile.Write(
+                            ref _vaultOperationCanCancel,
+                            notification.CanCancel ? 1 : 0);
+
+                        try
+                        {
+                            _view.PostToUi(() =>
+                            {
+                                // Retain the generation until the modal operation has drained.
+                                if (_disposed ||
+                                    IsQuiescing() ||
+                                    !IsAuthorizedSessionRevisionCurrent(expectedSessionRevision) ||
+                                    Volatile.Read(ref _vaultOperationVersion) != operationVersion)
+                                {
+                                    return;
+                                }
+
+                                try
+                                {
+                                    // Health progress remains indeterminate and retains completed check rows.
+                                    bool isFinalizing =
+                                        notification.Stage == VaultHealthProgressStage.FinalizingAssessment;
+
+                                    string? checkName =
+                                        isFinalizing
+                                            ? null
+                                            : GetVaultHealthProgressCheckName(notification.Stage);
+
+                                    _view.UpdateVaultHealthAssessmentProgress(
+                                        stageMessage,
+                                        checkName,
+                                        isFinalizing);
+
+                                    _view.SetVaultOperationCancellationState(
+                                        operationInProgress: true,
+                                        canCancel: notification.CanCancel);
+                                }
+                                catch (Exception presentationException)
+                                {
+                                    // Progress presentation cannot change the Application assessment outcome.
+                                    _logger.LogError(
+                                        "Vault-health progress presentation failed. FailureType={FailureType}.",
+                                        presentationException.GetType().Name);
+                                }
+                            });
+                        }
+                        catch (Exception dispatchException)
+                        {
+                            // UI dispatch is optional presentation metadata, not an assessment dependency.
+                            _logger.LogWarning(
+                                "Vault-health progress dispatch failed. FailureType={FailureType}.",
+                                dispatchException.GetType().Name);
+                        }
+                    });
+
+                // The Application overload is ordered query, progress, cancellation token.
+                assessment = await _assessVaultHealthHandler.HandleAsync(
+                    new AssessVaultHealthQuery(),
+                    progress: progress,
+                    cancellationToken: cancellationToken);
+
+                // Do not return a result across a security-session revision boundary.
+                if (!IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+                {
+                    assessment = null;
+                }
+            }
+            finally
+            {
+                // The request wrapper invalidates queued callbacks after the modal request drains.
+                Volatile.Write(ref _vaultOperationCanCancel, 0);
+                Volatile.Write(ref _isVaultOperationInProgress, 0);
+            }
+        });
+
+        return assessment;
+    }
+
+    /// <summary>
+    /// Resolves an Application health stage to its safe presentation message.
+    /// </summary>
+    /// <param name="stage">The actual stage reported by the Application assessment.</param>
+    /// <returns>A fixed UI message that does not expose diagnostic or protected data.</returns>
+    private static string GetVaultHealthProgressMessage(
+        VaultHealthProgressStage stage)
+    {
+        return stage switch
+        {
+            VaultHealthProgressStage.DatabaseIntegrity =>
+                UiMessages.VaultHealthDatabaseIntegrityStatus,
+
+            VaultHealthProgressStage.DocumentArtifactReconciliation =>
+                UiMessages.VaultHealthDocumentArtifactReconciliationStatus,
+
+            VaultHealthProgressStage.MigrationLifecycle =>
+                UiMessages.VaultHealthMigrationLifecycleStatus,
+
+            VaultHealthProgressStage.RestoreLifecycle =>
+                UiMessages.VaultHealthRestoreLifecycleStatus,
+
+            VaultHealthProgressStage.FinalizingAssessment =>
+                UiMessages.VaultHealthFinalizingAssessmentStatus,
+
+            _ => UiMessages.AssessingVaultHealthStatus
+        };
+    }
+
+    /// <summary>
+    /// Resolves an actual health-check stage to its safe checklist name.
+    /// Finalization is intentionally not represented as a health-check row.
+    /// </summary>
+    /// <param name="stage">The actual health-check stage that started.</param>
+    /// <returns>The approved health-check name.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when the supplied stage is not an individual health check.
+    /// </exception>
+    private static string GetVaultHealthProgressCheckName(
+        VaultHealthProgressStage stage)
+    {
+        return stage switch
+        {
+            VaultHealthProgressStage.DatabaseIntegrity =>
+                UiMessages.VaultHealthSourceDatabaseIntegrity,
+
+            VaultHealthProgressStage.DocumentArtifactReconciliation =>
+                UiMessages.VaultHealthSourceDocumentArtifactReconciliation,
+
+            VaultHealthProgressStage.MigrationLifecycle =>
+                UiMessages.VaultHealthSourceMigrationLifecycle,
+
+            VaultHealthProgressStage.RestoreLifecycle =>
+                UiMessages.VaultHealthSourceRestoreLifecycle,
+
+            _ => throw new ArgumentOutOfRangeException(
+                nameof(stage),
+                stage,
+                "The progress stage does not identify an individual health check.")
+        };
     }
 
     /// <summary>
@@ -1731,6 +1956,19 @@ public sealed class MainFormPresenter : IDisposable
             _report(value);
         }
     }
+
+    /// <summary>
+    /// Starts the asynchronous read-only health-check request flow raised by the main form.
+    /// </summary>
+    /// <param name="sender">The view that raised the request.</param>
+    /// <param name="e">The event data.</param>
+    private async void OnVaultHealthCheckRequested(
+        object? sender,
+        EventArgs e)
+    {
+        await RunVaultHealthCheckRequestAsync();
+    }
+
     /// <summary>
     /// Starts the asynchronous backup request flow raised by the main form.
     /// </summary>
@@ -1771,7 +2009,8 @@ public sealed class MainFormPresenter : IDisposable
         }
 
         CancellationTokenSource? cancellationSource =
-            Volatile.Read(ref _vaultOperationCancellationTokenSource);
+            Volatile.Read(ref _vaultOperationCancellationTokenSource)
+            ?? Volatile.Read(ref _vaultHealthCancellationTokenSource);
 
         try
         {
@@ -1786,6 +2025,166 @@ public sealed class MainFormPresenter : IDisposable
             _logger.LogError(
                 "Vault-operation cancellation request failed. FailureType={FailureType}.",
                 cancellationException.GetType().Name);
+        }
+    }
+
+    /// <summary>
+    /// Runs the health-check progress dialog, Application assessment and
+    /// results presentation as one duplicate-protected main-window request.
+    /// </summary>
+    /// <returns>A task representing the complete health-check request flow.</returns>
+    /// <remarks>
+    /// A Check again request starts a new assessment using a fresh cancellation
+    /// source. The preceding results Form has returned from its session-bound
+    /// modal coordinator and has been disposed before the next progress Form opens.
+    /// </remarks>
+    private async Task RunVaultHealthCheckRequestAsync()
+    {
+        if (Interlocked.CompareExchange(
+                ref _vaultOperationRequestInProgress,
+                1,
+                0) != 0)
+        {
+            return;
+        }
+
+        long expectedSessionRevision =
+            _applicationSecuritySession.CurrentSnapshot.Revision;
+
+        CancellationTokenSource? cancellationSource = null;
+
+        try
+        {
+            if (!EnsureProtectedAccessAvailable() ||
+                !IsAuthorizedSessionRevisionCurrent(expectedSessionRevision) ||
+                IsQuiescing() ||
+                Volatile.Read(ref _isVaultOperationInProgress) != 0)
+            {
+                return;
+            }
+
+            while (true)
+            {
+                // Revalidate admission before creating each assessment cycle.
+                if (!EnsureProtectedAccessAvailable() ||
+                    !IsAuthorizedSessionRevisionCurrent(expectedSessionRevision) ||
+                    IsQuiescing() ||
+                    Volatile.Read(ref _isVaultOperationInProgress) != 0)
+                {
+                    break;
+                }
+
+                // Each assessment cycle owns a fresh cancellation source.
+                var healthCancellationSource =
+                    new CancellationTokenSource();
+
+                cancellationSource = healthCancellationSource;
+
+                if (Interlocked.CompareExchange(
+                        ref _vaultHealthCancellationTokenSource,
+                        healthCancellationSource,
+                        null) is not null)
+                {
+                    healthCancellationSource.Dispose();
+                    cancellationSource = null;
+                    break;
+                }
+
+                // Close the publication race with lock and quiescence transitions.
+                if (healthCancellationSource.IsCancellationRequested ||
+                    !IsAuthorizedSessionRevisionCurrent(expectedSessionRevision) ||
+                    IsQuiescing() ||
+                    Volatile.Read(ref _isVaultOperationInProgress) != 0)
+                {
+                    break;
+                }
+
+                Volatile.Write(ref _vaultOperationCanCancel, 0);
+
+                _view.SetVaultOperationControlsEnabled(false);
+                _view.SetVaultOperationCancellationState(true, false);
+
+                VaultHealthAssessment? assessment = null;
+
+                await _view.ShowVaultOperationProgressDialogAsync(
+                    UiMessages.VaultHealthCheckTitle,
+                    UiMessages.VaultHealthProgressHeading,
+                    UiMessages.VaultHealthProgressDescription,
+                    UiMessages.AssessingVaultHealthStatus,
+                    expectedSessionRevision,
+                    async () =>
+                    {
+                        // Preserve the typed result while using the shared Task-based view contract.
+                        assessment = await AssessVaultHealthTrackedAsync(
+                            expectedSessionRevision,
+                            healthCancellationSource.Token);
+                    },
+                    presentationMode: VaultOperationProgressPresentationMode.HealthAssessment);
+
+                // The progress dialog has returned, drained its operation and been disposed.
+                ReleaseVaultHealthCancellationSource(cancellationSource);
+                cancellationSource = null;
+
+                // Never present an assessment after cancellation or session revocation.
+                if (assessment is null ||
+                    !IsAuthorizedSessionRevisionCurrent(expectedSessionRevision) ||
+                    IsQuiescing())
+                {
+                    break;
+                }
+
+                VaultHealthResultsViewData results =
+                    VaultHealthPresentationMapper.Map(assessment);
+
+                // MainForm returns only after the results Form has been closed and disposed.
+                bool checkAgain =
+                    _view.ShowVaultHealthResults(
+                        results,
+                        expectedSessionRevision);
+
+                if (!checkAgain ||
+                    !IsAuthorizedSessionRevisionCurrent(expectedSessionRevision) ||
+                    IsQuiescing())
+                {
+                    break;
+                }
+
+                // The next iteration starts only after the previous results dialog returned.
+            }
+        }
+        catch (OperationCanceledException) when (
+            cancellationSource?.IsCancellationRequested == true)
+        {
+            // Revocation, disposal and quiescence are expected cancellation boundaries.
+            // A cancelled operation deliberately produces no results dialog.
+        }
+        catch (Exception exception)
+        {
+            _logger.LogError(
+                "Vault-health request presentation failed. FailureType={FailureType}.",
+                exception.GetType().Name);
+
+            if (IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+            {
+                _view.ShowError(
+                    UiMessages.UnableToAssessVaultHealth,
+                    UiMessages.VaultHealthCheckTitle,
+                    expectedSessionRevision);
+            }
+        }
+        finally
+        {
+            // Reject progress callbacks queued by the completed assessment cycle.
+            Interlocked.Increment(ref _vaultOperationVersion);
+
+            ReleaseVaultHealthCancellationSource(cancellationSource);
+
+            // Release request admission before restoring the protected menu controls.
+            Interlocked.Exchange(
+                ref _vaultOperationRequestInProgress,
+                0);
+
+            CompleteVaultOperationRequest();
         }
     }
 
@@ -2023,6 +2422,59 @@ public sealed class MainFormPresenter : IDisposable
 
         Interlocked.CompareExchange(
             ref _vaultOperationCancellationTokenSource,
+            null,
+            cancellationSource);
+
+        cancellationSource.Dispose();
+    }
+
+    /// <summary>
+    /// Requests immediate cancellation of the active health assessment.
+    /// </summary>
+    /// <remarks>
+    /// Called before UI dispatch on session revocation and before quiescence or
+    /// disposal drains the tracked operation.
+    /// </remarks>
+    private void CancelVaultHealthAssessmentImmediately()
+    {
+        CancellationTokenSource? cancellationSource =
+            Volatile.Read(ref _vaultHealthCancellationTokenSource);
+
+        if (cancellationSource is null)
+        {
+            return;
+        }
+
+        try
+        {
+            cancellationSource.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Request completion may dispose the source after this read.
+        }
+        catch (Exception cancellationException)
+        {
+            _logger.LogError(
+                "Vault-health cancellation request failed. FailureType={FailureType}.",
+                cancellationException.GetType().Name);
+        }
+    }
+
+    /// <summary>
+    /// Detaches and disposes the cancellation source owned by the health request.
+    /// </summary>
+    /// <param name="cancellationSource">The source created by the request, if it was admitted.</param>
+    private void ReleaseVaultHealthCancellationSource(
+        CancellationTokenSource? cancellationSource)
+    {
+        if (cancellationSource is null)
+        {
+            return;
+        }
+
+        Interlocked.CompareExchange(
+            ref _vaultHealthCancellationTokenSource,
             null,
             cancellationSource);
 

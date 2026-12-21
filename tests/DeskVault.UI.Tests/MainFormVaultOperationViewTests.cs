@@ -6,14 +6,14 @@ using Moq;
 namespace DeskVault.UI.Tests;
 
 /// <summary>
-/// Verifies the main-form vault backup and restore menu commands, confirmations,
-/// cancellation presentation, and recovery-blocked view state.
+/// Verifies the main-form vault backup, restore, and health-check menu commands,
+/// confirmations, cancellation presentation, and recovery-blocked view state.
 /// </summary>
 public sealed class MainFormVaultOperationViewTests
 {
     /// <summary>
-    /// Verifies that backup and restore commands are grouped under Operations,
-    /// remain discoverable, and are enabled only for an authenticated idle session.
+    /// Verifies that backup, restore, and health-check commands are grouped under
+    /// Operations and enabled only for an authenticated idle session.
     /// </summary>
     [Fact]
     public void VaultOperationMenuItems_FollowAuthenticatedAndBusyViewState()
@@ -38,23 +38,31 @@ public sealed class MainFormVaultOperationViewTests
             Assert.IsType<ToolStripMenuItem>(
                 Assert.Single(operationsMenuItem.DropDownItems.Find("restoreVaultMenuItem", false)));
 
+        ToolStripMenuItem checkVaultHealthMenuItem =
+            Assert.IsType<ToolStripMenuItem>(
+                Assert.Single(operationsMenuItem.DropDownItems.Find("checkVaultHealthMenuItem", false)));
+
         StatusStrip statusStrip =
             Assert.Single(form.Controls.OfType<StatusStrip>());
 
-        // The two commands are siblings under Operations, not status-strip actions.
+        // These vault commands are siblings under Operations, not status-strip actions.
         Assert.Equal(UiMessages.OperationsMenu, operationsMenuItem.Text);
-        Assert.True(operationsMenuItem.DropDownItems.Count >= 2);
+        Assert.True(operationsMenuItem.DropDownItems.Count >= 3);
         Assert.Equal("backupVaultMenuItem", operationsMenuItem.DropDownItems[0].Name);
         Assert.Equal("restoreVaultMenuItem", operationsMenuItem.DropDownItems[1].Name);
+        Assert.Equal("checkVaultHealthMenuItem", operationsMenuItem.DropDownItems[2].Name);
+        Assert.Equal(UiMessages.CheckVaultHealthButton, checkVaultHealthMenuItem.Text);
+        Assert.Equal(UiMessages.VaultHealthButtonToolTip, checkVaultHealthMenuItem.ToolTipText);
+
         Assert.Empty(statusStrip.Items.Find("backupVaultButton", false));
         Assert.Empty(statusStrip.Items.Find("restoreVaultButton", false));
-
-
+        Assert.Empty(statusStrip.Items.Find("checkVaultHealthButton", false));
 
         // Protected operations are unavailable before authentication.
         Assert.True(operationsMenuItem.Enabled);
         Assert.False(backupMenuItem.Enabled);
         Assert.False(restoreMenuItem.Enabled);
+        Assert.False(checkVaultHealthMenuItem.Enabled);
 
         // Act
         form.ShowAuthenticatedState();
@@ -62,23 +70,58 @@ public sealed class MainFormVaultOperationViewTests
         // Assert
         Assert.True(backupMenuItem.Enabled);
         Assert.True(restoreMenuItem.Enabled);
+        Assert.True(checkVaultHealthMenuItem.Enabled);
 
-        // Avoid invoking the live presenter from this view-state test.
-        // Native folder-picker interaction is covered by manual UI testing.
-
-        // Act: an active vault operation prevents duplicate submissions.
+        // An active vault operation prevents duplicate submissions.
         form.SetVaultOperationControlsEnabled(false);
 
-        // Assert
         Assert.False(backupMenuItem.Enabled);
         Assert.False(restoreMenuItem.Enabled);
+        Assert.False(checkVaultHealthMenuItem.Enabled);
 
-        // Act: locking the security session keeps the commands unavailable.
+        // Locking the security session keeps the commands unavailable.
         form.ShowLockedState();
 
-        // Assert
         Assert.False(backupMenuItem.Enabled);
         Assert.False(restoreMenuItem.Enabled);
+        Assert.False(checkVaultHealthMenuItem.Enabled);
+    }
+
+    /// <summary>
+    /// Verifies that selecting Check Vault Health raises the corresponding
+    /// request event through the MainForm view boundary.
+    /// </summary>
+    [Fact]
+    public void CheckVaultHealthMenuItem_RaisesVaultHealthCheckRequested()
+    {
+        // Arrange
+        using MainForm form =
+            MainFormDialogTests.CreateMainForm(
+                Mock.Of<ISessionBoundDialogCoordinator>());
+
+        MenuStrip mainMenuStrip =
+            Assert.Single(form.Controls.OfType<MenuStrip>());
+
+        ToolStripMenuItem operationsMenuItem =
+            Assert.IsType<ToolStripMenuItem>(
+                Assert.Single(mainMenuStrip.Items.Find("operationsMenuItem", false)));
+
+        ToolStripMenuItem checkVaultHealthMenuItem =
+            Assert.IsType<ToolStripMenuItem>(
+                Assert.Single(operationsMenuItem.DropDownItems.Find("checkVaultHealthMenuItem", false)));
+
+        int requestCount = 0;
+
+        form.VaultHealthCheckRequested +=
+            (_, _) => requestCount++;
+
+        form.ShowAuthenticatedState();
+
+        // Act
+        checkVaultHealthMenuItem.PerformClick();
+
+        // Assert
+        Assert.Equal(1, requestCount);
     }
 
     /// <summary>
@@ -260,6 +303,10 @@ public sealed class MainFormVaultOperationViewTests
             Assert.IsType<ToolStripMenuItem>(
                 Assert.Single(operationsMenuItem.DropDownItems.Find("restoreVaultMenuItem", false)));
 
+        ToolStripMenuItem checkVaultHealthMenuItem =
+            Assert.IsType<ToolStripMenuItem>(
+                Assert.Single(operationsMenuItem.DropDownItems.Find("checkVaultHealthMenuItem", false)));
+
         StatusStrip statusStrip =
             Assert.Single(form.Controls.OfType<StatusStrip>());
 
@@ -284,6 +331,7 @@ public sealed class MainFormVaultOperationViewTests
         Assert.True(operationsMenuItem.Enabled);
         Assert.False(backupMenuItem.Enabled);
         Assert.False(restoreMenuItem.Enabled);
+        Assert.False(checkVaultHealthMenuItem.Enabled);
         Assert.False(unlockButton.Available);
         Assert.False(unlockButton.Enabled);
         Assert.False(importButton.Enabled);
@@ -332,7 +380,7 @@ public sealed class MainFormVaultOperationViewTests
         Assert.True(searchTextBox.Enabled);
     }
     /// <summary>
-    /// Verifies that restore-maintenance closure disables Operations commands
+    /// Verifies that restore-maintenance closure disables all Operations commands
     /// and that ending the view barrier alone does not authorize re-admission.
     /// </summary>
     [Fact]
@@ -358,30 +406,36 @@ public sealed class MainFormVaultOperationViewTests
             Assert.IsType<ToolStripMenuItem>(
                 Assert.Single(operationsMenuItem.DropDownItems.Find("restoreVaultMenuItem", false)));
 
+        ToolStripMenuItem checkVaultHealthMenuItem =
+            Assert.IsType<ToolStripMenuItem>(
+                Assert.Single(operationsMenuItem.DropDownItems.Find("checkVaultHealthMenuItem", false)));
+
         form.ShowAuthenticatedState();
+
         Assert.True(backupMenuItem.Enabled);
         Assert.True(restoreMenuItem.Enabled);
+        Assert.True(checkVaultHealthMenuItem.Enabled);
 
-        // Act: whole-vault restore maintenance closes ordinary presentation admission.
+        // Whole-vault restore maintenance closes ordinary presentation admission.
         form.SetVaultMaintenanceInProgress(true);
 
-        // Assert
         Assert.False(backupMenuItem.Enabled);
         Assert.False(restoreMenuItem.Enabled);
+        Assert.False(checkVaultHealthMenuItem.Enabled);
 
-        // Act: releasing the view barrier does not itself prove that shared
+        // Releasing the view barrier does not itself prove that shared
         // active-use admission is safe to reopen.
         form.SetVaultMaintenanceInProgress(false);
 
-        // Assert
         Assert.False(backupMenuItem.Enabled);
         Assert.False(restoreMenuItem.Enabled);
+        Assert.False(checkVaultHealthMenuItem.Enabled);
 
-        // Act: the presenter explicitly reports that admission may reopen.
+        // The presenter explicitly reports that admission may reopen.
         form.SetVaultOperationControlsEnabled(true);
 
-        // Assert
         Assert.True(backupMenuItem.Enabled);
         Assert.True(restoreMenuItem.Enabled);
+        Assert.True(checkVaultHealthMenuItem.Enabled);
     }
 }

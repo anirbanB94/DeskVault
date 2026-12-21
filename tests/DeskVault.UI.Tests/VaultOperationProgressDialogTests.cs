@@ -1,4 +1,6 @@
 using DeskVault.UI.Forms;
+using DeskVault.UI.Resources;
+using DeskVault.UI.Views;
 
 namespace DeskVault.UI.Tests;
 
@@ -54,6 +56,165 @@ public sealed class VaultOperationProgressDialogTests
         Assert.Equal(expectedStage, stageLabel.Text);
     }
 
+    /// <summary>
+    /// Verifies that health-check history retains the completed stage while
+    /// the next actual health check is executing.
+    /// </summary>
+    [Fact]
+    public void HealthAssessmentProgress_WhenNextCheckStarts_RetainsPreviousCheckAsFinished()
+    {
+        // Arrange
+        using TestableVaultOperationProgressDialog dialog =
+            CreateDialog(VaultOperationProgressPresentationMode.HealthAssessment);
+
+        dialog.Show();
+
+        // Act
+        dialog.UpdateHealthAssessmentProgress(
+            UiMessages.VaultHealthDatabaseIntegrityStatus,
+            UiMessages.VaultHealthSourceDatabaseIntegrity,
+            isFinalizing: false);
+
+        dialog.UpdateHealthAssessmentProgress(
+            UiMessages.VaultHealthDocumentArtifactReconciliationStatus,
+            UiMessages.VaultHealthSourceDocumentArtifactReconciliation,
+            isFinalizing: false);
+
+        // Assert
+        ListView history = Assert.IsType<ListView>(
+            Assert.Single(dialog.Controls.Find("healthCheckListView", true)));
+
+        Assert.Equal(2, history.Items.Count);
+
+        Assert.True(
+            history.GetItemRect(1).Bottom <= history.ClientRectangle.Bottom,
+            "All reported health checks must fit in the visible checklist.");
+
+        Label descriptionLabel = Assert.IsType<Label>(
+            Assert.Single(dialog.Controls.Find("descriptionLabel", true)));
+
+        Label healthCheckHeadingLabel = Assert.IsType<Label>(
+            Assert.Single(dialog.Controls.Find("healthCheckHeadingLabel", true)));
+
+        int measuredDescriptionHeight = TextRenderer.MeasureText(
+            descriptionLabel.Text,
+            descriptionLabel.Font,
+            new Size(descriptionLabel.Width, 1000),
+            TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl).Height;
+
+        Assert.True(descriptionLabel.Height >= measuredDescriptionHeight);
+        Assert.True(healthCheckHeadingLabel.Top >= descriptionLabel.Bottom);
+        Assert.True(history.Top >= healthCheckHeadingLabel.Bottom);
+
+        Assert.Equal(
+            UiMessages.VaultHealthSourceDatabaseIntegrity,
+            history.Items[0].Text);
+
+        Assert.Equal(
+            UiMessages.VaultHealthProgressCheckFinished,
+            history.Items[0].SubItems[1].Text);
+
+        Assert.Equal(
+            UiMessages.VaultHealthSourceDocumentArtifactReconciliation,
+            history.Items[1].Text);
+
+        Assert.Equal(
+            UiMessages.VaultHealthProgressCheckInProgress,
+            history.Items[1].SubItems[1].Text);
+
+
+        ProgressBar progressBar = Assert.IsType<ProgressBar>(
+            Assert.Single(dialog.Controls.Find("operationProgressBar", true)));
+
+        Assert.Equal(ProgressBarStyle.Marquee, progressBar.Style);
+    }
+
+    /// <summary>
+    /// Verifies that finalization finishes the last health check, remains a
+    /// separate current stage, and disables user cancellation.
+    /// </summary>
+    [Fact]
+    public void HealthAssessmentProgress_WhenFinalizationStarts_FinishesChecksAndDisablesCancellation()
+    {
+        // Arrange
+        using TestableVaultOperationProgressDialog dialog =
+            CreateDialog(VaultOperationProgressPresentationMode.HealthAssessment);
+
+        dialog.Show();
+        dialog.SetCancellationEnabled(true);
+
+        dialog.UpdateHealthAssessmentProgress(
+            UiMessages.VaultHealthDatabaseIntegrityStatus,
+            UiMessages.VaultHealthSourceDatabaseIntegrity,
+            isFinalizing: false);
+
+        dialog.UpdateHealthAssessmentProgress(
+            UiMessages.VaultHealthRestoreLifecycleStatus,
+            UiMessages.VaultHealthSourceRestoreLifecycle,
+            isFinalizing: false);
+
+        // Act
+        dialog.UpdateHealthAssessmentProgress(
+            UiMessages.VaultHealthFinalizingAssessmentStatus,
+            checkName: null,
+            isFinalizing: true);
+
+        // Assert
+        ListView history = Assert.IsType<ListView>(
+            Assert.Single(dialog.Controls.Find("healthCheckListView", true)));
+
+        Assert.Equal(2, history.Items.Count);
+
+        Assert.Equal(
+            UiMessages.VaultHealthSourceDatabaseIntegrity,
+            history.Items[0].Text);
+
+        Assert.Equal(
+            UiMessages.VaultHealthSourceRestoreLifecycle,
+            history.Items[1].Text);
+
+        Assert.Equal(
+            UiMessages.VaultHealthProgressCheckFinished,
+            history.Items[0].SubItems[1].Text);
+
+        Assert.Equal(
+            UiMessages.VaultHealthProgressCheckFinished,
+            history.Items[1].SubItems[1].Text);
+
+        Label stageLabel = Assert.IsType<Label>(
+            Assert.Single(dialog.Controls.Find("stageLabel", true)));
+
+        Assert.Equal(
+            UiMessages.VaultHealthFinalizingAssessmentStatus,
+            stageLabel.Text);
+
+        Button cancelButton = Assert.IsType<Button>(
+            Assert.Single(dialog.Controls.Find("cancelButton", true)));
+
+        Assert.False(cancelButton.Enabled);
+    }
+
+    /// <summary>
+    /// Verifies that standard backup/restore progress does not display the
+    /// health-assessment checklist.
+    /// </summary>
+    [Fact]
+    public void StandardVaultOperationProgress_DoesNotDisplayHealthAssessmentHistory()
+    {
+        // Arrange
+        using TestableVaultOperationProgressDialog dialog = CreateDialog();
+        dialog.Show();
+
+        // Act
+        dialog.UpdateStage("Validating the selected backup...");
+
+        // Assert
+        ListView history = Assert.IsType<ListView>(
+            Assert.Single(dialog.Controls.Find("healthCheckListView", true)));
+
+        Assert.False(history.Visible);
+        Assert.Empty(history.Items);
+    }
     /// <summary>
     /// Verifies that document counts switch the progress bar to a true determinate percentage.
     /// </summary>
@@ -200,9 +361,11 @@ public sealed class VaultOperationProgressDialogTests
     /// Creates a test dialog that exposes the protected closing callback.
     /// </summary>
     /// <returns>The testable progress dialog.</returns>
-    private static TestableVaultOperationProgressDialog CreateDialog()
+    private static TestableVaultOperationProgressDialog CreateDialog(
+        VaultOperationProgressPresentationMode presentationMode =
+            VaultOperationProgressPresentationMode.StandardVaultOperation)
     {
-        return new TestableVaultOperationProgressDialog();
+        return new TestableVaultOperationProgressDialog(presentationMode);
     }
 
     /// <summary>
@@ -229,12 +392,15 @@ public sealed class VaultOperationProgressDialogTests
         /// <summary>
         /// Initializes the test dialog with stable presentation text.
         /// </summary>
-        public TestableVaultOperationProgressDialog()
+        public TestableVaultOperationProgressDialog(
+            VaultOperationProgressPresentationMode presentationMode =
+                VaultOperationProgressPresentationMode.StandardVaultOperation)
             : base(
                 "Vault Backup",
                 "Creating your vault backup",
                 "DeskVault is creating a secure backup.",
-                "Creating vault backup...")
+                "Creating vault backup...",
+                presentationMode)
         {
         }
 

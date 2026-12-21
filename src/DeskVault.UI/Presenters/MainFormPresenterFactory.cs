@@ -6,6 +6,7 @@ using DeskVault.Application.Documents.Queries.SearchDocuments;
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Vaults.Commands.CreateVaultBackupPackage;
 using DeskVault.Application.Vaults.Commands.RestoreVault;
+using DeskVault.Application.Vaults.Queries.AssessVaultHealth;
 using DeskVault.Application.Workspaces.Commands.CloseWorkspace;
 using DeskVault.Application.Workspaces.Commands.CreateWorkspace;
 using DeskVault.Application.Workspaces.Commands.DeleteWorkspace;
@@ -28,6 +29,8 @@ public sealed class MainFormPresenterFactory : IMainFormPresenterFactory
     private readonly CreateVaultBackupPackageHandler _createVaultBackupPackageHandler;
     /// <summary>Handles Application-level vault restoration requests.</summary>
     private readonly RestoreVaultHandler _restoreVaultHandler;
+    /// <summary>Handles read-only Application-level vault-health assessments.</summary>
+    private readonly AssessVaultHealthHandler _assessVaultHealthHandler;
     /// <summary>Coordinates process-local active-use admission around maintenance.</summary>
     private readonly DeskVaultStartupCoordinator _startupCoordinator;
     /// <summary>Handles document import requests.</summary>
@@ -66,6 +69,7 @@ public sealed class MainFormPresenterFactory : IMainFormPresenterFactory
     /// </summary>
     /// <param name="createVaultBackupPackageHandler">Handles encrypted vault-backup use cases.</param>
     /// <param name="restoreVaultHandler">Handles encrypted vault-restore use cases.</param>
+    /// <param name="assessVaultHealthHandler">Runs read-only Application vault-health assessments.</param>
     /// <param name="startupCoordinator">Coordinates shared vault admission around exclusive restore maintenance.</param>
     /// <param name="importDocumentHandler">Handles document import use cases.</param>
     /// <param name="removeDocumentHandler">Handles document removal use cases.</param>
@@ -85,6 +89,7 @@ public sealed class MainFormPresenterFactory : IMainFormPresenterFactory
     public MainFormPresenterFactory(
         CreateVaultBackupPackageHandler createVaultBackupPackageHandler,
         RestoreVaultHandler restoreVaultHandler,
+        AssessVaultHealthHandler assessVaultHealthHandler,
         DeskVaultStartupCoordinator startupCoordinator,
         ImportDocumentHandler importDocumentHandler,
         RemoveDocumentHandler removeDocumentHandler,
@@ -104,6 +109,7 @@ public sealed class MainFormPresenterFactory : IMainFormPresenterFactory
     {
         ArgumentNullException.ThrowIfNull(createVaultBackupPackageHandler);
         ArgumentNullException.ThrowIfNull(restoreVaultHandler);
+        ArgumentNullException.ThrowIfNull(assessVaultHealthHandler);
         ArgumentNullException.ThrowIfNull(startupCoordinator);
         ArgumentNullException.ThrowIfNull(importDocumentHandler);
         ArgumentNullException.ThrowIfNull(removeDocumentHandler);
@@ -123,6 +129,7 @@ public sealed class MainFormPresenterFactory : IMainFormPresenterFactory
 
         _createVaultBackupPackageHandler = createVaultBackupPackageHandler;
         _restoreVaultHandler = restoreVaultHandler;
+        _assessVaultHealthHandler = assessVaultHealthHandler;
         _startupCoordinator = startupCoordinator;
         _importDocumentHandler = importDocumentHandler;
         _removeDocumentHandler = removeDocumentHandler;
@@ -154,6 +161,7 @@ public sealed class MainFormPresenterFactory : IMainFormPresenterFactory
             view,
             _createVaultBackupPackageHandler,
             _restoreVaultHandler,
+            _assessVaultHealthHandler,
             _startupCoordinator,
             _importDocumentHandler,
             _removeDocumentHandler,

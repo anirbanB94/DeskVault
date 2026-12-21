@@ -73,8 +73,10 @@ The Application contract defines:
 - stable source, diagnostic, presentation, and guidance identifiers;
 - an immutable finding and source-result representation;
 - the Application-facing `IVaultHealthCheckSource` port;
-- an immutable aggregate assessment and deterministic pure aggregation; and
-- the separate startup-observation value and publisher/reader ports.
+- an immutable aggregate assessment and deterministic pure aggregation;
+- the separate startup-observation value and publisher/reader ports; and
+- the immutable `VaultHealthProgress` / `VaultHealthProgressStage` contract
+  used to publish actual assessment-stage and cancellation-capability metadata.
 
 The currently required health sources are:
 
@@ -132,6 +134,66 @@ It neither acquires nor releases shared admission, does not acquire the
 exclusive whole-vault maintenance gate, and does not replace startup recovery
 or restore admission checks. The assessment is a coordinated diagnostic
 observation, not an atomic transaction spanning the database and filesystem.
+
+### Health Progress Contract and Publication Semantics
+
+The Application health query slice defines an immutable, UI-neutral progress
+contract through `VaultHealthProgress` and `VaultHealthProgressStage`. A
+notification contains only the controlled stage identifier and the
+cancellation capability for that stage. It does not contain presentation text,
+percentages, duration estimates, document counts, findings, diagnostic detail,
+provider output, paths, document identities, credentials, or protected data.
+
+The supported stages follow the same deterministic order as the actual health
+orchestration:
+
+1. `DatabaseIntegrity`, immediately before the registered database-integrity
+   source is invoked;
+2. `DocumentArtifactReconciliation`, immediately before the existing
+   coordinated reconciliation handler is invoked;
+3. `MigrationLifecycle`, immediately before the registered migration-lifecycle
+   source is invoked, when that source is registered;
+4. `RestoreLifecycle`, immediately before the registered restore-lifecycle
+   source is invoked, when that source is registered; and
+5. `FinalizingAssessment`, after all invoked sources have returned and the
+   process-local startup observations have been collected, immediately before
+   synchronous aggregate assessment.
+
+The document/artifact reconciliation handler is a required Application
+collaborator and its stage is reported whenever that handler is invoked. The
+database-integrity, migration-lifecycle, and restore-lifecycle stages are
+reported only when their corresponding optional source is registered and will
+actually be invoked. An absent optional source is not represented by a
+fabricated running notification. Its missing result remains subject to the
+existing aggregation completeness rules and cannot be interpreted as a pass.
+
+The first four source-stage notifications report `CanCancel = true`, matching
+the cancellation-aware source operation boundary. The finalization notification
+reports `CanCancel = false`: aggregate calculation is synchronous and is not a
+user-cancellable source operation. This presentation capability does not weaken
+security invalidation. Cancellation requested by session revocation, disposal,
+or quiescence remains authoritative and is checked at the operation boundary
+before an assessment can be returned; the captured security-session revision
+must still be current before publication.
+
+Progress is observational metadata, not an input to assessment authority. A
+progress observer failure must not change source invocation, source-failure
+classification, aggregation, findings, completeness, or session authorization.
+The handler isolates observer failures and continues the assessment. Cancellation
+of the assessment itself remains cancellation and is never converted into a
+successful or partial result because progress was reported.
+
+Presentation owns the mapping of controlled stage identifiers to safe user-
+facing text, UI-thread dispatch, visible stage retention, and progress-dialog
+layout. A stage notification indicates that the corresponding operation is
+starting; it does not establish that the check passed. A later stage or the
+finalization stage may be used by presentation to retire the preceding
+execution row. A check that did not start must remain distinguishable from an
+executed check, and its actual outcome is obtained only from the aggregate
+assessment and its source results. Presentation may synchronize a stage
+transition with application of that state to the UI, but it must keep the WinForms
+message loop responsive. The Application contract defines no fixed display
+interval, percentage, ETA, or visual animation policy.
 
 ### Coordinated Document/Artifact Health Assessment
 
@@ -507,6 +569,12 @@ The contract preserves these established boundaries:
   independent of the health state and completeness calculation.
 - Application composition exposes one shared buffer through narrow ports
   without adding Infrastructure or UI dependencies.
+- Health progress uses a stable Application-owned contract that exposes
+  actual sequential stages and cancellation capability without coupling the
+  use case to WinForms or presentation wording.
+- Missing optional health sources are not represented as executed stages, and
+  synchronous finalization is explicitly distinguishable from cancellable
+  source work.
 
 ### Negative
 
@@ -686,12 +754,39 @@ The contract and its implementation must demonstrate at least:
 39. Production dependency injection resolves the Application health
     orchestrator together with the three Infrastructure health sources and
     the authoritative reconciliation handler.
+40. `VaultHealthProgress` is immutable and contains only a defined
+    `VaultHealthProgressStage` and the cancellation capability; it exposes no
+    arbitrary UI text, percentages, durations, findings, provider details,
+    paths, document identities, credentials, or protected data.
+41. The Application orchestrator publishes each source-stage notification
+    immediately before that source is invoked and in deterministic execution
+    order. The document/artifact reconciliation stage is reported whenever
+    its required handler is invoked.
+42. Database-integrity, migration-lifecycle, and restore-lifecycle progress
+    stages are emitted only when the corresponding optional source is
+    registered and will be invoked; an absent optional source is not reported
+    as running and cannot be treated as a successful result.
+43. `FinalizingAssessment` is published only after all invoked source checks
+    have returned and startup observations have been collected, immediately
+    before synchronous aggregation, with `CanCancel = false`.
+44. A progress-observer failure does not alter source execution, assessment
+    results, aggregation, source-failure classification, or session
+    authorization; assessment cancellation and session invalidation remain
+    authoritative.
+45. Presentation maps only controlled stage values to safe messages, keeps
+    its UI message loop responsive, and does not infer a passed check from a
+    stage-start or execution-finished notification. A check that did not run
+    remains distinguishable from one that executed; authoritative outcomes
+    come from the returned assessment and source results.
 
 ## Related Decisions
 
 - ADR-0002 defines the Application vertical-slice organization and the
   separation between Application contracts, Infrastructure implementations,
   and presentation composition.
+- ADR-0007 defines the WinForms Passive View/presenter interaction model
+  and the session-bound modal-dialog lifetime reused by the health progress
+  and results dialogs.
 - ADR-0004 defines document encryption, canonical document-artifact identity,
   and document-key ownership.
 - ADR-0009 defines encrypted SQLite, strict database-key retrieval, and the
