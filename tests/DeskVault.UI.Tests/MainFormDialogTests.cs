@@ -340,10 +340,14 @@ public sealed class MainFormDialogTests
 
     /// <summary>
     /// Verifies a results dialog cannot replace clipboard contents after its
-    /// originating security session becomes unavailable.
+    /// originating security session changes or its authorized revision becomes stale.
     /// </summary>
-    [Fact]
-    public void ShowVaultHealthResults_WhenSessionBecomesUnavailableBeforeCopy_DoesNotReplaceClipboard()
+    [Theory]
+    [InlineData(ApplicationSecuritySessionState.Locked)]
+    [InlineData(ApplicationSecuritySessionState.Unavailable)]
+    [InlineData(ApplicationSecuritySessionState.Authenticated)]
+    public void ShowVaultHealthResults_WhenSessionChangesBeforeCopy_DoesNotReplaceClipboard(
+        ApplicationSecuritySessionState sessionStateAfterChange)
     {
         RunOnStaThread(() =>
         {
@@ -392,7 +396,7 @@ public sealed class MainFormDialogTests
                             // results dialog is still open.
                             currentSnapshot =
                                 new ApplicationSecuritySessionSnapshot(
-                                    ApplicationSecuritySessionState.Unavailable,
+                                    sessionStateAfterChange,
                                     expectedSessionRevision + 1);
 
                             Button copyButton =
