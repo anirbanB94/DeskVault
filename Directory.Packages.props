@@ -7,11 +7,11 @@
   <ItemGroup>
 
     <!-- Production packages -->
-    <PackageVersion Include="AngleSharp" Version="1.11.1" />
-    <PackageVersion Include="AngleSharp.Css" Version="1.6.0" />
+    <PackageVersion Include="AngleSharp" Version="1.11.3" />
+    <PackageVersion Include="AngleSharp.Css" Version="1.6.1" />
     <PackageVersion Include="CsvHelper" Version="34.1.0" />
-    <PackageVersion Include="Markdig" Version="1.6.0" />
-    <PackageVersion Include="YamlDotNet" Version="18.1.1" />
+    <PackageVersion Include="Markdig" Version="1.8.0" />
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
     <PackageVersion Include="ini-parser-netstandard" Version="2.5.3" />
 
     <PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.16" />
