@@ -38,6 +38,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
+using System.Collections.Concurrent;
 using System.Reflection;
 using System.Text;
 using DiagnosticOperationCodes = DeskVault.Shared.Resources.DiagnosticOperationCodes;
@@ -8512,7 +8513,7 @@ public sealed class MainFormPresenterTests
                 It.IsAny<string>(),
                 It.IsAny<long>(),
                 It.IsAny<Func<Task>>(),
-                DeskVault.UI.Views.VaultOperationProgressPresentationMode.HealthAssessment),
+                VaultOperationProgressPresentationMode.HealthAssessment),
             Times.Once);
 
         presenter.ResumeAfterQuiescence();
@@ -8603,6 +8604,438 @@ public sealed class MainFormPresenterTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies an authenticated session revision change fences queued health
+    /// progress and prevents completion from publishing an earlier session's result.
+    /// </summary>
+    [Fact]
+    public async Task OnApplicationSecuritySessionStateChanged_WhenAuthenticatedRevisionChanges_DropsStaleHealthProgressAndResults()
+    {
+        // Arrange
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var securitySession = new Mock<IApplicationSecuritySession>();
+        var healthSource = new BlockingVaultHealthCheckSource();
+
+        var operationCompleted =
+            new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var requestCompleted =
+            new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var queuedUiActions =
+            new ConcurrentQueue<Action>();
+
+        using var uiActionAvailable =
+            new SemaphoreSlim(0);
+
+        Action? sessionNotificationAction = null;
+        int captureNextPostAsSessionNotification = 0;
+
+        ApplicationSecuritySessionSnapshot currentSnapshot =
+            new(
+                ApplicationSecuritySessionState.Authenticated,
+                0);
+
+        securitySession
+            .SetupGet(session => session.CurrentSnapshot)
+            .Returns(() => currentSnapshot);
+
+        view
+            .Setup(target => target.ShowVaultOperationProgressDialogAsync(
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<long>(),
+                It.IsAny<Func<Task>>(),
+                VaultOperationProgressPresentationMode.HealthAssessment))
+            .Returns((
+                string _,
+                string _,
+                string _,
+                string _,
+                long _,
+                Func<Task> operation,
+                VaultOperationProgressPresentationMode _) =>
+                    ExecuteVaultHealthOperationAsync(
+                        operation,
+                        operationCompleted));
+
+        // Signal only after the Presenter has reached its final UI-dispatch boundary.
+        view
+            .Setup(target => target.SetVaultOperationControlsEnabled(true))
+            .Callback(() => requestCompleted.TrySetResult(true));
+
+        Action<Action> enqueueUiAction = action =>
+        {
+            if (Interlocked.Exchange(
+                    ref captureNextPostAsSessionNotification,
+                    0) == 1)
+            {
+                sessionNotificationAction = action;
+            }
+
+            queuedUiActions.Enqueue(action);
+            uiActionAvailable.Release();
+        };
+
+        AssessVaultHealthHandler healthHandler =
+            MainFormDialogTests.CreateAssessVaultHealthHandler(
+                securitySession.Object,
+                [healthSource]);
+
+        using MainFormPresenter presenter =
+            CreatePresenter(
+                view,
+                searchStore,
+                applicationSecuritySession: securitySession,
+                postToUi: enqueueUiAction,
+                assessVaultHealthHandler: healthHandler);
+
+        try
+        {
+            // Act 1: begin the assessment and hold its first source open.
+            view.Raise(
+                target => target.VaultHealthCheckRequested += null,
+                EventArgs.Empty);
+
+            _ = await healthSource.AssessmentStarted.WaitAsync(
+                TimeSpan.FromSeconds(5),
+                TestContext.Current.CancellationToken);
+
+            Assert.NotEmpty(queuedUiActions);
+
+            // Act 2: the session remains authenticated, but its revision changes.
+            // Capture the UI notification separately from the queued health progress.
+            Volatile.Write(
+                ref captureNextPostAsSessionNotification,
+                1);
+
+            currentSnapshot =
+                new ApplicationSecuritySessionSnapshot(
+                    ApplicationSecuritySessionState.Authenticated,
+                    1);
+
+            securitySession.Raise(
+                session => session.StateChanged += null,
+                currentSnapshot);
+
+            Assert.NotNull(sessionNotificationAction);
+
+            // The Application handler must reject the assessment because its
+            // authenticated session revision changed while the source was active.
+            healthSource.ReleaseAssessment();
+
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(
+                () => operationCompleted.Task.WaitAsync(
+                    TimeSpan.FromSeconds(5),
+                    TestContext.Current.CancellationToken));
+
+            // Process queued UI work in order. The originating session notification
+            // itself is withheld; every old progress callback must reject revision 0.
+            while (!requestCompleted.Task.IsCompleted)
+            {
+                bool actionAvailable =
+                    await uiActionAvailable.WaitAsync(
+                        TimeSpan.FromSeconds(5),
+                        TestContext.Current.CancellationToken);
+
+                Assert.True(
+                    actionAvailable,
+                    "The Presenter did not queue its completion UI action.");
+
+                Assert.True(
+                    queuedUiActions.TryDequeue(out Action? queuedAction));
+
+                if (!ReferenceEquals(
+                        queuedAction,
+                        sessionNotificationAction))
+                {
+                    queuedAction!();
+                }
+            }
+
+
+            // Assert: no progress or result owned by revision 0 reaches the view.
+            view.Verify(
+                target => target.UpdateVaultHealthAssessmentProgress(
+                    It.IsAny<string>(),
+                    It.IsAny<string?>(),
+                    It.IsAny<bool>()),
+                Times.Never);
+
+            view.Verify(
+                target => target.ShowVaultHealthResults(
+                    It.IsAny<VaultHealthResultsViewData>(),
+                    It.IsAny<long>()),
+                Times.Never);
+
+            view.Verify(
+                target => target.ShowError(
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
+                    It.IsAny<long>()),
+                Times.Never);
+        }
+        finally
+        {
+            healthSource.ReleaseAssessment();
+        }
+    }
+
+    /// <summary>
+    /// Verifies an unexpected progress-dialog failure produces a controlled
+    /// error and never fabricates or displays a completed health assessment.
+    /// </summary>
+    [Fact]
+    public async Task VaultHealthCheckRequested_WhenProgressPresentationFails_ShowsSafeErrorWithoutResults()
+    {
+        // Arrange
+        const string failureSentinel =
+            "PBI213_HEALTH_PRESENTATION_FAILURE_SENTINEL";
+
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var securitySession = new Mock<IApplicationSecuritySession>();
+
+        var errorShown =
+            new TaskCompletionSource<(string Message, string Title, long Revision)>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+        securitySession
+            .SetupGet(session => session.CurrentSnapshot)
+            .Returns(new ApplicationSecuritySessionSnapshot(
+                ApplicationSecuritySessionState.Authenticated,
+                0));
+
+        view
+            .Setup(target => target.ShowVaultOperationProgressDialogAsync(
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<long>(),
+                It.IsAny<Func<Task>>(),
+                VaultOperationProgressPresentationMode.HealthAssessment))
+            .Returns(Task.FromException(
+                new InvalidOperationException(failureSentinel)));
+
+        view
+            .Setup(target => target.ShowError(
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<long>()))
+            .Callback<string, string, long>(
+                (message, title, revision) =>
+                    errorShown.TrySetResult((
+                        message,
+                        title,
+                        revision)));
+
+        using MainFormPresenter presenter =
+            CreatePresenter(
+                view,
+                searchStore,
+                applicationSecuritySession: securitySession);
+
+        // Act
+        view.Raise(
+            target => target.VaultHealthCheckRequested += null,
+            EventArgs.Empty);
+
+        (string Message, string Title, long Revision) displayedError =
+            await errorShown.Task.WaitAsync(
+                TimeSpan.FromSeconds(5),
+                TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.Equal(
+            UiMessages.UnableToAssessVaultHealth,
+            displayedError.Message);
+
+        Assert.Equal(
+            UiMessages.VaultHealthCheckTitle,
+            displayedError.Title);
+
+        Assert.Equal(
+            0L,
+            displayedError.Revision);
+
+        Assert.DoesNotContain(
+            failureSentinel,
+            displayedError.Message,
+            StringComparison.Ordinal);
+
+        view.Verify(
+            target => target.ShowError(
+                UiMessages.UnableToAssessVaultHealth,
+                UiMessages.VaultHealthCheckTitle,
+                0),
+            Times.Once);
+
+        view.Verify(
+            target => target.ShowVaultHealthResults(
+                It.IsAny<VaultHealthResultsViewData>(),
+                It.IsAny<long>()),
+            Times.Never);
+    }
+
+    /// <summary>
+    /// Verifies an unexpected exception thrown by a health source propagates
+    /// through the Application handler and Presenter request flow, produces
+    /// a controlled error, and never displays fabricated assessment results.
+    /// </summary>
+    [Fact]
+    public async Task VaultHealthCheckRequested_WhenHealthSourceThrows_ShowsSafeErrorWithoutResults()
+    {
+        // Arrange
+        const string failureSentinel =
+            "PBI213_HEALTH_SOURCE_FAILURE_SENTINEL";
+
+        var view = new Mock<IMainFormView>();
+        var searchStore = new Mock<IDocumentSearchStore>();
+        var securitySession = new Mock<IApplicationSecuritySession>();
+
+        var errorShown =
+            new TaskCompletionSource<(string Message, string Title, long Revision)>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+        securitySession
+            .SetupGet(session => session.CurrentSnapshot)
+            .Returns(new ApplicationSecuritySessionSnapshot(
+                ApplicationSecuritySessionState.Authenticated,
+                0));
+
+        var healthSource =
+            new Mock<IVaultHealthCheckSource>(MockBehavior.Strict);
+
+        healthSource
+            .SetupGet(source => source.SourceId)
+            .Returns(VaultHealthSourceId.DatabaseIntegrity);
+
+        // InvalidOperationException is deliberately outside the Application
+        // handler's expected operational-failure filter. It must propagate.
+        healthSource
+            .Setup(source => source.AssessAsync(
+                It.IsAny<CancellationToken>()))
+            .Returns((CancellationToken _) =>
+                Task.FromException<VaultHealthSourceResult>(
+                    new InvalidOperationException(failureSentinel)));
+
+        view
+            .Setup(target => target.PostToUi(It.IsAny<Action>()))
+            .Callback<Action>(action => action());
+
+        // The progress presentation succeeds and invokes the supplied
+        // operation delegate. The exception therefore originates in the
+        // Application health-source assessment, not in the view.
+        view
+            .Setup(target => target.ShowVaultOperationProgressDialogAsync(
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<long>(),
+                It.IsAny<Func<Task>>(),
+                VaultOperationProgressPresentationMode.HealthAssessment))
+            .Returns((
+                string _,
+                string _,
+                string _,
+                string _,
+                long _,
+                Func<Task> operation,
+                VaultOperationProgressPresentationMode _) =>
+                    operation());
+
+        view
+            .Setup(target => target.ShowError(
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<long>()))
+            .Callback<string, string, long>(
+                (message, title, revision) =>
+                    errorShown.TrySetResult((
+                        message,
+                        title,
+                        revision)));
+
+        AssessVaultHealthHandler healthHandler =
+            MainFormDialogTests.CreateAssessVaultHealthHandler(
+                securitySession.Object,
+                [healthSource.Object]);
+
+        using MainFormPresenter presenter =
+            CreatePresenter(
+                view,
+                searchStore,
+                applicationSecuritySession: securitySession,
+                assessVaultHealthHandler: healthHandler);
+
+        // Act: raise the actual Presenter event. Its progress-dialog callback
+        // runs the Application handler and invokes the throwing source.
+        view.Raise(
+            target => target.VaultHealthCheckRequested += null,
+            EventArgs.Empty);
+
+        (string Message, string Title, long Revision) displayedError =
+            await errorShown.Task.WaitAsync(
+                TimeSpan.FromSeconds(5),
+                TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.Equal(
+            UiMessages.UnableToAssessVaultHealth,
+            displayedError.Message);
+
+        Assert.Equal(
+            UiMessages.VaultHealthCheckTitle,
+            displayedError.Title);
+
+        Assert.Equal(
+            0L,
+            displayedError.Revision);
+
+        Assert.DoesNotContain(
+            failureSentinel,
+            displayedError.Message,
+            StringComparison.Ordinal);
+
+        // Prove the health source was invoked and its failure reached
+        // the Presenter catch boundary.
+        healthSource.Verify(
+            source => source.AssessAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        // Prove the progress presentation invoked the real operation delegate.
+        view.Verify(
+            target => target.ShowVaultOperationProgressDialogAsync(
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                0,
+                It.IsAny<Func<Task>>(),
+                VaultOperationProgressPresentationMode.HealthAssessment),
+            Times.Once);
+
+        view.Verify(
+            target => target.ShowError(
+                UiMessages.UnableToAssessVaultHealth,
+                UiMessages.VaultHealthCheckTitle,
+                0),
+            Times.Once);
+
+        view.Verify(
+            target => target.ShowVaultHealthResults(
+                It.IsAny<VaultHealthResultsViewData>(),
+                It.IsAny<long>()),
+            Times.Never);
+    }
     /// <summary>
     /// Verifies Presenter disposal requests cancellation of an active health assessment.
     /// </summary>
@@ -8789,7 +9222,7 @@ public sealed class MainFormPresenterTests
                 It.IsAny<string>(),
                 It.IsAny<long>(),
                 It.IsAny<Func<Task>>(),
-                DeskVault.UI.Views.VaultOperationProgressPresentationMode.StandardVaultOperation),
+                VaultOperationProgressPresentationMode.StandardVaultOperation),
             Times.Never);
 
         backupService.VerifyNoOtherCalls();
@@ -8841,7 +9274,7 @@ public sealed class MainFormPresenterTests
                 It.IsAny<string>(),
                 It.IsAny<long>(),
                 It.IsAny<Func<Task>>(),
-                DeskVault.UI.Views.VaultOperationProgressPresentationMode.StandardVaultOperation),
+                VaultOperationProgressPresentationMode.StandardVaultOperation),
             Times.Never);
     }
 
@@ -9118,7 +9551,7 @@ public sealed class MainFormPresenterTests
                 It.IsAny<string>(),
                 It.IsAny<long>(),
                 It.IsAny<Func<Task>>(),
-                DeskVault.UI.Views.VaultOperationProgressPresentationMode.StandardVaultOperation))
+                VaultOperationProgressPresentationMode.StandardVaultOperation))
             .Returns((
                 string _,
                 string _,
@@ -9126,7 +9559,7 @@ public sealed class MainFormPresenterTests
                 string _,
                 long _,
                 Func<Task> operation,
-                DeskVault.UI.Views.VaultOperationProgressPresentationMode _) =>
+                VaultOperationProgressPresentationMode _) =>
                     operation());
 
         view.Setup(target => target.SetVaultOperationCancellationState(
@@ -9675,7 +10108,7 @@ public sealed class MainFormPresenterTests
                 It.IsAny<string>(),
                 It.IsAny<long>(),
                 It.IsAny<Func<Task>>(),
-                DeskVault.UI.Views.VaultOperationProgressPresentationMode.HealthAssessment))
+                VaultOperationProgressPresentationMode.HealthAssessment))
             .Returns((
                 string _,
                 string _,
@@ -9683,7 +10116,7 @@ public sealed class MainFormPresenterTests
                 string _,
                 long _,
                 Func<Task> operation,
-                DeskVault.UI.Views.VaultOperationProgressPresentationMode _) =>
+                VaultOperationProgressPresentationMode _) =>
             {
                 int currentProgressDialog =
                     Interlocked.Increment(ref progressDialogCount);
@@ -9785,7 +10218,7 @@ public sealed class MainFormPresenterTests
                 It.IsAny<string>(),
                 It.IsAny<long>(),
                 It.IsAny<Func<Task>>(),
-                DeskVault.UI.Views.VaultOperationProgressPresentationMode.HealthAssessment),
+                VaultOperationProgressPresentationMode.HealthAssessment),
             Times.Exactly(2));
 
         view.Verify(
@@ -9818,7 +10251,7 @@ public sealed class MainFormPresenterTests
                 It.IsAny<string>(),
                 It.IsAny<long>(),
                 It.IsAny<Func<Task>>(),
-                DeskVault.UI.Views.VaultOperationProgressPresentationMode.HealthAssessment))
+                VaultOperationProgressPresentationMode.HealthAssessment))
             .Returns((
                 string _,
                 string _,
@@ -9826,7 +10259,7 @@ public sealed class MainFormPresenterTests
                 string _,
                 long _,
                 Func<Task> operation,
-                DeskVault.UI.Views.VaultOperationProgressPresentationMode _) =>
+                VaultOperationProgressPresentationMode _) =>
                     ExecuteVaultHealthOperationAsync(
                         operation,
                         operationCompleted));
