@@ -309,6 +309,67 @@ must not publish a failure state over a newer attempt.
 Cancellation and failure handling must respect the same authoritative
 generation used for successful publication.
 
+### Application-Facing Outcome and Diagnostic Projection
+
+The Application layer may expose a stable, typed document-processing outcome
+and diagnostic projection to presentation consumers. This projection
+translates the existing processing-handler result or an exception propagated
+by the processing workflow. It does not replace or extend the persisted
+document lifecycle or processing-execution state model.
+
+The Application-facing outcome distinguishes the following operation results:
+
+- `Succeeded` represents successful completion reported by the processing
+  handler.
+- `NotFound` represents an operation whose requested document record could
+  not be resolved. It is a document-resolution outcome, not a processing
+  failure or a successful processing attempt.
+- `Failed` represents an unsuccessful processing attempt. Controlled
+  diagnostic categories may distinguish supported resource-boundary and
+  content-integrity failures from unexpected processing failures.
+- `Cancelled` represents cooperative processing cancellation. Existing
+  cancellation recovery remains authoritative and cancellation continues to
+  propagate through the processing operation.
+- `Superseded` represents an attempt that is no longer authoritative because
+  its processing generation has been superseded. It is an attempt-level
+  outcome, not a persisted processing state or a replacement for the current
+  authoritative document outcome.
+
+The outcome projection is an Application-level translation boundary:
+
+- It does not acquire or advance processing generations.
+- It does not publish or recover processing state.
+- It does not retry processing or manage a second processing state machine.
+- It does not persist diagnostics or change successful processing lineage.
+- It does not infer, calculate, or modify knowledge availability.
+- It remains independent of WinForms, Infrastructure persistence, and
+  presentation-specific wording or layout.
+
+Diagnostic identifiers provide the stable mapping contract. Diagnostic
+descriptions and next-action guidance must be controlled, safe text. They
+must not expose raw exception messages, stack traces, protected document
+content, plaintext, filesystem paths, parser internals, encryption details,
+credentials, or other sensitive implementation information.
+
+Exception classification is a translation operation only. It must not
+swallow, replace, or suppress the processing exception or bypass the
+generation-aware failure publication and cancellation-recovery behavior
+defined above. A caller may use the safe classification while preserving the
+original exception propagation semantics.
+
+Specific diagnostic categories may be assigned only when the existing
+Application-owned exception or result provides reliable evidence for that
+classification. An exception type that can also describe an unsupported
+operation inside an already selected extractor must not, by itself, be
+treated as proof that the document format is unsupported. Unclassified
+processing exceptions use the controlled generic failure diagnostic.
+
+The projection does not make `Superseded` a new persisted `ProcessingState`.
+It also does not make `NotFound` a document lifecycle state. The authoritative
+processing generation and persisted processing state remain governed by this
+decision, while each derived knowledge representation remains governed by its
+independent availability lifecycle.
+
 ### Processing Rule Version
 
 `ProcessingGeneration` identifies a processing attempt and establishes
