@@ -5856,7 +5856,8 @@ public sealed class WorkspacePresentationTests
                 activeDocument.FileName,
                 "CSV",
                 activeDocument.ImportedAt,
-                activeDocument.ProcessingState.ToString(),
+                "Never Processed",
+                "Unavailable",
                 activeDocument.Sha256Hash,
                 It.IsAny<long>()),
             Times.Once);
@@ -5867,6 +5868,7 @@ public sealed class WorkspacePresentationTests
                 It.IsAny<string>(),
                 It.IsAny<string>(),
                 It.IsAny<DateTime>(),
+                It.IsAny<string>(),
                 It.IsAny<string>(),
                 It.IsAny<string>(),
                 It.IsAny<long>()),

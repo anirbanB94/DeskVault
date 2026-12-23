@@ -484,7 +484,8 @@ public sealed class WorkspaceDocumentPresentationTests
             string fileName,
             string fileType,
             DateTime importedAt,
-            string status,
+            string processingState,
+            string keywordSearchAvailability,
             string sha256Hash,
             long expectedSessionRevision = 0)
         {

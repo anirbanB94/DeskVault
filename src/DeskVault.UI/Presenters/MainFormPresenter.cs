@@ -1,6 +1,7 @@
 using DeskVault.Application.Documents.Commands.ImportDocument;
 using DeskVault.Application.Documents.Commands.RemoveDocument;
 using DeskVault.Application.Documents.Extraction;
+using DeskVault.Application.Documents.Processing;
 using DeskVault.Application.Documents.Queries.ListDocuments;
 using DeskVault.Application.Documents.Queries.SearchDocuments;
 using DeskVault.Application.Interfaces;
@@ -18,12 +19,14 @@ using DeskVault.Application.Workspaces.Queries.GetWorkspaces;
 using DeskVault.Domain.Workspaces;
 using DeskVault.Shared.Extensions;
 using DeskVault.UI.Hosting;
+using DeskVault.UI.Mappers;
 using DeskVault.UI.Resources;
 using DeskVault.UI.Services.Interfaces;
 using DeskVault.UI.Services.Workspace;
 using DeskVault.UI.Views;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using ApplicationLogMessages = DeskVault.Shared.Resources.LogMessages;
 using DiagnosticOperationCodes = DeskVault.Shared.Resources.DiagnosticOperationCodes;
 
 namespace DeskVault.UI.Presenters;
@@ -2604,6 +2607,8 @@ public sealed class MainFormPresenter : IDisposable
                 string fileName =
                     Path.GetFileName(filePath);
 
+                DocumentProcessingOutcome? processingOutcome = null;
+
                 if (_documentTextExtractorResolver.CanResolve(
                     fileName))
                 {
@@ -2612,12 +2617,56 @@ public sealed class MainFormPresenter : IDisposable
                         return;
                     }
 
-                    await _documentProcessingService.ProcessAsync(
-                        documentId);
+                    DocumentProcessingOutcome currentProcessingOutcome;
+
+                    try
+                    {
+                        currentProcessingOutcome =
+                            await _documentProcessingService.ProcessWithOutcomeAsync(
+                                documentId);
+                    }
+                    catch (Exception processingException)
+                    {
+                        // Processing has its own outcome boundary. A failure here
+                        // must not be reported as a failure to import the document.
+                        currentProcessingOutcome =
+                            DocumentProcessingOutcomeMapper.FromException(
+                                processingException);
+
+                        if (!IsAuthorizedSessionRevisionCurrent(importSessionRevision))
+                        {
+                            return;
+                        }
+
+                        if (currentProcessingOutcome.Status ==
+                            DocumentProcessingOutcomeStatus.Failed)
+                        {
+                            _logger.LogSafeFailure(
+                                LogLevel.Error,
+                                DiagnosticOperationCodes.DocumentProcessingFailure,
+                                ApplicationLogMessages.DocumentProcessingFailed,
+                                processingException);
+                        }
+                    }
+
+                    processingOutcome = currentProcessingOutcome;
 
                     if (!IsAuthorizedSessionRevisionCurrent(importSessionRevision))
                     {
                         return;
+                    }
+
+                    if (currentProcessingOutcome.Status ==
+                        DocumentProcessingOutcomeStatus.Succeeded)
+                    {
+                        _logger.LogInformation(
+                            ApplicationLogMessages.DocumentProcessingCompleted);
+                    }
+                    else if (currentProcessingOutcome.Status ==
+                        DocumentProcessingOutcomeStatus.NotFound)
+                    {
+                        _logger.LogWarning(
+                            ApplicationLogMessages.DocumentProcessingNotFound);
                     }
                 }
                 else
@@ -2671,6 +2720,35 @@ public sealed class MainFormPresenter : IDisposable
                 _view.ShowInformation(
                     result.Description,
                     UiMessages.ImportCompleteTitle,
+                    importSessionRevision);
+
+                if (!IsAuthorizedSessionRevisionCurrent(importSessionRevision))
+                {
+                    return;
+                }
+
+                if (processingOutcome is null)
+                {
+                    _view.SetStatus(
+                        UiMessages.DocumentProcessingUnsupportedStatus);
+
+                    if (!IsAuthorizedSessionRevisionCurrent(importSessionRevision))
+                    {
+                        return;
+                    }
+
+                    _view.ShowWarning(
+                        UiMessages.DocumentProcessingUnsupportedMessage,
+                        UiMessages.DocumentProcessingTitle,
+                        importSessionRevision);
+
+                    return;
+                }
+
+                PresentDocumentProcessingOutcome(
+                    processingOutcome,
+                    UiMessages.DocumentProcessingCompletedStatus,
+                    UiMessages.DocumentProcessingCompletedTitle,
                     importSessionRevision);
 
                 return;
@@ -4667,14 +4745,57 @@ public sealed class MainFormPresenter : IDisposable
 
         try
         {
-            await _documentProcessingService.ProcessAsync(
-                documentId);
+            DocumentProcessingOutcome processingOutcome;
+            Exception? processingException = null;
+
+            try
+            {
+                processingOutcome =
+                    await _documentProcessingService.ProcessWithOutcomeAsync(
+                        documentId);
+            }
+            catch (Exception ex)
+            {
+                processingException = ex;
+                processingOutcome =
+                    DocumentProcessingOutcomeMapper.FromException(ex);
+            }
 
             if (!IsAuthorizedSessionRevisionCurrent(operationRevision))
             {
                 return;
             }
 
+            if (processingOutcome.Status ==
+                    DocumentProcessingOutcomeStatus.Failed &&
+                processingException is not null)
+            {
+                _logger.LogSafeFailure(
+                    LogLevel.Error,
+                    DiagnosticOperationCodes.DocumentReprocessFailure,
+                    LogMessages.DocumentReprocessFailed,
+                    processingException);
+            }
+            else if (processingOutcome.Status ==
+                DocumentProcessingOutcomeStatus.NotFound)
+            {
+                _logger.LogWarning(
+                    ApplicationLogMessages.DocumentProcessingNotFound);
+            }
+            else if (processingOutcome.Status ==
+                DocumentProcessingOutcomeStatus.Failed)
+            {
+                _logger.LogWarning(
+                    ApplicationLogMessages.DocumentProcessingFailed);
+            }
+
+            if (!IsAuthorizedSessionRevisionCurrent(operationRevision))
+            {
+                return;
+            }
+
+            // Refresh persisted processing and knowledge availability even
+            // when the attempt failed, was cancelled, or was superseded.
             await RefreshDocumentsAsync(operationRevision);
 
             if (!IsAuthorizedSessionRevisionCurrent(operationRevision))
@@ -4682,18 +4803,15 @@ public sealed class MainFormPresenter : IDisposable
                 return;
             }
 
-            _view.SetStatus(
-                UiMessages.DocumentReprocessedStatus);
-
-            if (!IsAuthorizedSessionRevisionCurrent(operationRevision))
+            if (processingOutcome.Status ==
+                DocumentProcessingOutcomeStatus.Succeeded)
             {
-                return;
+                _logger.LogInformation(
+                    LogMessages.DocumentReprocessCompleted);
             }
 
-            _logger.LogInformation(
-                LogMessages.DocumentReprocessCompleted);
-
-            _view.ShowInformation(
+            PresentDocumentProcessingOutcome(
+                processingOutcome,
                 UiMessages.DocumentReprocessedStatus,
                 UiMessages.ReprocessDocumentTitle,
                 operationRevision);
@@ -4766,6 +4884,87 @@ public sealed class MainFormPresenter : IDisposable
                     }
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Presents a safe processing outcome while the initiating security-session revision remains authorized.
+    /// </summary>
+    /// <param name="outcome">The Application processing outcome and its controlled diagnostic.</param>
+    /// <param name="successMessage">The success message displayed when processing succeeds.</param>
+    /// <param name="successTitle">The title displayed when processing succeeds.</param>
+    /// <param name="expectedSessionRevision">The authenticated session revision that owns the result.</param>
+    private void PresentDocumentProcessingOutcome(
+        DocumentProcessingOutcome outcome,
+        string successMessage,
+        string successTitle,
+        long expectedSessionRevision)
+    {
+        if (!IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+        {
+            return;
+        }
+
+        if (outcome.Status ==
+            DocumentProcessingOutcomeStatus.Succeeded)
+        {
+            _view.SetStatus(successMessage);
+
+            if (!IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+            {
+                return;
+            }
+
+            _view.ShowInformation(
+                successMessage,
+                successTitle,
+                expectedSessionRevision);
+
+            return;
+        }
+
+        DocumentProcessingDiagnostic diagnostic =
+            outcome.Diagnostic ??
+            throw new InvalidOperationException(
+                "A non-success processing outcome must contain a diagnostic.");
+
+        string message =
+            $"{diagnostic.Description}{Environment.NewLine}{Environment.NewLine}" +
+            diagnostic.NextAction;
+
+        _view.SetStatus(
+            diagnostic.Description);
+
+        if (!IsAuthorizedSessionRevisionCurrent(expectedSessionRevision))
+        {
+            return;
+        }
+
+        switch (outcome.Status)
+        {
+            case DocumentProcessingOutcomeStatus.Failed:
+                _view.ShowError(
+                    message,
+                    UiMessages.DocumentProcessingTitle,
+                    expectedSessionRevision);
+
+                break;
+
+            case DocumentProcessingOutcomeStatus.NotFound:
+            case DocumentProcessingOutcomeStatus.Cancelled:
+            case DocumentProcessingOutcomeStatus.Superseded:
+                _view.ShowWarning(
+                    message,
+                    UiMessages.DocumentProcessingTitle,
+                    expectedSessionRevision);
+
+                break;
+
+            default:
+                throw new ArgumentOutOfRangeException(
+                    nameof(outcome),
+                    outcome.Status,
+                    "The document-processing outcome is not supported.");
         }
     }
 
@@ -5446,7 +5645,13 @@ public sealed class MainFormPresenter : IDisposable
                     DateTime.SpecifyKind(
                         document.ImportedAt,
                         DateTimeKind.Utc)),
-                document.ProcessingState.ToString()))
+                DocumentProcessingPresentationMapper.MapProcessingState(
+                    document.ProcessingState))
+            {
+                KeywordSearchAvailability =
+                    DocumentProcessingPresentationMapper.MapKeywordSearchAvailability(
+                        document.KeywordSearchAvailability.State)
+            })
             .ToList();
 
         // Validate again immediately before exposing the retrieved metadata.

@@ -3,6 +3,7 @@ using DeskVault.Application.Documents.Queries.GetDocument;
 using DeskVault.Application.Documents.Queries.OpenDocument;
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Security.Sessions;
+using DeskVault.Domain.Documents;
 using DeskVault.Shared.Extensions;
 using DeskVault.UI.Rendering;
 using DeskVault.UI.Resources;
@@ -10,6 +11,7 @@ using DeskVault.UI.Services.Interfaces;
 using DeskVault.UI.Views;
 using Microsoft.Extensions.Logging;
 using DiagnosticOperationCodes = DeskVault.Shared.Resources.DiagnosticOperationCodes;
+using DeskVault.UI.Mappers;
 
 namespace DeskVault.UI.Presenters;
 
@@ -1295,7 +1297,9 @@ public sealed class DocumentWorkspacePresenter :
     }
 
     /// <summary>
-    /// Displays metadata for the current document only while the owning session remains authorized.
+    /// Displays metadata and independently mapped processing and KeywordSearch
+    /// availability values for the current document while the owning session
+    /// remains authorized.
     /// </summary>
     public void ShowDocumentInformation()
     {
@@ -1315,12 +1319,21 @@ public sealed class DocumentWorkspacePresenter :
                 .TrimStart('.')
                 .ToUpperInvariant();
 
+        DocumentKnowledgeAvailability keywordSearchAvailability =
+            currentDocument.KnowledgeAvailability.Single(
+                availability =>
+                    availability.Representation ==
+                    DocumentKnowledgeRepresentationKind.KeywordSearch);
+
         _view.ShowDocumentInformation(
             currentDocument.DisplayName,
             currentDocument.FileName,
             fileType,
             currentDocument.ImportedAt,
-            currentDocument.ProcessingState.ToString(),
+            DocumentProcessingPresentationMapper.MapProcessingState(
+                currentDocument.ProcessingState),
+            DocumentProcessingPresentationMapper.MapKeywordSearchAvailability(
+                keywordSearchAvailability.State),
             currentDocument.Sha256Hash,
             _securitySessionRevision);
     }

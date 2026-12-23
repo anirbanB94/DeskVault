@@ -16,7 +16,7 @@ partial class WorkspaceDocumentRemovalDialog
     private System.Windows.Forms.ListView documentListView;
     private System.Windows.Forms.ColumnHeader fileNameColumnHeader;
     private System.Windows.Forms.ColumnHeader typeColumnHeader;
-    private System.Windows.Forms.ColumnHeader statusColumnHeader;
+    private System.Windows.Forms.ColumnHeader processingColumnHeader;
     private System.Windows.Forms.Label emptyStateLabel;
     private System.Windows.Forms.Label validationLabel;
     private System.Windows.Forms.Button cancelButton;
@@ -51,7 +51,7 @@ partial class WorkspaceDocumentRemovalDialog
         documentListView = new ListView();
         fileNameColumnHeader = new ColumnHeader();
         typeColumnHeader = new ColumnHeader();
-        statusColumnHeader = new ColumnHeader();
+        processingColumnHeader = new ColumnHeader();
         emptyStateLabel = new Label();
         validationLabel = new Label();
         cancelButton = new Button();
@@ -103,7 +103,7 @@ partial class WorkspaceDocumentRemovalDialog
         // 
         documentListView.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
         documentListView.CheckBoxes = true;
-        documentListView.Columns.AddRange(new ColumnHeader[] { fileNameColumnHeader, typeColumnHeader, statusColumnHeader });
+        documentListView.Columns.AddRange(new ColumnHeader[] { fileNameColumnHeader, typeColumnHeader, processingColumnHeader });
         documentListView.FullRowSelect = true;
         documentListView.GridLines = true;
         documentListView.Location = new Point(59, 196);
@@ -124,10 +124,10 @@ partial class WorkspaceDocumentRemovalDialog
         typeColumnHeader.Text = UiMessages.TypeColumnHeader;
         typeColumnHeader.Width = 80;
         // 
-        // statusColumnHeader
+        // processingColumnHeader
         // 
-        statusColumnHeader.Text = UiMessages.StatusColumnHeader;
-        statusColumnHeader.Width = 120;
+        processingColumnHeader.Text = UiMessages.ProcessingColumnHeader;
+        processingColumnHeader.Width = 120;
         // 
         // emptyStateLabel
         // 

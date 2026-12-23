@@ -16,7 +16,7 @@ partial class WorkspaceDocumentPickerDialog
     private System.Windows.Forms.ListView documentListView;
     private System.Windows.Forms.ColumnHeader fileNameColumnHeader;
     private System.Windows.Forms.ColumnHeader typeColumnHeader;
-    private System.Windows.Forms.ColumnHeader statusColumnHeader;
+    private System.Windows.Forms.ColumnHeader processingColumnHeader;
     private System.Windows.Forms.Label emptyStateLabel;
     private System.Windows.Forms.Label validationLabel;
     private System.Windows.Forms.Button cancelButton;
@@ -52,7 +52,7 @@ partial class WorkspaceDocumentPickerDialog
         this.documentListView = new System.Windows.Forms.ListView();
         this.fileNameColumnHeader = new System.Windows.Forms.ColumnHeader();
         this.typeColumnHeader = new System.Windows.Forms.ColumnHeader();
-        this.statusColumnHeader = new System.Windows.Forms.ColumnHeader();
+        this.processingColumnHeader = new System.Windows.Forms.ColumnHeader();
         this.emptyStateLabel = new System.Windows.Forms.Label();
         this.validationLabel = new System.Windows.Forms.Label();
         this.cancelButton = new System.Windows.Forms.Button();
@@ -107,7 +107,7 @@ partial class WorkspaceDocumentPickerDialog
         this.documentListView.Columns.AddRange(new System.Windows.Forms.ColumnHeader[] {
             this.fileNameColumnHeader,
             this.typeColumnHeader,
-            this.statusColumnHeader});
+            this.processingColumnHeader});
         this.documentListView.FullRowSelect = true;
         this.documentListView.GridLines = true;
         this.documentListView.HideSelection = false;
@@ -129,10 +129,10 @@ partial class WorkspaceDocumentPickerDialog
         this.typeColumnHeader.Text = UiMessages.TypeColumnHeader;
         this.typeColumnHeader.Width = 80;
         //
-        // statusColumnHeader
+        // processingColumnHeader
         //
-        this.statusColumnHeader.Text = UiMessages.StatusColumnHeader;
-        this.statusColumnHeader.Width = 120;
+        this.processingColumnHeader.Text = UiMessages.ProcessingColumnHeader;
+        this.processingColumnHeader.Width = 120;
         //
         // emptyStateLabel
         //

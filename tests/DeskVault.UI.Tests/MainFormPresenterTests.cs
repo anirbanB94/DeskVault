@@ -1,6 +1,9 @@
 using DeskVault.Application.Configurations;
 using DeskVault.Application.Documents;
+using DeskVault.Application.Documents.Exceptions;
 using DeskVault.Application.Documents.Commands.ImportDocument;
+using DeskVault.Application.Documents.Commands.ProcessDocument;
+using DeskVault.Application.Documents.Processing;
 using DeskVault.Application.Documents.Commands.RemoveDocument;
 using DeskVault.Application.Documents.Extraction;
 using DeskVault.Application.Documents.Queries.GetDocument;
@@ -41,6 +44,7 @@ using Moq;
 using System.Collections.Concurrent;
 using System.Reflection;
 using System.Text;
+using ApplicationLogMessages = DeskVault.Shared.Resources.LogMessages;
 using DiagnosticOperationCodes = DeskVault.Shared.Resources.DiagnosticOperationCodes;
 
 namespace DeskVault.UI.Tests;
@@ -3597,6 +3601,7 @@ public sealed class MainFormPresenterTests
     [Fact]
     public async Task ImportRequested_WhenImportSucceeds_ProcessesDocumentAndRefreshesDocuments()
     {
+        // Arrange
         const string filePath =
             @"C:\Documents\security-policy.md";
 
@@ -3647,14 +3652,14 @@ public sealed class MainFormPresenterTests
 
                 return
                 [
-                    Document.Restore(
+                    CreateProcessedDocument(
                         documentId,
                         "security-policy.md",
-                        "security-policy",
-                        hash,
-                        "document.dvault",
-                        DateTime.UtcNow,
-                        DocumentStatus.Imported)
+                        DocumentStatus.Available,
+                        DocumentProcessingState.Succeeded,
+                        DocumentKnowledgeAvailabilityState.Available,
+                        1L,
+                        1L)
                 ];
             });
 
@@ -3681,6 +3686,15 @@ public sealed class MainFormPresenterTests
         var processingService =
             new Mock<IDocumentProcessingService>();
 
+        processingService
+            .Setup(x => x.ProcessWithOutcomeAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<CancellationToken>()))
+            .Returns((Guid processingDocumentId, CancellationToken _) =>
+                Task.FromResult(
+                    CreateSuccessfulProcessingOutcome(
+                        processingDocumentId)));
+
         _ =
             CreatePresenter(
                 view,
@@ -3690,12 +3704,14 @@ public sealed class MainFormPresenterTests
                 storageService: storageService,
                 processingService: processingService);
 
+        // Act
         view.Raise(
             x => x.ImportRequested += null,
             EventArgs.Empty);
 
         await WaitForBackgroundOperationAsync();
 
+        // Assert
         Assert.NotNull(importedDocumentId);
 
         hashService.Verify(
@@ -3728,16 +3744,16 @@ public sealed class MainFormPresenterTests
                 It.IsAny<CancellationToken>()),
             Times.Once);
 
-        repository.Verify(
-            x => x.GetAllAsync(
-                It.IsAny<CancellationToken>()),
-            Times.Once);
-
         processingService.Verify(
-            x => x.ProcessAsync(
+            x => x.ProcessWithOutcomeAsync(
                 It.Is<Guid>(
                     documentId =>
                         documentId == importedDocumentId),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        repository.Verify(
+            x => x.GetAllAsync(
                 It.IsAny<CancellationToken>()),
             Times.Once);
 
@@ -3748,7 +3764,8 @@ public sealed class MainFormPresenterTests
                         documents.Count == 1 &&
                         documents[0].Id == importedDocumentId &&
                         documents[0].FileName == "security-policy.md" &&
-                        documents[0].ProcessingState == DocumentProcessingState.NeverProcessed.ToString())),
+                        documents[0].ProcessingState == "Succeeded" &&
+                        documents[0].KeywordSearchAvailability == "Available")),
             Times.Once);
 
         view.Verify(
@@ -3769,6 +3786,17 @@ public sealed class MainFormPresenterTests
             x => x.ShowInformation(
                 "Document imported successfully.",
                 UiMessages.ImportCompleteTitle),
+            Times.Once);
+
+        view.Verify(
+            x => x.SetStatus(
+                UiMessages.DocumentProcessingCompletedStatus),
+            Times.Once);
+
+        view.Verify(
+            x => x.ShowInformation(
+                UiMessages.DocumentProcessingCompletedStatus,
+                UiMessages.DocumentProcessingCompletedTitle),
             Times.Once);
 
         view.Verify(
@@ -3902,7 +3930,7 @@ public sealed class MainFormPresenterTests
             Times.Once);
 
         processingService.Verify(
-            x => x.ProcessAsync(
+            x => x.ProcessWithOutcomeAsync(
                 It.IsAny<Guid>(),
                 It.IsAny<CancellationToken>()),
             Times.Never);
@@ -3935,6 +3963,247 @@ public sealed class MainFormPresenterTests
 
         view.Verify(
             x => x.SetImportEnabled(true),
+            Times.Never);
+
+        view.Verify(
+            x => x.ShowLockedState(),
+            Times.AtLeastOnce);
+
+        workspacePresentationManager.Verify(
+            x => x.CloseAll(),
+            Times.AtLeastOnce);
+    }
+
+    /// <summary>
+    /// Verifies successful, failed, and cancelled automatic processing results are suppressed when the security session is invalidated during processing.
+    /// </summary>
+    /// <param name="processingFails">
+    /// Whether the pending processing operation completes with an unexpected failure.
+    /// </param>
+    /// <param name="processingIsCancelled">
+    /// Whether the pending processing operation completes through cancellation.
+    /// </param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ImportRequested_WhenSessionLocksDuringAutomaticProcessing_DoesNotPublishStaleOutcome(
+        bool processingFails,
+        bool processingIsCancelled)
+    {
+        // Arrange
+        const string filePath =
+            @"C:\Documents\security-policy.md";
+
+        const string hash =
+            "locked-automatic-processing-hash";
+
+        Guid? importedDocumentId = null;
+
+        var view =
+            new Mock<IMainFormView>();
+
+        view
+            .Setup(x => x.SelectFileToImport())
+            .Returns(filePath);
+
+        var repository =
+            new Mock<IDocumentRepository>();
+
+        repository
+            .Setup(x => x.ExistsByHashAsync(
+                hash,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+
+        repository
+            .Setup(x => x.AddAsync(
+                It.IsAny<Document>(),
+                It.IsAny<CancellationToken>()))
+            .Callback<Document, CancellationToken>(
+                (document, _) =>
+                {
+                    importedDocumentId = document.Id;
+                })
+            .Returns(Task.CompletedTask);
+
+        var hashService =
+            new Mock<IHashService>();
+
+        hashService
+            .Setup(x => x.ComputeSha256Async(
+                filePath,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(hash);
+
+        var storageService =
+            new Mock<IStorageService>();
+
+        storageService
+            .Setup(x => x.StoreAsync(
+                filePath,
+                It.IsAny<Guid>(),
+                It.IsAny<CancellationToken>(),
+                hash))
+            .ReturnsAsync("document.dvault");
+
+        var processingStarted =
+            new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var processingCompletion =
+            new TaskCompletionSource<DocumentProcessingOutcome>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var processingService =
+            new Mock<IDocumentProcessingService>();
+
+        processingService
+            .Setup(x => x.ProcessWithOutcomeAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<CancellationToken>()))
+            .Callback<Guid, CancellationToken>(
+                (_, _) => processingStarted.TrySetResult())
+            .Returns(processingCompletion.Task);
+
+        var securitySession =
+            new Mock<IApplicationSecuritySession>();
+
+        ApplicationSecuritySessionSnapshot currentSnapshot =
+            new(
+                ApplicationSecuritySessionState.Authenticated,
+                0);
+
+        securitySession
+            .SetupGet(x => x.CurrentSnapshot)
+            .Returns(() => currentSnapshot);
+
+        var workspacePresentationManager =
+            new Mock<IWorkspacePresentationManager>();
+
+        using MainFormPresenter presenter =
+            CreatePresenter(
+                view,
+                new Mock<IDocumentSearchStore>(),
+                repository,
+                hashService: hashService,
+                storageService: storageService,
+                processingService: processingService,
+                workspacePresentationManager: workspacePresentationManager,
+                applicationSecuritySession: securitySession);
+
+        // Act: begin the import and wait until automatic processing is running.
+        view.Raise(
+            x => x.ImportRequested += null,
+            EventArgs.Empty);
+
+        await processingStarted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
+
+        Assert.NotNull(importedDocumentId);
+
+        // Revoke protected access while the processing operation is still pending.
+        currentSnapshot =
+            new ApplicationSecuritySessionSnapshot(
+                ApplicationSecuritySessionState.Locked,
+                1);
+
+        securitySession.Raise(
+            x => x.StateChanged += null,
+            currentSnapshot);
+
+        // Complete processing only after the session has been invalidated.
+        if (processingFails)
+        {
+            processingCompletion.SetException(
+                new InvalidOperationException(
+                    "PROCESSING-EXCEPTION-SENTINEL-243"));
+        }
+        else if (processingIsCancelled)
+        {
+            processingCompletion.SetCanceled(TestContext.Current.CancellationToken);
+        }
+        else
+        {
+            processingCompletion.SetResult(
+                CreateSuccessfulProcessingOutcome(
+                    importedDocumentId.Value));
+        }
+
+        await WaitForBackgroundOperationAsync();
+
+        // Assert: import persistence may complete, but stale follow-up work must not publish.
+        repository.Verify(
+            x => x.AddAsync(
+                It.Is<Document>(
+                    document =>
+                        document.Id == importedDocumentId &&
+                        document.FileName == "security-policy.md"),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        processingService.Verify(
+            x => x.ProcessWithOutcomeAsync(
+                importedDocumentId.Value,
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        repository.Verify(
+            x => x.GetAllAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+
+        view.Verify(
+            x => x.ShowDocuments(
+                It.IsAny<IReadOnlyList<DocumentListItem>>()),
+            Times.Never);
+
+        view.Verify(
+            x => x.SetSelectedDocumentId(
+                It.IsAny<Guid?>()),
+            Times.Never);
+
+        view.Verify(
+            x => x.SetStatus(
+                "Document imported successfully."),
+            Times.Never);
+
+        view.Verify(
+            x => x.ShowInformation(
+                "Document imported successfully.",
+                UiMessages.ImportCompleteTitle),
+            Times.Never);
+
+        view.Verify(
+            x => x.SetStatus(
+                UiMessages.DocumentProcessingCompletedStatus),
+            Times.Never);
+
+        view.Verify(
+            x => x.ShowInformation(
+                It.IsAny<string>(),
+                UiMessages.DocumentProcessingCompletedTitle),
+            Times.Never);
+
+        view.Verify(
+            x => x.ShowError(
+                It.IsAny<string>(),
+                UiMessages.DocumentProcessingTitle),
+            Times.Never);
+
+        view.Verify(
+            x => x.ShowWarning(
+                It.IsAny<string>(),
+                UiMessages.DocumentProcessingTitle),
+            Times.Never);
+
+        view.Verify(
+            x => x.SetImportEnabled(true),
+            Times.Never);
+
+        view.Verify(
+            x => x.SetOpenEnabled(true),
             Times.Never);
 
         view.Verify(
@@ -4080,7 +4349,7 @@ public sealed class MainFormPresenterTests
             Times.Once);
 
         processingService.Verify(
-            x => x.ProcessAsync(
+            x => x.ProcessWithOutcomeAsync(
                 It.IsAny<Guid>(),
                 It.IsAny<CancellationToken>()),
             Times.Never);
@@ -4136,16 +4405,31 @@ public sealed class MainFormPresenterTests
             Times.Once);
 
         view.Verify(
+            x => x.SetStatus(
+                UiMessages.DocumentProcessingUnsupportedStatus),
+            Times.Once);
+
+        view.Verify(
+            x => x.ShowWarning(
+                UiMessages.DocumentProcessingUnsupportedMessage,
+                UiMessages.DocumentProcessingTitle),
+            Times.Once);
+
+        view.Verify(
             x => x.SetImportEnabled(true),
             Times.Once);
     }
 
     /// <summary>
-    /// Verifies that an imported document whose processing fails produces the generic unexpected-import error.
+    /// Verifies that successful import remains distinct from failed and cancelled automatic processing outcomes.
     /// </summary>
-    [Fact]
-    public async Task ImportRequested_WhenProcessingFails_ShowsUnexpectedImportError()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ImportRequested_WhenProcessingFailsOrIsCancelled_ReportsIndependentProcessingOutcome(
+        bool cancelProcessing)
     {
+        // Arrange
         const string filePath =
             @"C:\Documents\security-policy.md";
 
@@ -4162,6 +4446,11 @@ public sealed class MainFormPresenterTests
 
         string errorMessage =
             string.Join("|", sensitiveMarkers);
+
+        Exception processingException =
+            cancelProcessing
+                ? new OperationCanceledException(errorMessage)
+                : new InvalidOperationException(errorMessage);
 
         Guid? importedDocumentId = null;
 
@@ -4195,6 +4484,33 @@ public sealed class MainFormPresenterTests
                 })
             .Returns(Task.CompletedTask);
 
+        repository
+            .Setup(x => x.GetAllAsync(
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() =>
+            {
+                if (importedDocumentId is not Guid documentId)
+                {
+                    return [];
+                }
+
+                return
+                [
+                    CreateProcessedDocument(
+                        documentId,
+                        "security-policy.md",
+                        cancelProcessing
+                            ? DocumentStatus.Imported
+                            : DocumentStatus.Failed,
+                        cancelProcessing
+                            ? DocumentProcessingState.Cancelled
+                            : DocumentProcessingState.Failed,
+                        DocumentKnowledgeAvailabilityState.Unavailable,
+                        1L,
+                        0L)
+                ];
+            });
+
         var hashService =
             new Mock<IHashService>();
 
@@ -4219,12 +4535,10 @@ public sealed class MainFormPresenterTests
             new Mock<IDocumentProcessingService>();
 
         processingService
-            .Setup(x => x.ProcessAsync(
+            .Setup(x => x.ProcessWithOutcomeAsync(
                 It.IsAny<Guid>(),
                 It.IsAny<CancellationToken>()))
-            .ThrowsAsync(
-                new InvalidOperationException(
-                    errorMessage));
+            .ThrowsAsync(processingException);
 
         var logger =
             new RecordingLogger<MainFormPresenter>();
@@ -4239,12 +4553,14 @@ public sealed class MainFormPresenterTests
                 processingService: processingService,
                 logger: logger);
 
+        // Act
         view.Raise(
             x => x.ImportRequested += null,
             EventArgs.Empty);
 
         await WaitForBackgroundOperationAsync();
 
+        // Assert
         Assert.NotNull(importedDocumentId);
 
         repository.Verify(
@@ -4258,91 +4574,161 @@ public sealed class MainFormPresenterTests
             Times.Once);
 
         processingService.Verify(
-            x => x.ProcessAsync(
-                It.Is<Guid>(
-                    documentId =>
-                        documentId == importedDocumentId),
+            x => x.ProcessWithOutcomeAsync(
+                importedDocumentId.Value,
                 It.IsAny<CancellationToken>()),
             Times.Once);
 
         repository.Verify(
             x => x.GetAllAsync(
                 It.IsAny<CancellationToken>()),
-            Times.Never);
+            Times.Once);
 
         view.Verify(
             x => x.ShowDocuments(
-                It.IsAny<IReadOnlyList<DocumentListItem>>()),
-            Times.Never);
+                It.Is<IReadOnlyList<DocumentListItem>>(
+                    documents =>
+                        documents.Count == 1 &&
+                        documents[0].Id == importedDocumentId &&
+                        documents[0].ProcessingState ==
+                            (cancelProcessing ? "Cancelled" : "Failed") &&
+                        documents[0].KeywordSearchAvailability == "Unavailable")),
+            Times.Once);
 
         view.Verify(
             x => x.SetSelectedDocumentId(
-                It.IsAny<Guid?>()),
-            Times.Never);
+                importedDocumentId),
+            Times.Once);
+
+        view.Verify(
+            x => x.SetOpenEnabled(true),
+            Times.Once);
+
+        view.Verify(
+            x => x.SetStatus(
+                "Document imported successfully."),
+            Times.Once);
+
+        view.Verify(
+            x => x.ShowInformation(
+                "Document imported successfully.",
+                UiMessages.ImportCompleteTitle),
+            Times.Once);
+
+        string diagnosticDescription =
+            cancelProcessing
+                ? "Document processing was cancelled."
+                : "The document could not be processed because an unexpected error occurred.";
+
+        string nextAction =
+            cancelProcessing
+                ? "Start processing again when ready."
+                : "Try processing again. If the issue persists, contact support.";
+
+        string expectedProcessingMessage =
+            $"{diagnosticDescription}{Environment.NewLine}{Environment.NewLine}{nextAction}";
+
+        view.Verify(
+            x => x.SetStatus(diagnosticDescription),
+            Times.Once);
+
+        if (cancelProcessing)
+        {
+            view.Verify(
+                x => x.ShowWarning(
+                    expectedProcessingMessage,
+                    UiMessages.DocumentProcessingTitle),
+                Times.Once);
+
+            view.Verify(
+                x => x.ShowError(
+                    expectedProcessingMessage,
+                    UiMessages.DocumentProcessingTitle),
+                Times.Never);
+
+            Assert.DoesNotContain(
+                logger.Entries,
+                entry => entry.Level == LogLevel.Error);
+        }
+        else
+        {
+            view.Verify(
+                x => x.ShowError(
+                    expectedProcessingMessage,
+                    UiMessages.DocumentProcessingTitle),
+                Times.Once);
+
+            view.Verify(
+                x => x.ShowWarning(
+                    expectedProcessingMessage,
+                    UiMessages.DocumentProcessingTitle),
+                Times.Never);
+
+            RecordedLogEntry entry =
+                Assert.Single(
+                    logger.Entries,
+                    item => item.Level == LogLevel.Error);
+
+            Assert.Contains(
+                ApplicationLogMessages.DocumentProcessingFailed,
+                entry.Message);
+
+            Assert.Contains(
+                $"OperationCode={DiagnosticOperationCodes.DocumentProcessingFailure}",
+                entry.Message);
+
+            Assert.Contains(
+                $"FailureType={nameof(InvalidOperationException)}",
+                entry.Message);
+
+            Assert.Null(entry.Exception);
+
+            foreach (string marker in sensitiveMarkers)
+            {
+                Assert.DoesNotContain(marker, entry.Message);
+
+                foreach (object? value in entry.Properties.Values)
+                {
+                    Assert.DoesNotContain(
+                        marker,
+                        value?.ToString() ?? string.Empty);
+                }
+            }
+        }
 
         view.Verify(
             x => x.SetStatus(
                 UiMessages.UnexpectedImportError),
-            Times.Once);
+            Times.Never);
 
         view.Verify(
             x => x.ShowError(
                 UiMessages.UnexpectedImportError,
                 UiMessages.DeskVaultTitle),
-            Times.Once);
+            Times.Never);
 
         view.Verify(
             x => x.SetImportEnabled(true),
             Times.Once);
 
-        view.Verify(
-            x => x.ShowError(
-                It.Is<string>(
-                    message => sensitiveMarkers.Any(
-                        marker => message.Contains(
-                            marker,
-                            StringComparison.Ordinal))),
-                It.IsAny<string>()),
-            Times.Never);
-
-        RecordedLogEntry entry =
-            Assert.Single(
-                logger.Entries,
-                item => item.Level == LogLevel.Error);
-
-        Assert.Contains(
-            LogMessages.DocumentImportFailed,
-            entry.Message);
-
-        Assert.Contains(
-            $"OperationCode={DiagnosticOperationCodes.DocumentImportUnexpectedFailure}",
-            entry.Message);
-
-        Assert.Contains(
-            $"FailureType={nameof(InvalidOperationException)}",
-            entry.Message);
-
-        Assert.Null(entry.Exception);
-
         foreach (string marker in sensitiveMarkers)
         {
-            Assert.DoesNotContain(marker, entry.Message);
-
-            foreach (object? value in entry.Properties.Values)
-            {
-                Assert.DoesNotContain(
-                    marker,
-                    value?.ToString() ?? string.Empty);
-            }
+            Assert.DoesNotContain(
+                marker,
+                expectedProcessingMessage);
         }
     }
 
     /// <summary>
-    /// Verifies that reprocessing failures produce a safe diagnostic and a generic user-facing error without exposing sensitive details.
+    /// Verifies that unsuccessful and cancelled manual reprocessing refresh authoritative state and present safe, distinct outcomes.
     /// </summary>
-    [Fact]
-    public async Task ReprocessRequested_WhenProcessingFails_LogsSafeDiagnosticAndShowsGenericError()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReprocessRequested_WhenProcessingFailsOrIsCancelled_RefreshesAndPresentsSafeOutcome(
+        bool cancelProcessing)
     {
+        // Arrange
         Guid documentId = Guid.NewGuid();
 
         string[] sensitiveMarkers =
@@ -4356,6 +4742,11 @@ public sealed class MainFormPresenterTests
         string errorMessage =
             string.Join("|", sensitiveMarkers);
 
+        Exception processingException =
+            cancelProcessing
+                ? new OperationCanceledException(errorMessage)
+                : new InvalidOperationException(errorMessage);
+
         var view =
             new Mock<IMainFormView>();
 
@@ -4367,57 +4758,162 @@ public sealed class MainFormPresenterTests
             .SetupGet(x => x.SelectedDocumentFileName)
             .Returns("ReprocessReport-232.csv");
 
+        var repository =
+            new Mock<IDocumentRepository>();
+
+        repository
+            .Setup(x => x.GetAllAsync(
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                CreateProcessedDocument(
+                    documentId,
+                    "ReprocessReport-232.csv",
+                    cancelProcessing
+                        ? DocumentStatus.Available
+                        : DocumentStatus.Failed,
+                    cancelProcessing
+                        ? DocumentProcessingState.Cancelled
+                        : DocumentProcessingState.Failed,
+                    DocumentKnowledgeAvailabilityState.Available,
+                    2L,
+                    1L)
+            ]);
+
         var processingService =
             new Mock<IDocumentProcessingService>();
 
         processingService
-            .Setup(x => x.ProcessAsync(
+            .Setup(x => x.ProcessWithOutcomeAsync(
                 documentId,
                 It.IsAny<CancellationToken>()))
-            .ThrowsAsync(
-                new InvalidOperationException(errorMessage));
+            .ThrowsAsync(processingException);
 
         var logger =
             new RecordingLogger<MainFormPresenter>();
 
-        _ = CreatePresenter(
-            view,
-            new Mock<IDocumentSearchStore>(),
-            processingService: processingService,
-            logger: logger);
+        _ =
+            CreatePresenter(
+                view,
+                new Mock<IDocumentSearchStore>(),
+                repository,
+                processingService: processingService,
+                logger: logger);
 
+        // Act
         view.Raise(
             x => x.ReprocessRequested += null,
             EventArgs.Empty);
 
         await WaitForBackgroundOperationAsync();
 
+        // Assert
         processingService.Verify(
-            x => x.ProcessAsync(
+            x => x.ProcessWithOutcomeAsync(
                 documentId,
                 It.IsAny<CancellationToken>()),
             Times.Once);
 
-        view.Verify(
-            x => x.SetStatus(
-                UiMessages.UnableToReprocessDocumentStatus),
+        repository.Verify(
+            x => x.GetAllAsync(
+                It.IsAny<CancellationToken>()),
             Times.Once);
 
         view.Verify(
-            x => x.ShowError(
-                UiMessages.UnableToReprocessDocument,
-                UiMessages.ReprocessDocumentTitle),
+            x => x.ShowDocuments(
+                It.Is<IReadOnlyList<DocumentListItem>>(
+                    documents =>
+                        documents.Count == 1 &&
+                        documents[0].Id == documentId &&
+                        documents[0].ProcessingState ==
+                            (cancelProcessing ? "Cancelled" : "Failed") &&
+                        documents[0].KeywordSearchAvailability == "Available")),
             Times.Once);
 
+        string diagnosticDescription =
+            cancelProcessing
+                ? "Document processing was cancelled."
+                : "The document could not be processed because an unexpected error occurred.";
+
+        string nextAction =
+            cancelProcessing
+                ? "Start processing again when ready."
+                : "Try processing again. If the issue persists, contact support.";
+
+        string expectedProcessingMessage =
+            $"{diagnosticDescription}{Environment.NewLine}{Environment.NewLine}{nextAction}";
+
         view.Verify(
-            x => x.ShowError(
-                It.Is<string>(
-                    message => sensitiveMarkers.Any(
-                        marker => message.Contains(
-                            marker,
-                            StringComparison.Ordinal))),
-                It.IsAny<string>()),
-            Times.Never);
+            x => x.SetStatus(diagnosticDescription),
+            Times.Once);
+
+        if (cancelProcessing)
+        {
+            view.Verify(
+                x => x.ShowWarning(
+                    expectedProcessingMessage,
+                    UiMessages.DocumentProcessingTitle),
+                Times.Once);
+
+            view.Verify(
+                x => x.ShowError(
+                    expectedProcessingMessage,
+                    UiMessages.DocumentProcessingTitle),
+                Times.Never);
+
+            Assert.DoesNotContain(
+                logger.Entries,
+                entry => entry.Level == LogLevel.Error);
+        }
+        else
+        {
+            view.Verify(
+                x => x.ShowError(
+                    expectedProcessingMessage,
+                    UiMessages.DocumentProcessingTitle),
+                Times.Once);
+
+            view.Verify(
+                x => x.ShowWarning(
+                    expectedProcessingMessage,
+                    UiMessages.DocumentProcessingTitle),
+                Times.Never);
+
+            RecordedLogEntry entry =
+                Assert.Single(
+                    logger.Entries,
+                    item => item.Level == LogLevel.Error);
+
+            Assert.Contains(
+                LogMessages.DocumentReprocessFailed,
+                entry.Message);
+
+            Assert.Contains(
+                $"OperationCode={DiagnosticOperationCodes.DocumentReprocessFailure}",
+                entry.Message);
+
+            Assert.Contains(
+                $"FailureType={nameof(InvalidOperationException)}",
+                entry.Message);
+
+            Assert.Null(entry.Exception);
+
+            foreach (string marker in sensitiveMarkers)
+            {
+                Assert.DoesNotContain(marker, entry.Message);
+
+                foreach (object? value in entry.Properties.Values)
+                {
+                    Assert.DoesNotContain(
+                        marker,
+                        value?.ToString() ?? string.Empty);
+                }
+            }
+
+            Assert.DoesNotContain(
+                documentId.ToString(),
+                entry.Message);
+        }
 
         view.Verify(
             x => x.SetImportEnabled(true),
@@ -4425,61 +4921,318 @@ public sealed class MainFormPresenterTests
 
         view.Verify(
             x => x.SetOpenEnabled(true),
-            Times.Once);
+            Times.AtLeastOnce);
 
         view.Verify(
             x => x.SetRemoveEnabled(true),
+            Times.AtLeastOnce);
+
+        view.Verify(
+            x => x.SetStatus(
+                UiMessages.UnableToReprocessDocumentStatus),
+            Times.Never);
+
+        view.Verify(
+            x => x.ShowError(
+                UiMessages.UnableToReprocessDocument,
+                UiMessages.ReprocessDocumentTitle),
+            Times.Never);
+    }
+    /// <summary>
+    /// Verifies that not-found and superseded processing outcomes refresh authoritative state and present their controlled warning diagnostics.
+    /// </summary>
+    /// <param name="isSuperseded">
+    /// Whether the processing attempt was superseded by a newer processing generation instead of producing a not-found result.
+    /// </param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReprocessRequested_WhenProcessingOutcomeIsNotFoundOrSuperseded_RefreshesAndShowsSafeWarning(
+        bool isSuperseded)
+    {
+        // Arrange
+        Guid documentId = Guid.NewGuid();
+
+        const string fileName = "outcome-report.md";
+        const string resultMessageSentinel = "PROCESSING-RESULT-SENTINEL-243";
+
+        var view =
+            new Mock<IMainFormView>();
+
+        view
+            .SetupGet(x => x.SelectedDocumentId)
+            .Returns(documentId);
+
+        view
+            .SetupGet(x => x.SelectedDocumentFileName)
+            .Returns(fileName);
+
+        var repository =
+            new Mock<IDocumentRepository>();
+
+        repository
+            .Setup(x => x.GetAllAsync(
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                CreateProcessedDocument(
+                    documentId,
+                    fileName,
+                    DocumentStatus.Available,
+                    DocumentProcessingState.Failed,
+                    DocumentKnowledgeAvailabilityState.Available,
+                    2L,
+                    1L)
+            ]);
+
+        DocumentProcessingOutcome processingOutcome =
+            isSuperseded
+                ? DocumentProcessingOutcomeMapper.FromException(
+                    new DocumentStaleProcessingGenerationException(
+                        documentId,
+                        1L,
+                        2L))
+                : DocumentProcessingOutcomeMapper.FromResult(
+                    new ProcessDocumentResult(
+                        ProcessDocumentResultStatus.NotFound,
+                        null,
+                        resultMessageSentinel));
+
+        var processingService =
+            new Mock<IDocumentProcessingService>();
+
+        processingService
+            .Setup(x => x.ProcessWithOutcomeAsync(
+                documentId,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(processingOutcome);
+
+        using MainFormPresenter presenter =
+            CreatePresenter(
+                view,
+                new Mock<IDocumentSearchStore>(),
+                repository,
+                processingService: processingService);
+
+        // Act
+        view.Raise(
+            x => x.ReprocessRequested += null,
+            EventArgs.Empty);
+
+        await WaitForBackgroundOperationAsync();
+
+        // Assert
+        processingService.Verify(
+            x => x.ProcessWithOutcomeAsync(
+                documentId,
+                It.IsAny<CancellationToken>()),
             Times.Once);
 
-        RecordedLogEntry entry =
-            Assert.Single(
-                logger.Entries,
-                item => item.Level == LogLevel.Error);
+        repository.Verify(
+            x => x.GetAllAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Once);
 
-        Assert.Contains(
-            LogMessages.DocumentReprocessFailed,
-            entry.Message);
+        view.Verify(
+            x => x.ShowDocuments(
+                It.Is<IReadOnlyList<DocumentListItem>>(
+                    documents =>
+                        documents.Count == 1 &&
+                        documents[0].Id == documentId)),
+            Times.Once);
 
-        Assert.Contains(
-            $"OperationCode={DiagnosticOperationCodes.DocumentReprocessFailure}",
-            entry.Message);
+        string diagnosticDescription =
+            isSuperseded
+                ? "This processing attempt was superseded by a newer attempt."
+                : "The document could not be found for processing.";
 
-        string failureType =
-            Assert.IsType<string>(
-                entry.Properties["FailureType"]);
+        string nextAction =
+            isSuperseded
+                ? "Refresh the document status to view the current processing result."
+                : "Refresh the document list and try again. If the document is still listed, verify that it remains available in the vault.";
 
-        Assert.False(
-            string.IsNullOrWhiteSpace(failureType));
+        string expectedProcessingMessage =
+            $"{diagnosticDescription}{Environment.NewLine}{Environment.NewLine}{nextAction}";
 
-        Assert.Contains(
-            $"FailureType={failureType}",
-            entry.Message);
+        view.Verify(
+            x => x.SetStatus(diagnosticDescription),
+            Times.Once);
+
+        view.Verify(
+            x => x.ShowWarning(
+                expectedProcessingMessage,
+                UiMessages.DocumentProcessingTitle),
+            Times.Once);
+
+        view.Verify(
+            x => x.ShowError(
+                It.IsAny<string>(),
+                UiMessages.DocumentProcessingTitle),
+            Times.Never);
+
+        view.Verify(
+            x => x.ShowInformation(
+                It.IsAny<string>(),
+                UiMessages.ReprocessDocumentTitle),
+            Times.Never);
+
+        view.Verify(
+            x => x.SetStatus(
+                UiMessages.UnableToReprocessDocumentStatus),
+            Times.Never);
+
+        view.Verify(
+            x => x.ShowError(
+                UiMessages.UnableToReprocessDocument,
+                UiMessages.ReprocessDocumentTitle),
+            Times.Never);
 
         Assert.DoesNotContain(
-            documentId.ToString(),
-            entry.Message);
+            resultMessageSentinel,
+            diagnosticDescription);
 
-        Assert.Null(entry.Exception);
-
-        foreach (string marker in sensitiveMarkers)
-        {
-            Assert.DoesNotContain(marker, entry.Message);
-
-            foreach (object? value in entry.Properties.Values)
-            {
-                Assert.DoesNotContain(
-                    marker,
-                    value?.ToString() ?? string.Empty);
-            }
-        }
-
-        foreach (object? value in entry.Properties.Values)
-        {
-            Assert.DoesNotContain(
-                documentId.ToString(),
-                value?.ToString() ?? string.Empty);
-        }
+        Assert.DoesNotContain(
+            resultMessageSentinel,
+            expectedProcessingMessage);
     }
+
+    /// <summary>
+    /// Verifies that a typed resource-limit processing failure refreshes authoritative state and presents the controlled failure diagnostic.
+    /// </summary>
+    [Fact]
+    public async Task ReprocessRequested_WhenProcessingOutcomeFailsWithResourceLimit_ShowsSafeDiagnosticAndRefreshes()
+    {
+        // Arrange
+        Guid documentId = Guid.NewGuid();
+
+        const string fileName = "ReprocessReport-232.csv";
+
+        var view =
+            new Mock<IMainFormView>();
+
+        view
+            .SetupGet(x => x.SelectedDocumentId)
+            .Returns(documentId);
+
+        view
+            .SetupGet(x => x.SelectedDocumentFileName)
+            .Returns(fileName);
+
+        var repository =
+            new Mock<IDocumentRepository>();
+
+        repository
+            .Setup(x => x.GetAllAsync(
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                CreateProcessedDocument(
+                    documentId,
+                    fileName,
+                    DocumentStatus.Available,
+                    DocumentProcessingState.Failed,
+                    DocumentKnowledgeAvailabilityState.Available,
+                    2L,
+                    1L)
+            ]);
+
+        var processingService =
+            new Mock<IDocumentProcessingService>();
+
+        processingService
+            .Setup(x => x.ProcessWithOutcomeAsync(
+                documentId,
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(
+                new DocumentResourceLimitExceededException(
+                    1_048_576L,
+                    2_097_152L));
+
+        using MainFormPresenter presenter =
+            CreatePresenter(
+                view,
+                new Mock<IDocumentSearchStore>(),
+                repository,
+                processingService: processingService);
+
+        // Act
+        view.Raise(
+            x => x.ReprocessRequested += null,
+            EventArgs.Empty);
+
+        await WaitForBackgroundOperationAsync();
+
+        // Assert
+        processingService.Verify(
+            x => x.ProcessWithOutcomeAsync(
+                documentId,
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        repository.Verify(
+            x => x.GetAllAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        view.Verify(
+            x => x.ShowDocuments(
+                It.Is<IReadOnlyList<DocumentListItem>>(
+                    documents =>
+                        documents.Count == 1 &&
+                        documents[0].Id == documentId)),
+            Times.Once);
+
+        const string diagnosticDescription =
+            "The document exceeds the configured processing size limit.";
+
+        const string nextAction =
+            "Use a smaller document or ask an administrator to review the processing size limit.";
+
+        string expectedProcessingMessage =
+            $"{diagnosticDescription}{Environment.NewLine}{Environment.NewLine}{nextAction}";
+
+        view.Verify(
+            x => x.SetStatus(diagnosticDescription),
+            Times.Once);
+
+        view.Verify(
+            x => x.ShowError(
+                expectedProcessingMessage,
+                UiMessages.DocumentProcessingTitle),
+            Times.Once);
+
+        view.Verify(
+            x => x.ShowWarning(
+                It.IsAny<string>(),
+                UiMessages.DocumentProcessingTitle),
+            Times.Never);
+
+        view.Verify(
+            x => x.ShowInformation(
+                It.IsAny<string>(),
+                UiMessages.ReprocessDocumentTitle),
+            Times.Never);
+
+        view.Verify(
+            x => x.SetStatus(
+                UiMessages.UnableToReprocessDocumentStatus),
+            Times.Never);
+
+        view.Verify(
+            x => x.ShowError(
+                UiMessages.UnableToReprocessDocument,
+                UiMessages.ReprocessDocumentTitle),
+            Times.Never);
+
+        Assert.DoesNotContain(
+            "DocumentResourceLimitExceededException",
+            expectedProcessingMessage);
+
+        Assert.DoesNotContain(
+            "2097152",
+            expectedProcessingMessage);
+    }
+
     /// <summary>
     /// Verifies that successful reprocessing refreshes the document list and presents a success notification.
     /// </summary>
@@ -4525,10 +5278,11 @@ public sealed class MainFormPresenterTests
             new Mock<IDocumentProcessingService>();
 
         processingService
-            .Setup(x => x.ProcessAsync(
+            .Setup(x => x.ProcessWithOutcomeAsync(
                 documentId,
                 It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
+            .ReturnsAsync(
+                CreateSuccessfulProcessingOutcome(documentId));
 
         _ =
             CreatePresenter(
@@ -4544,7 +5298,7 @@ public sealed class MainFormPresenterTests
         await WaitForBackgroundOperationAsync();
 
         processingService.Verify(
-            x => x.ProcessAsync(
+            x => x.ProcessWithOutcomeAsync(
                 documentId,
                 It.IsAny<CancellationToken>()),
             Times.Once);
@@ -4624,14 +5378,14 @@ public sealed class MainFormPresenterTests
                 TaskCreationOptions.RunContinuationsAsynchronously);
 
         var processingCompletion =
-            new TaskCompletionSource(
+            new TaskCompletionSource<DocumentProcessingOutcome>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
 
         var processingService =
             new Mock<IDocumentProcessingService>();
 
         processingService
-            .Setup(x => x.ProcessAsync(
+            .Setup(x => x.ProcessWithOutcomeAsync(
                 documentId,
                 It.IsAny<CancellationToken>()))
             .Callback<Guid, CancellationToken>(
@@ -4676,12 +5430,12 @@ public sealed class MainFormPresenterTests
             x => x.StateChanged += null,
             currentSnapshot);
 
-        processingCompletion.SetResult();
+        processingCompletion.SetResult(CreateSuccessfulProcessingOutcome(documentId));
 
         await WaitForBackgroundOperationAsync();
 
         processingService.Verify(
-            x => x.ProcessAsync(
+            x => x.ProcessWithOutcomeAsync(
                 documentId,
                 It.IsAny<CancellationToken>()),
             Times.Once);
@@ -4766,7 +5520,7 @@ public sealed class MainFormPresenterTests
         await WaitForBackgroundOperationAsync();
 
         processingService.Verify(
-            x => x.ProcessAsync(
+            x => x.ProcessWithOutcomeAsync(
                 It.IsAny<Guid>(),
                 It.IsAny<CancellationToken>()),
             Times.Never);
@@ -7778,28 +8532,7 @@ public sealed class MainFormPresenterTests
             It.IsAny<string>(),
             It.IsAny<long>()), Times.Never);
     }
-    /// <summary>
-    /// Constructs a main-form presenter and its handler dependencies using supplied mocks or test defaults.
-    /// </summary>
-    /// <param name="view">The mocked main-form view used by the presenter.</param>
-    /// <param name="searchStore">The mocked search store used by the search handler.</param>
-    /// <param name="repository">The optional document repository mock; a default mock is created when omitted.</param>
-    /// <param name="documentReader">The optional document reader mock; a default mock is created when omitted.</param>
-    /// <param name="hashService">The optional content-hash service mock; a default mock is created when omitted.</param>
-    /// <param name="importValidator">The optional import validator mock; a successful default mock is created when omitted.</param>
-    /// <param name="storageService">The optional storage service mock; a default mock is created when omitted.</param>
-    /// <param name="processingService">The optional document-processing service mock; a default mock is created when omitted.</param>
-    /// <param name="documentTextExtractorResolver">The optional extractor resolver; a TXT, Markdown, and CSV test resolver is created when omitted.</param>
-    /// <param name="workspacePresentationManager">The optional workspace presentation manager mock; a default mock is created when omitted.</param>
-    /// <param name="workspaceRepository">The optional workspace repository mock; a default mock is created when omitted.</param>
-    /// <param name="activeWorkspaceRegistry">The optional active-workspace registry mock; a default mock is created when omitted.</param>
-    /// <param name="logger">The optional presenter logger; a null logger is used when omitted.</param>
-    /// <param name="applicationSecuritySession">The optional security-session mock; an authenticated test session is created when omitted.</param>
-    /// <param name="postToUi">The optional UI-dispatch callback; actions execute inline when omitted.</param>
-    /// <param name="vaultRestoreService">The optional Application restore service used by the presenter under test.</param>
-    /// <param name="startupCoordinator">The optional startup coordinator used to control test admission.</param>
-    /// <param name="vaultBackupPackageService">The optional vault-backup service mock; a cancelled-result service is created when omitted.</param>
-    /// <returns>A main-form presenter wired to the supplied or default test dependencies.</returns>
+
     /// <summary>
     /// Verifies that a completed restore drains ordinary work, disposes stale workspace presentations,
     /// reacquires shared admission, reloads the restored vault and forwards safe progress.
@@ -10653,6 +11386,74 @@ public sealed class MainFormPresenterTests
                 leaveOpen: true);
 
         return reader.ReadToEnd();
+    }
+
+    /// <summary>
+    /// Creates a successful Application processing outcome for presenter tests.
+    /// </summary>
+    /// <param name="documentId">The identifier of the processed document.</param>
+    /// <returns>A successful processing outcome.</returns>
+    private static DocumentProcessingOutcome CreateSuccessfulProcessingOutcome(
+        Guid documentId)
+    {
+        return DocumentProcessingOutcomeMapper.FromResult(
+            new ProcessDocumentResult(
+                ProcessDocumentResultStatus.Success,
+                documentId,
+                UiMessages.DocumentProcessingCompletedStatus));
+    }
+
+    /// <summary>
+    /// Creates a document snapshot with explicit processing and KeywordSearch availability.
+    /// </summary>
+    /// <param name="documentId">The document identifier.</param>
+    /// <param name="fileName">The original document filename.</param>
+    /// <param name="status">The legacy document status retained by the aggregate.</param>
+    /// <param name="processingState">The processing execution state.</param>
+    /// <param name="keywordSearchAvailability">The persisted KeywordSearch availability.</param>
+    /// <param name="processingGeneration">The current processing generation.</param>
+    /// <param name="lastSuccessfulProcessingGeneration">The last successful processing generation.</param>
+    /// <returns>A document restored with the supplied authoritative state.</returns>
+    private static Document CreateProcessedDocument(
+        Guid documentId,
+        string fileName,
+        DocumentStatus status,
+        DocumentProcessingState processingState,
+        DocumentKnowledgeAvailabilityState keywordSearchAvailability,
+        long processingGeneration,
+        long lastSuccessfulProcessingGeneration)
+    {
+        string? processingRuleVersion =
+            lastSuccessfulProcessingGeneration > 0L
+                ? "processing-rule-v1"
+                : null;
+
+        long? availableProcessingGeneration =
+            keywordSearchAvailability is
+                DocumentKnowledgeAvailabilityState.Available or
+                DocumentKnowledgeAvailabilityState.Stale
+                    ? lastSuccessfulProcessingGeneration
+                    : null;
+
+        return Document.Restore(
+            documentId,
+            fileName,
+            Path.GetFileNameWithoutExtension(fileName),
+            "test-sha256",
+            "document.dvault",
+            DateTime.UtcNow,
+            status,
+            processingGeneration,
+            lastSuccessfulProcessingGeneration,
+            processingRuleVersion,
+            DocumentLifecycleState.Active,
+            processingState,
+            [
+                new DocumentKnowledgeAvailability(
+                    DocumentKnowledgeRepresentationKind.KeywordSearch,
+                    keywordSearchAvailability,
+                    availableProcessingGeneration)
+            ]);
     }
 
     /// <summary>

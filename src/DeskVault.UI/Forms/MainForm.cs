@@ -1804,7 +1804,7 @@ public partial class MainForm : Form, IMainFormView
                     HeaderText = UiMessages.FileNameColumnHeader,
                     DataPropertyName = nameof(DocumentListItem.FileName),
                     AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
-                    FillWeight = 40
+                    FillWeight = 34
                 });
 
             documentGridView.Columns.Add(
@@ -1814,7 +1814,7 @@ public partial class MainForm : Form, IMainFormView
                     HeaderText = UiMessages.TypeColumnHeader,
                     DataPropertyName = nameof(DocumentListItem.Type),
                     AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
-                    FillWeight = 15
+                    FillWeight = 13
                 });
 
             documentGridView.Columns.Add(
@@ -1824,7 +1824,7 @@ public partial class MainForm : Form, IMainFormView
                     HeaderText = UiMessages.ImportedColumnHeader,
                     DataPropertyName = nameof(DocumentListItem.Imported),
                     AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
-                    FillWeight = 25,
+                    FillWeight = 21,
                     DefaultCellStyle = new DataGridViewCellStyle
                     {
                         Format = "g"
@@ -1835,10 +1835,20 @@ public partial class MainForm : Form, IMainFormView
                 new DataGridViewTextBoxColumn
                 {
                     Name = "documentProcessingStateColumn",
-                    HeaderText = UiMessages.StatusColumnHeader,
+                    HeaderText = UiMessages.ProcessingColumnHeader,
                     DataPropertyName = nameof(DocumentListItem.ProcessingState),
                     AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
-                    FillWeight = 20
+                    FillWeight = 16
+                });
+
+            documentGridView.Columns.Add(
+                new DataGridViewTextBoxColumn
+                {
+                    Name = "documentKeywordSearchAvailabilityColumn",
+                    HeaderText = UiMessages.KeywordSearchColumnHeader,
+                    DataPropertyName = nameof(DocumentListItem.KeywordSearchAvailability),
+                    AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
+                    FillWeight = 16
                 });
 
             List<DocumentListItem> documentItems =
