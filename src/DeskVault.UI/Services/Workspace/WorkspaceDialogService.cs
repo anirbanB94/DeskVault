@@ -1,14 +1,23 @@
-using DomainDocument = DeskVault.Domain.Documents.Document;
+using DeskVault.Application.Documents.Queries.ListDocuments;
 using DeskVault.UI.Forms;
 using DeskVault.UI.Services.Interfaces;
 
 namespace DeskVault.UI.Services.Workspace;
 
+/// <summary>
+/// Coordinates workspace dialog construction and session-bound display.
+/// </summary>
 public sealed class WorkspaceDialogService :
     IWorkspaceDialogService
 {
+    /// <summary>
+    /// Coordinates dialog display against the owning security session.
+    /// </summary>
     private readonly ISessionBoundDialogCoordinator _dialogCoordinator;
 
+    /// <summary>
+    /// Initializes the workspace dialog service.
+    /// </summary>
     public WorkspaceDialogService(
         ISessionBoundDialogCoordinator dialogCoordinator)
     {
@@ -17,6 +26,9 @@ public sealed class WorkspaceDialogService :
         _dialogCoordinator = dialogCoordinator;
     }
 
+    /// <summary>
+    /// Displays the workspace details interaction.
+    /// </summary>
     public WorkspaceDetailsDialogResult? ShowWorkspaceDetails(
         string workspaceName,
         string? workspaceDescription,
@@ -43,8 +55,11 @@ public sealed class WorkspaceDialogService :
             dialog.WorkspaceDescription);
     }
 
+    /// <summary>
+    /// Displays the available documents that may be added to a workspace.
+    /// </summary>
     public WorkspaceDocumentSelectionResult? ShowDocumentPicker(
-        IReadOnlyList<DomainDocument> documents,
+        IReadOnlyList<ListDocumentResult> documents,
         IEnumerable<Guid> workspaceDocumentIds,
         long expectedSessionRevision = 0)
     {
@@ -67,8 +82,11 @@ public sealed class WorkspaceDialogService :
             dialog.SelectedDocumentIds);
     }
 
+    /// <summary>
+    /// Displays the workspace documents available for removal.
+    /// </summary>
     public WorkspaceDocumentSelectionResult? ShowDocumentRemoval(
-        IReadOnlyList<DomainDocument> documents,
+        IReadOnlyList<ListDocumentResult> documents,
         long expectedSessionRevision = 0)
     {
         ArgumentNullException.ThrowIfNull(documents);

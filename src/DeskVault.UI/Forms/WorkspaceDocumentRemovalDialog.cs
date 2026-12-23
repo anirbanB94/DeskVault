@@ -1,14 +1,23 @@
-using DeskVault.Domain.Documents;
+using DeskVault.Application.Documents.Queries.ListDocuments;
 using DeskVault.UI.Resources;
 
 namespace DeskVault.UI.Forms;
 
+/// <summary>
+/// Provides the document-selection interaction for removing documents from a workspace.
+/// </summary>
 public partial class WorkspaceDocumentRemovalDialog : Form
 {
-    private readonly IReadOnlyList<Document> _documents;
+    /// <summary>
+    /// Contains the Application document-list results belonging to the workspace.
+    /// </summary>
+    private readonly IReadOnlyList<ListDocumentResult> _documents;
 
+    /// <summary>
+    /// Initializes the workspace document-removal dialog.
+    /// </summary>
     public WorkspaceDocumentRemovalDialog(
-        IReadOnlyList<Document> documents)
+        IReadOnlyList<ListDocumentResult> documents)
     {
         ArgumentNullException.ThrowIfNull(documents);
 
@@ -25,8 +34,14 @@ public partial class WorkspaceDocumentRemovalDialog : Form
         UpdateColumnWidths();
     }
 
+    /// <summary>
+    /// Gets the document identifiers accepted by the user for removal.
+    /// </summary>
     public IReadOnlyList<Guid> SelectedDocumentIds { get; private set; } = [];
 
+    /// <summary>
+    /// Loads the workspace document types and initial document list.
+    /// </summary>
     private void LoadDocumentList()
     {
         fileTypeComboBox.Items.Clear();
@@ -52,6 +67,9 @@ public partial class WorkspaceDocumentRemovalDialog : Form
         ApplyFilters();
     }
 
+    /// <summary>
+    /// Applies the filename and file-type filters to workspace documents.
+    /// </summary>
     private void ApplyFilters()
     {
         string searchText =
@@ -61,7 +79,7 @@ public partial class WorkspaceDocumentRemovalDialog : Form
             fileTypeComboBox.SelectedItem?.ToString() ??
             UiMessages.AllDocumentTypes;
 
-        IEnumerable<Document> filteredDocuments =
+        IEnumerable<ListDocumentResult> filteredDocuments =
             _documents;
 
         if (!string.IsNullOrWhiteSpace(searchText))
@@ -89,7 +107,7 @@ public partial class WorkspaceDocumentRemovalDialog : Form
 
         documentListView.Items.Clear();
 
-        foreach (Document document in
+        foreach (ListDocumentResult document in
                  filteredDocuments.OrderBy(
                      document => document.FileName))
         {
@@ -115,6 +133,9 @@ public partial class WorkspaceDocumentRemovalDialog : Form
         UpdateColumnWidths();
     }
 
+    /// <summary>
+    /// Adjusts the document-list columns to fit the available client width.
+    /// </summary>
     private void UpdateColumnWidths()
     {
         if (documentListView.Columns.Count < 3)
@@ -142,6 +163,9 @@ public partial class WorkspaceDocumentRemovalDialog : Form
             typeColumnHeader.Width;
     }
 
+    /// <summary>
+    /// Recalculates document-list column widths after a resize.
+    /// </summary>
     private void OnDocumentListViewResize(
         object? sender,
         EventArgs e)
@@ -149,6 +173,9 @@ public partial class WorkspaceDocumentRemovalDialog : Form
         UpdateColumnWidths();
     }
 
+    /// <summary>
+    /// Reapplies the document filters after the search text changes.
+    /// </summary>
     private void OnSearchTextChanged(
         object? sender,
         EventArgs e)
@@ -156,6 +183,9 @@ public partial class WorkspaceDocumentRemovalDialog : Form
         ApplyFilters();
     }
 
+    /// <summary>
+    /// Reapplies the document filters after the selected file type changes.
+    /// </summary>
     private void OnFilterChanged(
         object? sender,
         EventArgs e)
@@ -163,17 +193,19 @@ public partial class WorkspaceDocumentRemovalDialog : Form
         ApplyFilters();
     }
 
+    /// <summary>
+    /// Validates and captures the checked document identifiers.
+    /// </summary>
     private void OnRemoveButtonClick(
         object? sender,
         EventArgs e)
     {
         Guid[] selectedDocumentIds =
-            documentListView.CheckedItems
+            [.. documentListView.CheckedItems
                 .Cast<ListViewItem>()
                 .Select(item => item.Tag)
                 .OfType<Guid>()
-                .Distinct()
-                .ToArray();
+                .Distinct()];
 
         if (selectedDocumentIds.Length == 0)
         {
@@ -188,6 +220,9 @@ public partial class WorkspaceDocumentRemovalDialog : Form
         DialogResult = DialogResult.OK;
     }
 
+    /// <summary>
+    /// Inherits the base form display behavior.
+    /// </summary>
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);

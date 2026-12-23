@@ -15,6 +15,8 @@ using DeskVault.Application.Documents.Extraction.XmlDocument;
 using DeskVault.Application.Documents.Extraction.YamlDocument;
 using DeskVault.Application.Documents.Normalization;
 using DeskVault.Application.Documents.Processing;
+using DeskVault.Application.Documents.Queries.GetDocument;
+using DeskVault.Application.Documents.Queries.ListDocuments;
 using DeskVault.Application.Documents.Queries.ReconcileDocumentArtifacts;
 using DeskVault.Application.Documents.Queries.SearchDocuments;
 using DeskVault.Application.Interfaces;
@@ -45,6 +47,16 @@ internal sealed class DocumentPipelineTestHarness : IAsyncDisposable
     public ImportDocumentHandler ImportHandler { get; }
 
     public DocumentProcessingService ProcessingService { get; }
+
+    /// <summary>
+    /// Handles document-list reads against the integration-test SQLite store.
+    /// </summary>
+    public ListDocumentsHandler ListDocumentsHandler { get; }
+
+    /// <summary>
+    /// Handles document-detail reads against the integration-test SQLite store.
+    /// </summary>
+    public GetDocumentHandler GetDocumentHandler { get; }
 
     public SearchDocumentsHandler SearchHandler { get; }
 
@@ -95,6 +107,16 @@ internal sealed class DocumentPipelineTestHarness : IAsyncDisposable
 
         var repository =
             CreateRepository();
+
+        ListDocumentsHandler =
+            new ListDocumentsHandler(
+                repository,
+                NullLogger<ListDocumentsHandler>.Instance);
+
+        GetDocumentHandler =
+            new GetDocumentHandler(
+                repository,
+                NullLogger<GetDocumentHandler>.Instance);
 
         IDocumentRepository importRepository =
             importRepositoryDecorator is null
