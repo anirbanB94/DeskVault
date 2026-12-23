@@ -17,8 +17,14 @@ using System.Reflection;
 
 namespace DeskVault.UI.Tests;
 
+/// <summary>
+/// Verifies workspace view rendering, navigation, document hosting, and form ownership behavior.
+/// </summary>
 public sealed class WorkspaceViewFormTests
 {
+    /// <summary>
+    /// Verifies persistent workspace identity and its available workspace actions are rendered.
+    /// </summary>
     [Fact]
     public void SetWorkspaceIdentity_RendersPersistentIdentityAndWorkspaceActions()
     {
@@ -61,6 +67,9 @@ public sealed class WorkspaceViewFormTests
             GetWorkspaceMenuItemNames(form));
     }
 
+    /// <summary>
+    /// Verifies temporary document identity and its available temporary workspace actions are rendered.
+    /// </summary>
     [Fact]
     public void SetTemporaryDocumentPresentation_RendersDocumentIdentityAndTemporaryActions()
     {
@@ -97,6 +106,9 @@ public sealed class WorkspaceViewFormTests
             GetWorkspaceMenuItemNames(form));
     }
 
+    /// <summary>
+    /// Verifies navigation menu selections raise the corresponding navigation-mode change events.
+    /// </summary>
     [Fact]
     public void PersistentWorkspace_NavigationMenu_ForwardsNavigationModeChanges()
     {
@@ -126,6 +138,9 @@ public sealed class WorkspaceViewFormTests
             observedModes);
     }
 
+    /// <summary>
+    /// Verifies the selected sidebar navigation mode is preserved when the form is hidden and shown again.
+    /// </summary>
     [Fact]
     public void WorkspaceViewForm_WhenHiddenAndShownAgain_PreservesSidebarNavigationMode()
     {
@@ -160,6 +175,9 @@ public sealed class WorkspaceViewFormTests
         Assert.False(tabsPanel.Visible);
     }
 
+    /// <summary>
+    /// Verifies persistent workspace menu selections forward the corresponding workspace requests.
+    /// </summary>
     [Fact]
     public void PersistentWorkspace_MenuActions_ForwardWorkspaceRequests()
     {
@@ -215,6 +233,9 @@ public sealed class WorkspaceViewFormTests
             observedRequests);
     }
 
+    /// <summary>
+    /// Verifies temporary workspace menu selections forward the supported document and workspace requests.
+    /// </summary>
     [Fact]
     public void TemporaryWorkspace_MenuActions_ForwardTemporaryDocumentRequests()
     {
@@ -270,6 +291,9 @@ public sealed class WorkspaceViewFormTests
             observedRequests);
     }
 
+    /// <summary>
+    /// Verifies a document presentation retains the same hosted form instance when moved between tabs and sidebar navigation.
+    /// </summary>
     [Fact]
     public void AddActivateAndMoveDocumentPresentation_UsesSameGenericFormInstanceAcrossTabsAndSidebar()
     {
@@ -352,6 +376,9 @@ public sealed class WorkspaceViewFormTests
             documentForm.Parent);
     }
 
+    /// <summary>
+    /// Verifies implicit document selection does not raise activation while explicit user selection raises the activation event.
+    /// </summary>
     [Fact]
     public void AddDocumentPresentation_SuppressesImplicitSelectionButUserSelectionRaisesDocumentActivated()
     {
@@ -406,6 +433,9 @@ public sealed class WorkspaceViewFormTests
             activatedDocumentIds);
     }
 
+    /// <summary>
+    /// Verifies removing the selected tab does not raise an activation event for its implicitly selected replacement.
+    /// </summary>
     [Fact]
     public void RemoveDocumentPresentation_WhenRemovingSelectedTab_DoesNotRaiseDocumentActivatedForImplicitReplacement()
     {
@@ -467,6 +497,9 @@ public sealed class WorkspaceViewFormTests
             activatedDocumentIds);
     }
 
+    /// <summary>
+    /// Verifies removing a tab detaches its hosted form without disposing the form owned by its presentation.
+    /// </summary>
     [Fact]
     public void RemoveDocumentPresentation_WhenHostedInTabs_DetachesWithoutDisposingOwnedForm()
     {
@@ -515,6 +548,9 @@ public sealed class WorkspaceViewFormTests
         Assert.True(documentForm.IsDisposed);
     }
 
+    /// <summary>
+    /// Verifies a hosting failure after parenting rolls back the attachment without disposing the owned form.
+    /// </summary>
     [Fact]
     public void AddDocumentPresentation_WhenHostingFailsAfterParenting_RollsBackWithoutDisposingOwnedForm()
     {
@@ -567,6 +603,9 @@ public sealed class WorkspaceViewFormTests
         Assert.True(documentForm.IsDisposed);
     }
 
+    /// <summary>
+    /// Verifies removing a sidebar presentation detaches its hosted generic form.
+    /// </summary>
     [Fact]
     public void RemoveDocumentPresentation_WhenHostedInSidebar_RemovesGenericForm()
     {
@@ -632,6 +671,9 @@ public sealed class WorkspaceViewFormTests
         Assert.True(documentForm.IsDisposed);
     }
 
+    /// <summary>
+    /// Verifies clearing presentation detaches forms hosted in tabs and sidebar without disposing their owning presentations.
+    /// </summary>
     [Fact]
     public void ClearPresentation_WhenDocumentsAreHostedAcrossTabsAndSidebar_DetachesWithoutDisposingOwnedForms()
     {
@@ -715,6 +757,11 @@ public sealed class WorkspaceViewFormTests
         Assert.True(sidebarDocumentForm.IsDisposed);
     }
 
+    /// <summary>
+    /// Gets the names of the items displayed in the workspace context menu.
+    /// </summary>
+    /// <param name="form">The workspace form whose menu is inspected.</param>
+    /// <returns>The names of the workspace menu items in display order.</returns>
     private static string[] GetWorkspaceMenuItemNames(
         WorkspaceViewForm form)
     {
@@ -736,6 +783,13 @@ public sealed class WorkspaceViewFormTests
             .Select(static item => item.Name ?? string.Empty)];
     }
 
+    /// <summary>
+    /// Gets a named control from the workspace form.
+    /// </summary>
+    /// <typeparam name="T">The expected control type.</typeparam>
+    /// <param name="form">The workspace form containing the control.</param>
+    /// <param name="fieldName">The name of the private control field.</param>
+    /// <returns>The control matching the requested type and field name.</returns>
     private static T GetControl<T>(
         WorkspaceViewForm form,
         string fieldName)
@@ -757,6 +811,12 @@ public sealed class WorkspaceViewFormTests
         return control!;
     }
 
+    /// <summary>
+    /// Gets a named menu item from the workspace context menu.
+    /// </summary>
+    /// <param name="form">The workspace form containing the menu item.</param>
+    /// <param name="fieldName">The name of the private menu-item field.</param>
+    /// <returns>The menu item matching the supplied field name.</returns>
     private static ToolStripMenuItem GetMenuItem(
         WorkspaceViewForm form,
         string fieldName)
@@ -777,6 +837,12 @@ public sealed class WorkspaceViewFormTests
         return menuItem!;
     }
 
+    /// <summary>
+    /// Creates a workspace document presentation with isolated Application dependencies.
+    /// </summary>
+    /// <param name="documentId">The identity assigned to the document presentation.</param>
+    /// <param name="documentView">The document view hosted by the presentation.</param>
+    /// <returns>A document presentation configured for workspace hosting tests.</returns>
     private static WorkspaceDocumentPresentation CreateDocumentPresentation(
         Guid documentId,
         TestDocumentViewForm documentView)
@@ -839,6 +905,11 @@ public sealed class WorkspaceViewFormTests
             documentView);
     }
 
+    /// <summary>
+    /// Adds the supplied document presentation to the workspace view.
+    /// </summary>
+    /// <param name="workspaceView">The workspace view receiving the presentation.</param>
+    /// <param name="presentation">The document presentation to add.</param>
     private static void AddPresentationToView(
         WorkspaceViewForm workspaceView,
         WorkspaceDocumentPresentation presentation)
@@ -849,18 +920,29 @@ public sealed class WorkspaceViewFormTests
             presentation.HostedForm);
     }
 
+    /// <summary>
+    /// Provides a controllable document view for workspace form-hosting tests.
+    /// </summary>
     private sealed class TestDocumentViewForm :
         Form,
         IDocumentView
     {
+        /// <summary>
+        /// Indicates whether assigning a parent should simulate a document-hosting failure.
+        /// </summary>
         private readonly bool _throwWhenParented;
 
+        /// <summary>
+        /// Initializes a new instance of the <see cref="TestDocumentViewForm"/> class.
+        /// </summary>
+        /// <param name="throwWhenParented">Whether assigning a parent should simulate a hosting failure.</param>
         public TestDocumentViewForm(
             bool throwWhenParented = false)
         {
             _throwWhenParented = throwWhenParented;
         }
 
+        /// <inheritdoc />
         protected override void OnParentChanged(EventArgs e)
         {
             base.OnParentChanged(e);
@@ -872,24 +954,28 @@ public sealed class WorkspaceViewFormTests
             }
         }
 
+        /// <inheritdoc />
         public event EventHandler OpenExternallyRequested
         {
             add { }
             remove { }
         }
 
+        /// <inheritdoc />
         public event EventHandler DocumentInformationRequested
         {
             add { }
             remove { }
         }
 
+        /// <inheritdoc />
         public event EventHandler RemoveDocumentRequested
         {
             add { }
             remove { }
         }
 
+        /// <inheritdoc />
         public Task ShowDocumentAsync(
             Stream documentStream,
             string fileName,
@@ -898,26 +984,31 @@ public sealed class WorkspaceViewFormTests
             return Task.CompletedTask;
         }
 
+        /// <inheritdoc />
         public void ShowUnsupportedPreview(
             string message)
         {
         }
 
+        /// <inheritdoc />
         public void SetDocumentChromeVisible(bool visible)
         {
         }
 
+        /// <inheritdoc />
         public void ShowDocumentInformation(
             string displayName,
             string fileName,
             string fileType,
             DateTime importedAt,
-            string status,
+            string processingState,
+            string keywordSearchAvailability,
             string sha256Hash,
             long expectedSessionRevision = 0)
         {
         }
 
+        /// <inheritdoc />
         public bool ConfirmRemoval(
             string fileName,
             long expectedSessionRevision = 0)
@@ -925,16 +1016,19 @@ public sealed class WorkspaceViewFormTests
             return false;
         }
 
+        /// <inheritdoc />
         public void ClearPresentation()
         {
         }
 
+        /// <inheritdoc />
         public void PostToUi(Action action)
         {
             ArgumentNullException.ThrowIfNull(action);
             action();
         }
 
+        /// <inheritdoc />
         public void ShowError(
             string message,
             string title,

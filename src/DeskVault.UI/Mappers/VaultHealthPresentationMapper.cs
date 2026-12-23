@@ -3,7 +3,7 @@ using DeskVault.UI.Resources;
 using DeskVault.UI.Views;
 using System.Text;
 
-namespace DeskVault.UI.Presenters;
+namespace DeskVault.UI.Mappers;
 
 /// <summary>
 /// Maps the controlled Application vault-health assessment contract to safe

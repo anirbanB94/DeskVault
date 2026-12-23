@@ -17,6 +17,7 @@ using DeskVault.Application.Workspaces.Commands.OpenWorkspace;
 using DeskVault.Application.Workspaces.Queries.GetWorkspaces;
 using DeskVault.UI.Forms;
 using DeskVault.UI.Hosting;
+using DeskVault.UI.Mappers;
 using DeskVault.UI.Presenters;
 using DeskVault.UI.Resources;
 using DeskVault.UI.Services.Interfaces;

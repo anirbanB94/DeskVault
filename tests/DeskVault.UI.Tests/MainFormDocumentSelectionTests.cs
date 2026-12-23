@@ -5,11 +5,20 @@ using Moq;
 
 namespace DeskVault.UI.Tests;
 
+/// <summary>
+/// Verifies document-grid selection preservation, clearing, and user-versus-programmatic selection behavior.
+/// </summary>
 public sealed class MainFormDocumentSelectionTests
 {
+    /// <summary>
+    /// Provides a stable UTC import timestamp for document-list test items.
+    /// </summary>
     private static readonly DateTimeOffset ImportedAt =
         new(2026, 11, 18, 0, 0, 0, TimeSpan.Zero);
 
+    /// <summary>
+    /// Verifies refreshing the document list preserves the previously selected document when it remains available.
+    /// </summary>
     [Fact]
     public void ShowDocuments_WhenPreviouslySelectedDocumentRemainsAvailable_PreservesSelection()
     {
@@ -60,6 +69,9 @@ public sealed class MainFormDocumentSelectionTests
         form.Close();
     }
 
+    /// <summary>
+    /// Verifies refreshing the document list clears selection and the current cell when the selected document is removed.
+    /// </summary>
     [Fact]
     public void ShowDocuments_WhenPreviouslySelectedDocumentIsRemoved_ClearsSelectionAndCurrentCell()
     {
@@ -92,6 +104,9 @@ public sealed class MainFormDocumentSelectionTests
         form.Close();
     }
 
+    /// <summary>
+    /// Verifies the first document is selected when the list is populated without a previous selection.
+    /// </summary>
     [Fact]
     public void ShowDocuments_WhenNoPreviousSelectionExists_SelectsFirstDocument()
     {
@@ -130,6 +145,9 @@ public sealed class MainFormDocumentSelectionTests
         form.Close();
     }
 
+    /// <summary>
+    /// Verifies an empty document result clears the selected row, current cell, and selected document identity.
+    /// </summary>
     [Fact]
     public void ShowDocuments_WhenResultIsEmpty_ClearsSelectionAndCurrentCell()
     {
@@ -155,6 +173,9 @@ public sealed class MainFormDocumentSelectionTests
         form.Close();
     }
 
+    /// <summary>
+    /// Verifies setting the selected document identity to null clears the grid selection and current cell.
+    /// </summary>
     [Fact]
     public void SetSelectedDocumentId_WhenNull_ClearsSelectionAndCurrentCell()
     {
@@ -175,6 +196,9 @@ public sealed class MainFormDocumentSelectionTests
         form.Close();
     }
 
+    /// <summary>
+    /// Verifies selecting a document identity absent from the current grid clears the stale selection.
+    /// </summary>
     [Fact]
     public void SetSelectedDocumentId_WhenDocumentDoesNotExist_ClearsStaleSelection()
     {
@@ -197,6 +221,9 @@ public sealed class MainFormDocumentSelectionTests
         form.Close();
     }
 
+    /// <summary>
+    /// Verifies selecting an available document identity selects its corresponding row and current cell.
+    /// </summary>
     [Fact]
     public void SetSelectedDocumentId_WhenDocumentExists_SelectsCorrectRowAndCurrentCell()
     {
@@ -241,6 +268,9 @@ public sealed class MainFormDocumentSelectionTests
         form.Close();
     }
 
+    /// <summary>
+    /// Verifies an available search-result document can be selected in the document grid.
+    /// </summary>
     [Fact]
     public void SetSelectedDocumentId_WhenSearchResultExists_SelectsCorrectRowAndCurrentCell()
     {
@@ -283,6 +313,9 @@ public sealed class MainFormDocumentSelectionTests
         form.Close();
     }
 
+    /// <summary>
+    /// Verifies programmatic selection updates suppress user-selection notifications while an actual user selection raises them.
+    /// </summary>
     [Fact]
     public void ProgrammaticSelectionChanges_DoNotRaiseSelectionEvents_ButUserSelectionDoes()
     {
@@ -344,12 +377,91 @@ public sealed class MainFormDocumentSelectionTests
         form.Close();
     }
 
+    /// <summary>
+    /// Verifies that the document list presents processing and KeywordSearch
+    /// availability independently while preserving the selected document.
+    /// </summary>
+    [Fact]
+    public void ShowDocuments_WithIndependentProcessingAndKeywordSearchStates_UsesSeparateColumnsAndPreservesSelection()
+    {
+        // Arrange
+        using MainForm form = CreateMainForm();
+
+        DocumentListItem document =
+            CreateDocument("report.txt") with
+            {
+                ProcessingState = "Failed",
+                KeywordSearchAvailability = "Available"
+            };
+
+        // Act
+        form.ShowDocuments([document]);
+
+        DataGridView grid =
+            GetDocumentGrid(form);
+
+        // Assert
+        DataGridViewColumn processingColumn =
+            Assert.IsType<DataGridViewTextBoxColumn>(
+                grid.Columns["documentProcessingStateColumn"]);
+
+        DataGridViewColumn keywordSearchColumn =
+            Assert.IsType<DataGridViewTextBoxColumn>(
+                grid.Columns["documentKeywordSearchAvailabilityColumn"]);
+
+        Assert.Equal(
+            "Processing",
+            processingColumn.HeaderText);
+
+        Assert.Equal(
+            "Keyword Search",
+            keywordSearchColumn.HeaderText);
+
+        Assert.Equal(
+            nameof(DocumentListItem.ProcessingState),
+            processingColumn.DataPropertyName);
+
+        Assert.Equal(
+            nameof(DocumentListItem.KeywordSearchAvailability),
+            keywordSearchColumn.DataPropertyName);
+
+        Assert.Equal(
+            "Failed",
+            Convert.ToString(
+                grid.Rows[0].Cells[processingColumn.Index].Value));
+
+        Assert.Equal(
+            "Available",
+            Convert.ToString(
+                grid.Rows[0].Cells[keywordSearchColumn.Index].Value));
+
+        Assert.DoesNotContain(
+            "Status",
+            grid.Columns
+                .Cast<DataGridViewColumn>()
+                .Select(column => column.HeaderText));
+
+        Assert.Equal(
+            document.Id,
+            form.SelectedDocumentId);
+
+        form.Close();
+    }
+    /// <summary>
+    /// Creates the main form using the shared test factory and a mocked session-bound dialog coordinator.
+    /// </summary>
+    /// <returns>A main form configured for document-selection tests.</returns>
     private static MainForm CreateMainForm()
     {
         return MainFormDialogTests.CreateMainForm(
             new Mock<ISessionBoundDialogCoordinator>().Object);
     }
 
+    /// <summary>
+    /// Creates a document-list item with a generated identity and the stable test import timestamp.
+    /// </summary>
+    /// <param name="fileName">The filename assigned to the document-list item.</param>
+    /// <returns>A document-list item suitable for grid selection tests.</returns>
     private static DocumentListItem CreateDocument(
         string fileName)
     {
@@ -366,6 +478,11 @@ public sealed class MainFormDocumentSelectionTests
             "Ready");
     }
 
+    /// <summary>
+    /// Gets the document grid hosted by the main form.
+    /// </summary>
+    /// <param name="form">The main form containing the document grid.</param>
+    /// <returns>The document grid control.</returns>
     private static DataGridView GetDocumentGrid(
         MainForm form)
     {
@@ -376,6 +493,10 @@ public sealed class MainFormDocumentSelectionTests
                     true)));
     }
 
+    /// <summary>
+    /// Verifies the document grid has no selected rows or current cell and the form has no selected document identity.
+    /// </summary>
+    /// <param name="form">The main form whose document selection is inspected.</param>
     private static void AssertSelectionCleared(
         MainForm form)
     {

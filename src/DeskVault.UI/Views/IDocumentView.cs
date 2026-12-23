@@ -89,8 +89,11 @@ public interface IDocumentView
     /// <param name="importedAt">
     /// The date and time when the document was imported.
     /// </param>
-    /// <param name="status">
-    /// The current document processing status.
+    /// <param name="processingState">
+    /// The human-readable processing execution state.
+    /// </param>
+    /// <param name="keywordSearchAvailability">
+    /// The human-readable availability of the KeywordSearch representation.
     /// </param>
     /// <param name="sha256Hash">
     /// The SHA-256 hash identifying the document content.
@@ -104,7 +107,8 @@ public interface IDocumentView
         string fileName,
         string fileType,
         DateTime importedAt,
-        string status,
+        string processingState,
+        string keywordSearchAvailability,
         string sha256Hash,
         long expectedSessionRevision = 0);
 

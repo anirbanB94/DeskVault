@@ -22,8 +22,14 @@ using DiagnosticOperationCodes = DeskVault.Shared.Resources.DiagnosticOperationC
 
 namespace DeskVault.UI.Tests;
 
+/// <summary>
+/// Verifies document-workspace presenter behavior across document operations, renderer lifecycle, security-session revisions, automatic locking, and disposal.
+/// </summary>
 public sealed partial class DocumentWorkspacePresenterTests
 {
+    /// <summary>
+    /// Verifies a newly authenticated session can open a document through a new document-workspace presenter after automatic locking invalidates the previous session.
+    /// </summary>
     [Fact]
     public async Task AutomaticLock_WhenSessionIsReauthenticated_AllowsNewDocumentWorkspaceToOpenDocument()
     {
@@ -269,6 +275,9 @@ public sealed partial class DocumentWorkspacePresenterTests
             automaticLockService.Stop();
         }
     }
+    /// <summary>
+    /// Verifies opening a supported document presents the document through the view and establishes the current document state.
+    /// </summary>
     [Fact]
     public async Task OpenAsync_SupportedDocument_ShowsDocument()
     {
@@ -313,6 +322,9 @@ public sealed partial class DocumentWorkspacePresenterTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies opening a document without an in-app renderer presents the unsupported-preview state.
+    /// </summary>
     [Fact]
     public async Task OpenAsync_UnsupportedDocument_ShowsUnsupportedPreview()
     {
@@ -364,6 +376,9 @@ public sealed partial class DocumentWorkspacePresenterTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies cancellation of a document-opening operation propagates to the caller.
+    /// </summary>
     [Fact]
     public async Task OpenAsync_Cancellation_PropagatesCancellation()
     {
@@ -424,6 +439,9 @@ public sealed partial class DocumentWorkspacePresenterTests
                     cancellationToken));
     }
 
+    /// <summary>
+    /// Verifies cancellation during renderer execution propagates without presenting an error message.
+    /// </summary>
     [Fact]
     public async Task OpenAsync_CancelledDuringRendering_PropagatesWithoutFailureUi()
     {
@@ -524,6 +542,9 @@ public sealed partial class DocumentWorkspacePresenterTests
         presenter.Dispose();
     }
 
+    /// <summary>
+    /// Verifies an unexpected renderer failure is presented through the document view error boundary.
+    /// </summary>
     [Fact]
     public async Task OpenAsync_UnexpectedRendererFailure_ShowsError()
     {
@@ -585,6 +606,9 @@ public sealed partial class DocumentWorkspacePresenterTests
             "PBI232_DOCUMENT_WORKSPACE_OPEN_SENTINEL");
     }
 
+    /// <summary>
+    /// Verifies a renderer-raised NotSupportedException is handled as a rendering failure and presented as an error.
+    /// </summary>
     [Fact]
     public async Task OpenAsync_RendererThrowsNotSupportedException_ShowsError()
     {
@@ -660,6 +684,9 @@ public sealed partial class DocumentWorkspacePresenterTests
             typeof(NotSupportedException));
     }
 
+    /// <summary>
+    /// Verifies a renderer failure arriving after an operation is superseded does not produce stale error presentation.
+    /// </summary>
     [Fact]
     public async Task OpenAsync_WhenSupersededDuringRendering_SuppressesLateRendererFailure()
     {
@@ -787,6 +814,9 @@ public sealed partial class DocumentWorkspacePresenterTests
         Assert.False(secondStream.CanRead);
     }
 
+    /// <summary>
+    /// Verifies external viewing uses a reset document stream and opens the currently selected document.
+    /// </summary>
     [Fact]
     public async Task OpenExternally_WithCurrentDocument_ResetsStreamAndOpensDocument()
     {
@@ -844,6 +874,9 @@ public sealed partial class DocumentWorkspacePresenterTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies an HTML document remains eligible for external viewing without losing its in-app preview availability.
+    /// </summary>
     [Theory]
     [InlineData("document.html")]
     [InlineData("document.htm")]
@@ -944,6 +977,9 @@ public sealed partial class DocumentWorkspacePresenterTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies an external-open request without a current document does not invoke the document viewer.
+    /// </summary>
     [Fact]
     public async Task OpenExternally_WithoutCurrentDocument_DoesNothing()
     {
@@ -980,6 +1016,9 @@ public sealed partial class DocumentWorkspacePresenterTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies a document-viewer failure is presented through the document view error boundary.
+    /// </summary>
     [Fact]
     public async Task OpenExternally_WhenViewerFails_ShowsError()
     {
@@ -1047,6 +1086,9 @@ public sealed partial class DocumentWorkspacePresenterTests
             "PBI232_DOCUMENT_WORKSPACE_EXTERNAL_OPEN_SENTINEL");
     }
 
+    /// <summary>
+    /// Verifies cancelling the removal confirmation leaves the current document and its resources unchanged.
+    /// </summary>
     [Fact]
     public async Task RemoveDocument_WhenUserCancels_DoesNothing()
     {
@@ -1113,6 +1155,9 @@ public sealed partial class DocumentWorkspacePresenterTests
 
     }
 
+    /// <summary>
+    /// Verifies successful document removal releases the retained document stream and raises the document-removed event.
+    /// </summary>
     [Fact]
     public async Task RemoveDocument_Success_DisposesStreamAndRaisesEvent()
     {
@@ -1200,6 +1245,9 @@ public sealed partial class DocumentWorkspacePresenterTests
             documentRemovedRaised);
     }
 
+    /// <summary>
+    /// Verifies disposing the presenter during removal suppresses the document-removed event.
+    /// </summary>
     [Fact]
     public async Task RemoveDocument_WhenDisposedDuringRemoval_DoesNotRaiseDocumentRemoved()
     {
@@ -1293,6 +1341,9 @@ public sealed partial class DocumentWorkspacePresenterTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies a removal failure arriving after presenter disposal does not display stale error UI.
+    /// </summary>
     [Fact]
     public async Task RemoveDocument_WhenDisposedDuringRemovalFailure_DoesNotShowError()
     {
@@ -1390,6 +1441,9 @@ public sealed partial class DocumentWorkspacePresenterTests
             entry => entry.Level == LogLevel.Error);
     }
 
+    /// <summary>
+    /// Verifies a storage deletion failure is presented as a document-removal error.
+    /// </summary>
     [Fact]
     public async Task RemoveDocument_StorageDeletionFails_ShowsError()
     {
@@ -1468,6 +1522,9 @@ public sealed partial class DocumentWorkspacePresenterTests
 
     }
 
+    /// <summary>
+    /// Verifies an exception from removal confirmation produces a safe diagnostic and an error presentation.
+    /// </summary>
     [Fact]
     public async Task RemoveDocument_WhenConfirmationThrows_LogsSafeFailureAndShowsError()
     {
@@ -1527,20 +1584,38 @@ public sealed partial class DocumentWorkspacePresenterTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies document information is displayed when a current document is available.
+    /// </summary>
     [Fact]
     public async Task DocumentInformation_WithCurrentDocument_ShowsInformation()
     {
-        Guid documentId =
-            Guid.NewGuid();
+        // Arrange
+        Guid documentId = Guid.NewGuid();
 
         Document document =
-            CreateDocument(
+            Document.Restore(
                 documentId,
-                "Report.CSV");
+                "Report.CSV",
+                "Report",
+                "test-sha256",
+                Path.Combine("Data", documentId.ToString(), "Report.CSV"),
+                DateTime.UtcNow,
+                DocumentStatus.Failed,
+                2L,
+                1L,
+                "processing-rule-v1",
+                DocumentLifecycleState.Active,
+                DocumentProcessingState.Failed,
+                [
+                    new DocumentKnowledgeAvailability(
+                        DocumentKnowledgeRepresentationKind.KeywordSearch,
+                        DocumentKnowledgeAvailabilityState.Available,
+                        1L)
+                ]);
 
         var repository =
-            CreateRepository(
-                document);
+            CreateRepository(document);
 
         var storageService =
             new Mock<IStorageService>();
@@ -1561,23 +1636,33 @@ public sealed partial class DocumentWorkspacePresenterTests
         using var stream =
             CreateDocumentStream();
 
-        await presenter.OpenAsync(documentId, stream, document.FileName, TestContext.Current.CancellationToken);
+        // Act
+        await presenter.OpenAsync(
+            documentId,
+            stream,
+            document.FileName,
+            TestContext.Current.CancellationToken);
 
         view.Raise(
             x => x.DocumentInformationRequested += null,
             EventArgs.Empty);
 
+        // Assert
         view.Verify(
             x => x.ShowDocumentInformation(
                 document.DisplayName,
                 document.FileName,
                 "CSV",
                 document.ImportedAt,
-                document.ProcessingState.ToString(),
+                "Failed",
+                "Available",
                 document.Sha256Hash),
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies a document-information request without a current document does not display a dialog.
+    /// </summary>
     [Fact]
     public async Task DocumentInformation_WithoutCurrentDocument_DoesNothing()
     {
@@ -1611,10 +1696,14 @@ public sealed partial class DocumentWorkspacePresenterTests
                 It.IsAny<string>(),
                 It.IsAny<DateTime>(),
                 It.IsAny<string>(),
+                It.IsAny<string>(),
                 It.IsAny<string>()),
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies retained document metadata is not exposed when the security-session revision changes without a state-change notification.
+    /// </summary>
     [Fact]
     public async Task DocumentInformation_AfterSessionRevisionChangesWithoutNotification_DoesNotExposeRetainedMetadata()
     {
@@ -1694,6 +1783,7 @@ public sealed partial class DocumentWorkspacePresenterTests
                 It.IsAny<string>(),
                 It.IsAny<DateTime>(),
                 It.IsAny<string>(),
+                It.IsAny<string>(),
                 It.IsAny<string>()),
             Times.Never);
 
@@ -1702,6 +1792,9 @@ public sealed partial class DocumentWorkspacePresenterTests
         Assert.False(stream.CanRead);
     }
 
+    /// <summary>
+    /// Verifies disposing the presenter clears the document presentation and releases its retained stream.
+    /// </summary>
     [Fact]
     public async Task Dispose_ClearsCurrentDocumentPresentationAndDisposesStream()
     {
@@ -1755,6 +1848,11 @@ public sealed partial class DocumentWorkspacePresenterTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Creates a document repository mock that returns the supplied document for its identity.
+    /// </summary>
+    /// <param name="document">The document returned by the repository mock.</param>
+    /// <returns>A repository mock configured for the supplied document.</returns>
     private static Mock<IDocumentRepository> CreateRepository(
         Document document)
     {
@@ -1770,6 +1868,14 @@ public sealed partial class DocumentWorkspacePresenterTests
         return repository;
     }
 
+    /// <summary>
+    /// Verifies that a failure log contains the approved diagnostic information without exposing sensitive values.
+    /// </summary>
+    /// <param name="logger">The logger containing the recorded diagnostic entries.</param>
+    /// <param name="operationCode">The expected diagnostic operation code.</param>
+    /// <param name="safeMessage">The expected safe message.</param>
+    /// <param name="sensitiveMarker">A value that must not appear in the log message or properties.</param>
+    /// <param name="expectedExceptionType">The expected exception type, defaulting to <see cref="IOException"/>.</param>
     private static void AssertSafeFailureLog(
         RecordingLogger<DocumentWorkspacePresenter> logger,
         string operationCode,
@@ -1806,6 +1912,9 @@ public sealed partial class DocumentWorkspacePresenterTests
         }
     }
 
+    /// <summary>
+    /// Verifies disposal during document lookup cancels the pending open and prevents a late result from reaching the view.
+    /// </summary>
     [Fact]
     public async Task Dispose_DuringDocumentLookup_CancelsOpenAndSuppressesLatePresentation()
     {
@@ -1896,6 +2005,9 @@ public sealed partial class DocumentWorkspacePresenterTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies disposal during metadata lookup releases the stream acquired for the pending document operation.
+    /// </summary>
     [Fact]
     public async Task Dispose_DuringMetadataLookupAfterStreamAcquisition_DisposesStreamImmediately()
     {
@@ -2008,6 +2120,9 @@ public sealed partial class DocumentWorkspacePresenterTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies disposal during rendering suppresses a late renderer-resolution failure from reaching the view.
+    /// </summary>
     [Fact]
     public async Task Dispose_DuringRendering_SuppressesLateResolverMiss()
     {
@@ -2114,6 +2229,9 @@ public sealed partial class DocumentWorkspacePresenterTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies a rendering result from an earlier security-session revision is rejected after locking and reauthentication.
+    /// </summary>
     [Fact]
     public async Task OpenAsync_LockAndReauthenticationDuringRendering_RejectsStaleResult()
     {
@@ -2239,6 +2357,9 @@ public sealed partial class DocumentWorkspacePresenterTests
             Times.Never);
     }
 
+    /// <summary>
+    /// Verifies a late renderer-resolution failure is suppressed when the security session is locked during rendering.
+    /// </summary>
     [Fact]
     public async Task OpenAsync_WhenSessionIsLockedDuringRendering_SuppressesLateResolverMiss()
     {
@@ -2376,6 +2497,9 @@ public sealed partial class DocumentWorkspacePresenterTests
         presenter.Dispose();
     }
 
+    /// <summary>
+    /// Verifies an open operation rejects results from an outdated security-session revision even before its state-change notification is delivered.
+    /// </summary>
     [Fact]
     public async Task OpenAsync_WhenRevisionAdvancesBeforeStateChangeNotification_RejectsStaleResult()
     {
@@ -2496,6 +2620,9 @@ public sealed partial class DocumentWorkspacePresenterTests
         presenter.Dispose();
     }
 
+    /// <summary>
+    /// Verifies a document stream supplied after the session is locked is disposed without beginning document access.
+    /// </summary>
     [Fact]
     public async Task OpenAsync_WhenSessionIsLockedBeforeOperationBegins_DisposesIncomingStream()
     {
@@ -2559,6 +2686,9 @@ public sealed partial class DocumentWorkspacePresenterTests
         presenter.Dispose();
     }
 
+    /// <summary>
+    /// Verifies external document viewing is rejected when the security-session revision changes without a state-change notification.
+    /// </summary>
     [Fact]
     public async Task OpenExternally_AfterSessionRevisionChangesWithoutNotification_DoesNotOpenDocument()
     {
@@ -2638,6 +2768,9 @@ public sealed partial class DocumentWorkspacePresenterTests
         presenter.Dispose();
     }
 
+    /// <summary>
+    /// Verifies document removal does not request confirmation when the security-session revision is no longer current.
+    /// </summary>
     [Fact]
     public async Task RemoveDocument_AfterSessionRevisionChangesWithoutNotification_DoesNotRequestConfirmation()
     {
@@ -2727,6 +2860,9 @@ public sealed partial class DocumentWorkspacePresenterTests
         presenter.Dispose();
     }
 
+    /// <summary>
+    /// Verifies locking the session during metadata lookup releases the stream already acquired for the pending operation.
+    /// </summary>
     [Fact]
     public async Task OpenAsync_WhenSessionIsLockedDuringMetadataLookupAfterStreamAcquisition_DisposesPendingStream()
     {
@@ -2883,6 +3019,9 @@ public sealed partial class DocumentWorkspacePresenterTests
         presenter.Dispose();
     }
 
+    /// <summary>
+    /// Verifies superseding an operation during metadata lookup releases its pending stream.
+    /// </summary>
     [Fact]
     public async Task OpenAsync_WhenSupersededDuringMetadataLookupAfterStreamAcquisition_DisposesPendingStream()
     {
@@ -3025,6 +3164,9 @@ public sealed partial class DocumentWorkspacePresenterTests
         Assert.False(secondStream.CanRead);
     }
 
+    /// <summary>
+    /// Verifies a security-session revision change before replacement releases detached, pending, and incoming streams.
+    /// </summary>
     [Fact]
     public async Task OpenAsync_WhenSessionRevisionChangesBeforeReplacement_DisposesDetachedPendingAndIncomingStreams()
     {
@@ -3175,6 +3317,9 @@ public sealed partial class DocumentWorkspacePresenterTests
         presenter.Dispose();
     }
 
+    /// <summary>
+    /// Verifies a cancellation callback failure during disposal does not prevent presentation cleanup or release of the current stream.
+    /// </summary>
     [Fact]
     public async Task Dispose_WhenOpenCancellationCallbackThrows_StillClearsPresentationAndDisposesCurrentStream()
     {
@@ -3289,6 +3434,15 @@ public sealed partial class DocumentWorkspacePresenterTests
         }
     }
 
+    /// <summary>
+    /// Creates a document-workspace presenter using the supplied view, viewer, repository, storage service, and security session.
+    /// </summary>
+    /// <param name="view">The document view supplied to the presenter.</param>
+    /// <param name="documentViewer">The external document viewer.</param>
+    /// <param name="repository">The document repository used by the Application handlers.</param>
+    /// <param name="storageService">The storage service used by document removal.</param>
+    /// <param name="applicationSecuritySession">The security session governing document access.</param>
+    /// <returns>A presenter bound to the supplied security session.</returns>
     private static DocumentWorkspacePresenter CreatePresenterForSession(
         Mock<IDocumentView> view,
         Mock<IDocumentViewer> documentViewer,
@@ -3317,9 +3471,13 @@ public sealed partial class DocumentWorkspacePresenterTests
             applicationSecuritySession);
     }
 
+    /// <summary>
+    /// Provides a deterministic successful authentication implementation for automatic-lock lifecycle tests.
+    /// </summary>
     private sealed class SuccessfulAuthenticationProvider :
         IApplicationAuthenticationProvider
     {
+        /// <inheritdoc />
         public Task<ApplicationAuthenticationAvailability> CheckAvailabilityAsync(
             CancellationToken cancellationToken = default)
         {
@@ -3329,6 +3487,7 @@ public sealed partial class DocumentWorkspacePresenterTests
                 ApplicationAuthenticationAvailability.Available);
         }
 
+        /// <inheritdoc />
         public Task<ApplicationAuthenticationProviderResult> RequestAuthenticationAsync(
             CancellationToken cancellationToken = default)
         {
@@ -3339,16 +3498,28 @@ public sealed partial class DocumentWorkspacePresenterTests
         }
     }
 
+    /// <summary>
+    /// Provides controllable monotonic time for automatic-lock presentation tests.
+    /// </summary>
     private sealed class AutomaticLockPresentationTimeProvider : TimeProvider
     {
+        /// <summary>
+        /// Stores the test time-provider timestamp in ticks.
+        /// </summary>
         private long _timestamp;
 
+        /// <inheritdoc />
         public override long TimestampFrequency =>
             TimeSpan.TicksPerSecond;
 
+        /// <inheritdoc />
         public override long GetTimestamp() =>
             Interlocked.Read(ref _timestamp);
 
+        /// <summary>
+        /// Advances the controllable timestamp by the supplied non-negative duration.
+        /// </summary>
+        /// <param name="elapsed">The elapsed duration added to the current timestamp.</param>
         public void Advance(TimeSpan elapsed)
         {
             ArgumentOutOfRangeException.ThrowIfLessThan(elapsed, TimeSpan.Zero);
@@ -3358,6 +3529,17 @@ public sealed partial class DocumentWorkspacePresenterTests
                 elapsed.Ticks);
         }
     }
+    /// <summary>
+    /// Creates a document-workspace presenter with mocked dependencies and an authenticated session by default.
+    /// </summary>
+    /// <param name="view">The document view supplied to the presenter.</param>
+    /// <param name="documentViewer">The external document viewer.</param>
+    /// <param name="repository">The document repository used by the Application handlers.</param>
+    /// <param name="storageService">The storage service used by document removal.</param>
+    /// <param name="logger">The optional recording logger used to inspect diagnostics.</param>
+    /// <param name="applicationSecuritySession">The optional security-session mock; an authenticated session is created when omitted.</param>
+    /// <param name="documentReader">The optional document reader supplied to the open handler.</param>
+    /// <returns>A document-workspace presenter configured for isolated tests.</returns>
     private static DocumentWorkspacePresenter CreatePresenter(
         Mock<IDocumentView> view,
         Mock<IDocumentViewer> documentViewer,
@@ -3401,6 +3583,12 @@ public sealed partial class DocumentWorkspacePresenterTests
             applicationSecuritySession.Object);
     }
 
+    /// <summary>
+    /// Creates a document with the supplied identity and filename for presenter tests.
+    /// </summary>
+    /// <param name="id">The document identity.</param>
+    /// <param name="fileName">The document filename.</param>
+    /// <returns>A document with test metadata and a deterministic artifact path.</returns>
     private static Document CreateDocument(
         Guid id,
         string fileName)
@@ -3414,12 +3602,20 @@ public sealed partial class DocumentWorkspacePresenterTests
             $"Data\\{id}\\{fileName}");
     }
 
+    /// <summary>
+    /// Creates a memory stream containing the controlled CSV document used by presenter tests.
+    /// </summary>
+    /// <returns>A readable memory stream containing test document content.</returns>
     private static MemoryStream CreateDocumentStream()
     {
         return new MemoryStream(
             "Id,Name\r\n1,Alice\r\n"u8.ToArray());
     }
 
+    /// <summary>
+    /// Allows the queued background operation to advance during asynchronous presenter tests.
+    /// </summary>
+    /// <returns>A task representing the test synchronization delay.</returns>
     private static async Task WaitForBackgroundOperationAsync()
     {
         await Task.Delay(

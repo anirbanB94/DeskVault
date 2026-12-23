@@ -1,4 +1,5 @@
 using DeskVault.Application.Documents.Queries.ListDocuments;
+using DeskVault.UI.Mappers;
 using DeskVault.UI.Resources;
 
 namespace DeskVault.UI.Forms;
@@ -127,7 +128,7 @@ public partial class WorkspaceDocumentPickerDialog : Form
                     .ToUpperInvariant());
 
             item.SubItems.Add(
-                document.ProcessingState.ToString());
+                DocumentProcessingPresentationMapper.MapProcessingState(document.ProcessingState));
 
             item.Tag = document.Id;
 
@@ -164,7 +165,7 @@ public partial class WorkspaceDocumentPickerDialog : Form
         typeColumnHeader.Width =
             (int)(availableWidth * 0.12);
 
-        statusColumnHeader.Width =
+        processingColumnHeader.Width =
             availableWidth -
             fileNameColumnHeader.Width -
             typeColumnHeader.Width;

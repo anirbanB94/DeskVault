@@ -4,8 +4,14 @@ using System.Reflection;
 
 namespace DeskVault.UI.Tests;
 
+/// <summary>
+/// Verifies the document-view interface exposes only the required document interactions and presentation operations.
+/// </summary>
 public sealed class DocumentViewContractTests
 {
+    /// <summary>
+    /// Verifies the document-view contract exposes only the required document interaction events.
+    /// </summary>
     [Fact]
     public void DocumentView_ExposesOnlyDocumentInteractionEvents()
     {
@@ -35,6 +41,9 @@ public sealed class DocumentViewContractTests
             actualEvents);
     }
 
+    /// <summary>
+    /// Verifies the document-view contract exposes only the required document presentation operations.
+    /// </summary>
     [Fact]
     public void DocumentView_ExposesOnlyRequiredDocumentPresentationOperations()
     {
@@ -70,6 +79,43 @@ public sealed class DocumentViewContractTests
             actualMethods);
     }
 
+    /// <summary>
+    /// Verifies the document-information view contract requires separate
+    /// processing and KeywordSearch availability values.
+    /// </summary>
+    [Fact]
+    public void ShowDocumentInformation_ExposesIndependentProcessingAndKeywordSearchParameters()
+    {
+        // Arrange
+        System.Reflection.MethodInfo method =
+            typeof(IDocumentView).GetMethod(
+                nameof(IDocumentView.ShowDocumentInformation)) ??
+            throw new InvalidOperationException(
+                "The document-information view method was not found.");
+
+        // Act
+        string[] parameterNames =
+            [.. method.GetParameters()
+                .Select(parameter => parameter.Name ?? string.Empty)];
+
+        // Assert
+        Assert.Equal(
+            [
+                "displayName",
+                "fileName",
+                "fileType",
+                "importedAt",
+                "processingState",
+                "keywordSearchAvailability",
+                "sha256Hash",
+                "expectedSessionRevision"
+            ],
+            parameterNames);
+    }
+
+    /// <summary>
+    /// Verifies the document-view form implements the document-specific view contract.
+    /// </summary>
     [Fact]
     public void DocumentViewForm_ImplementsDocumentOnlyContract()
     {

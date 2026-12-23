@@ -9,8 +9,14 @@ using System.Reflection;
 
 namespace DeskVault.UI.Tests;
 
+/// <summary>
+/// Verifies document-view form composition, rendering lifecycle, user interactions, and session-bound dialogs.
+/// </summary>
 public sealed class DocumentViewFormTests
 {
+    /// <summary>
+    /// Verifies the document context menu contains only document-specific actions and excludes workspace-level controls.
+    /// </summary>
     [Fact]
     public void DocumentContextMenu_ContainsOnlyDocumentSpecificActions()
     {
@@ -74,6 +80,9 @@ public sealed class DocumentViewFormTests
             documentActionsButton.Text);
     }
 
+    /// <summary>
+    /// Verifies selecting document information and removal actions raises their corresponding requests.
+    /// </summary>
     [Fact]
     public void DocumentContextMenuActions_RaiseDocumentSpecificRequests()
     {
@@ -119,6 +128,9 @@ public sealed class DocumentViewFormTests
             observedRequests);
     }
 
+    /// <summary>
+    /// Verifies document presentation components depend on the renderer resolver rather than concrete renderer implementations.
+    /// </summary>
     [Fact]
     public void DocumentPresentationComponents_DoNotDependOnRendererImplementations()
     {
@@ -172,6 +184,9 @@ public sealed class DocumentViewFormTests
                 .Select(parameter => parameter.ParameterType));
     }
 
+    /// <summary>
+    /// Verifies the document header can be hidden and restored through the document chrome visibility operation.
+    /// </summary>
     [Fact]
     public void SetDocumentChromeVisible_TogglesDocumentHeaderVisibility()
     {
@@ -204,6 +219,9 @@ public sealed class DocumentViewFormTests
         Assert.True(workspaceHeaderPanel.Visible);
     }
 
+    /// <summary>
+    /// Verifies an unsupported preview updates its message without showing or activating the document form.
+    /// </summary>
     [Fact]
     public void ShowUnsupportedPreview_UpdatesContentWithoutShowingOrActivatingForm()
     {
@@ -233,6 +251,9 @@ public sealed class DocumentViewFormTests
         Assert.Equal(0, activatedEventCount);
     }
 
+    /// <summary>
+    /// Verifies the external document-opening action remains available when an in-app preview is unsupported.
+    /// </summary>
     [Fact]
     public void ShowUnsupportedPreview_RetainsExternalOpenAction()
     {
@@ -264,6 +285,9 @@ public sealed class DocumentViewFormTests
         Assert.Equal(1, openExternallyRequestCount);
     }
 
+    /// <summary>
+    /// Verifies closing the document form raises the normal FormClosing event and disposes the form when closing is not cancelled.
+    /// </summary>
     [Fact]
     public void Close_UsesNormalFormClosingSemantics()
     {
@@ -291,6 +315,9 @@ public sealed class DocumentViewFormTests
         Assert.True(form.IsDisposed);
     }
 
+    /// <summary>
+    /// Verifies an unavailable renderer is reported through the original document-renderer-not-found exception.
+    /// </summary>
     [Fact]
     public async Task ShowDocumentAsync_UnsupportedRenderer_PropagatesDocumentContentRendererNotFoundException()
     {
@@ -332,6 +359,9 @@ public sealed class DocumentViewFormTests
             Times.Once);
     }
 
+    /// <summary>
+    /// Verifies the resolved renderer receives the original stream and active cancellation token without showing or activating the form.
+    /// </summary>
     [Fact]
     public async Task ShowDocumentAsync_SupportedRenderer_PassesOriginalStreamAndActiveTokenWithoutShowingOrActivatingForm()
     {
@@ -410,6 +440,9 @@ public sealed class DocumentViewFormTests
         Assert.Equal(0, activatedEventCount);
     }
 
+    /// <summary>
+    /// Verifies a presentation cancelled before rendering does not resolve or invoke a document renderer.
+    /// </summary>
     [Fact]
     public async Task ShowDocumentAsync_AlreadyCancelled_DoesNotResolveRenderer()
     {
@@ -460,6 +493,9 @@ public sealed class DocumentViewFormTests
         Assert.False(form.Visible);
     }
 
+    /// <summary>
+    /// Verifies clearing the presentation disposes rendered controls and removes the document title and retained content.
+    /// </summary>
     [Fact]
     public async Task ClearPresentation_DisposesRenderedControlsAndClearsSensitiveMetadata()
     {
@@ -535,6 +571,9 @@ public sealed class DocumentViewFormTests
         Assert.False(form.Visible);
     }
 
+    /// <summary>
+    /// Verifies previous rendered controls are disposed and removed before the next document is rendered.
+    /// </summary>
     [Fact]
     public async Task ShowDocumentAsync_ClearsPreviousRenderedContentBeforeRenderingNextDocument()
     {
@@ -613,6 +652,9 @@ public sealed class DocumentViewFormTests
             Times.Exactly(2));
     }
 
+    /// <summary>
+    /// Verifies cancellation during rendering disposes partial content without showing the document form or disposing the caller-owned stream.
+    /// </summary>
     [Fact]
     public async Task ShowDocumentAsync_CancelledDuringRendering_DoesNotShowForm()
     {
@@ -686,6 +728,9 @@ public sealed class DocumentViewFormTests
         Assert.True(stream.CanRead);
     }
 
+    /// <summary>
+    /// Verifies an explicit presentation clear invalidates an in-progress render and prevents late controls from remaining hosted.
+    /// </summary>
     [Fact]
     public async Task ShowDocumentAsync_ClearedDuringRendering_DoesNotRetainLateControls()
     {
@@ -756,6 +801,9 @@ public sealed class DocumentViewFormTests
         Assert.False(documentViewForm.Visible);
     }
 
+    /// <summary>
+    /// Verifies renderer failures dispose the uncommitted render host and its child controls while preserving the caller-owned stream.
+    /// </summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -861,12 +909,16 @@ public sealed class DocumentViewFormTests
         Assert.True(stream.CanRead);
     }
 
+    /// <summary>
+    /// Verifies document information and removal confirmation are presented through the session-bound dialog coordinator using the expected revision.
+    /// </summary>
     [Fact]
     public void InformationAndRemovalDialogs_UseSessionBoundCoordinator()
     {
         const long expectedSessionRevision = 47;
 
         List<string> dialogTitles = [];
+        string? documentInformationMessage = null;
 
         int dialogCount = 0;
 
@@ -880,7 +932,20 @@ public sealed class DocumentViewFormTests
                 It.IsAny<IWin32Window?>()))
             .Callback<Form, long, IWin32Window?>(
                 (dialog, _, _) =>
-                    dialogTitles.Add(dialog.Text))
+                {
+                    dialogTitles.Add(dialog.Text);
+
+                    if (dialog.Text == UiMessages.DocumentInformation)
+                    {
+                        documentInformationMessage =
+                            Assert.IsType<Label>(
+                                Assert.Single(
+                                    dialog.Controls.Find(
+                                        "messageLabel",
+                                        true)))
+                            .Text;
+                    }
+                })
             .Returns(() =>
                 ++dialogCount == 1
                     ? DialogResult.OK
@@ -899,7 +964,8 @@ public sealed class DocumentViewFormTests
             "confidential.csv",
             "CSV",
             DateTime.UtcNow,
-            "Processed",
+            "Failed",
+            "Available",
             "test-sha256",
             expectedSessionRevision);
 
@@ -909,6 +975,21 @@ public sealed class DocumentViewFormTests
                 expectedSessionRevision);
 
         Assert.True(confirmed);
+
+        string message =
+            Assert.IsType<string>(documentInformationMessage);
+
+        Assert.Contains(
+            $"{UiMessages.ProcessingLabel} Failed",
+            message);
+
+        Assert.Contains(
+            $"{UiMessages.KeywordSearchLabel} Available",
+            message);
+
+        Assert.DoesNotContain(
+            UiMessages.StatusLabel,
+            message);
 
         Assert.Equal(
             [
@@ -925,6 +1006,9 @@ public sealed class DocumentViewFormTests
             Times.Exactly(2));
     }
 
+    /// <summary>
+    /// Verifies hosting the document form inside another form does not hide its document header.
+    /// </summary>
     [Fact]
     public void ParentChanged_DoesNotHideDocumentHeader()
     {
@@ -960,6 +1044,13 @@ public sealed class DocumentViewFormTests
         Assert.True(workspaceHeaderPanel.Visible);
     }
 
+    /// <summary>
+    /// Gets a private field value from the document-view form.
+    /// </summary>
+    /// <typeparam name="T">The expected field value type.</typeparam>
+    /// <param name="form">The document-view form containing the field.</param>
+    /// <param name="fieldName">The name of the private field.</param>
+    /// <returns>The field value cast to the requested type.</returns>
     private static T GetPrivateField<T>(
         DocumentViewForm form,
         string fieldName)
@@ -977,12 +1068,21 @@ public sealed class DocumentViewFormTests
             field!.GetValue(form));
     }
 
+    /// <summary>
+    /// Creates a document stream containing the controlled CSV content used by rendering tests.
+    /// </summary>
+    /// <returns>A readable memory stream containing test document content.</returns>
     private static MemoryStream CreateDocumentStream()
     {
         return new MemoryStream(
             "Id,Name\r\n1,Alice\r\n"u8.ToArray());
     }
 
+    /// <summary>
+    /// Creates a document-view form using the supplied renderer resolver and a mocked session-bound dialog coordinator.
+    /// </summary>
+    /// <param name="resolver">The renderer resolver used by the document-view form.</param>
+    /// <returns>A document-view form configured for isolated tests.</returns>
     private static DocumentViewForm CreateForm(
         IDocumentContentRendererResolver resolver)
     {

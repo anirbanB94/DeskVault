@@ -9,15 +9,19 @@ public static class UiMessages
 {
     // Application
 
+    /// <summary>Gets the application title displayed by DeskVault.</summary>
     public const string DeskVaultTitle =
         "DeskVault";
 
+    /// <summary>Gets the title displayed for the DeskVault workspace.</summary>
     public const string DeskVaultWorkspaceTitle =
         "DeskVault Workspace";
 
+    /// <summary>Gets the title displayed when database initialization fails.</summary>
     public const string DatabaseInitializationFailedTitle =
         "Database Initialization Failed";
 
+    /// <summary>Gets the message displayed when the local database cannot be initialized.</summary>
     public const string UnableToInitializeDatabase =
         "DeskVault could not initialize its local database. " +
         "The application will now close.";
@@ -35,9 +39,11 @@ public static class UiMessages
         "DeskVault could not verify that vault startup completed safely. " +
         "Normal vault access remains blocked.";
 
+    /// <summary>Gets the title displayed when startup configuration cannot be initialized.</summary>
     public const string StartupConfigurationFailedTitle =
         "Startup Configuration Failed";
 
+    /// <summary>Gets the explanation displayed when startup configuration cannot be loaded or validated.</summary>
     public const string UnableToInitializeStartupConfiguration =
         "DeskVault could not start because its startup configuration could not be loaded or validated. " +
         "Check appsettings.json and any environment-specific configuration. " +
@@ -45,58 +51,75 @@ public static class UiMessages
         "Security:AutomaticLock:InactivityTimeoutMinutes. " +
         "The vault has not been opened.";
 
+    /// <summary>Gets the title displayed by the Windows Hello authentication dialog.</summary>
     public const string WindowsHelloAuthenticationTitle =
         "Unlock DeskVault";
 
+    /// <summary>Gets the instructions displayed before Windows Hello authentication.</summary>
     public const string WindowsHelloAuthenticationDescription =
         "Verify your identity with Windows Hello to unlock your protected vault. " +
         "Windows Hello is required to continue.";
 
+    /// <summary>Gets the label displayed on the Windows Hello authentication button.</summary>
     public const string WindowsHelloAuthenticationButton =
         "Verify with Windows Hello";
 
+    /// <summary>Gets the status displayed while Windows Hello authentication is ready to begin.</summary>
     public const string WindowsHelloAuthenticationReady =
         "DeskVault is waiting for Windows Hello verification.";
 
+    /// <summary>Gets the instruction displayed while Windows Hello verification is in progress.</summary>
     public const string WindowsHelloAuthenticationInProgress =
         "Complete the Windows Hello prompt to continue.";
 
+    /// <summary>Gets the message displayed when Windows Hello authentication does not authorize access.</summary>
     public const string WindowsHelloAuthenticationFailed =
         "Windows Hello did not authorize access. Try again or close DeskVault.";
 
+    /// <summary>Gets the status displayed while Windows Hello authentication is being cancelled.</summary>
     public const string WindowsHelloAuthenticationCancelling =
         "Cancelling Windows Hello authentication...";
 
 
     // Common UI
 
+    /// <summary>Gets the label displayed on a button that opens the selected item.</summary>
     public const string OpenButton =
         "Open";
 
+    /// <summary>Gets the label displayed on a button that closes the current view.</summary>
     public const string CloseButton =
         "Close";
 
+    /// <summary>Gets the label displayed on a button that cancels the current operation.</summary>
     public const string CancelButton =
         "Cancel";
 
+    /// <summary>Gets the label displayed on a button that saves the current changes.</summary>
     public const string SaveButton =
         "Save";
 
+    /// <summary>Gets the label displayed on a button that creates the selected item.</summary>
     public const string CreateButton =
         "Create";
 
+    /// <summary>Gets the label displayed on a button that removes the selected item.</summary>
     public const string RemoveButton =
         "Remove";
 
+    /// <summary>Gets the label used for a view action.</summary>
     public const string View =
         "View";
 
+    /// <summary>Gets the label displayed on an acknowledgement button.</summary>
     public const string OkButtonText =
         "OK";
 
+    /// <summary>Gets the affirmative response displayed in confirmation dialogs.</summary>
     public const string YesButtonText =
         "Yes";
 
+    /// <summary>Gets the negative response displayed in confirmation dialogs.</summary>
     public const string NoButtonText =
         "No";
 
@@ -143,6 +166,7 @@ public static class UiMessages
     /// <summary>Gets the stage message displayed during synchronous health-assessment finalization.</summary>
     public const string VaultHealthFinalizingAssessmentStatus =
         "Finalizing vault health assessment...";
+
     /// <summary>Gets the heading displayed above the health-check execution history.</summary>
     public const string VaultHealthProgressChecksHeading = "Assessment checks";
 
@@ -586,12 +610,15 @@ public static class UiMessages
 
     // Document list and import
 
+    /// <summary>Gets the title displayed by the document-opening dialog.</summary>
     public const string OpenDocumentTitle =
         "Open Document";
 
+    /// <summary>Gets the heading displayed for the document list column.</summary>
     public const string DocumentColumnHeader =
         "Documents";
 
+    /// <summary>Gets the title displayed by the document-import file picker.</summary>
     public const string SelectDocumentToImportTitle =
         "Select a document to import";
 
@@ -608,39 +635,50 @@ public static class UiMessages
                 .Select(extension => $"*{extension}")) +
         "|";
 
+    /// <summary>Gets the file-picker filter that includes all files.</summary>
     public const string AllFilesFilter =
         "All Files|*.*";
 
+    /// <summary>Gets the label displayed on the document-import button.</summary>
     public const string ImportButton =
         "Import";
 
+    /// <summary>Gets the label displayed on the document-reprocessing button.</summary>
     public const string ReprocessButton =
         "Reprocess";
 
+    /// <summary>Gets the label displayed on the search button.</summary>
     public const string SearchButton =
         "Search";
 
+    /// <summary>Gets the label displayed on the button that clears the current search.</summary>
     public const string ClearSearchButton =
         "Clear";
 
+    /// <summary>Gets the label displayed on the button that loads additional results.</summary>
     public const string LoadMoreButton =
         "Load More";
 
+    /// <summary>Gets the empty-state message displayed when no documents have been imported.</summary>
     public const string NoDocumentsImportedMessage =
         "No documents imported yet.";
 
+    /// <summary>Gets the instruction displayed when the document list is empty.</summary>
     public const string ImportFirstDocumentMessage =
         "Use Import to add your first document.";
 
+    /// <summary>Gets the search file-type option that includes all supported types.</summary>
     public const string SearchFileTypeAll =
         "All file types";
 
 
     // Document removal and lifecycle
 
+    /// <summary>Gets the title displayed by the document-removal confirmation dialog.</summary>
     public const string RemoveDocumentTitle =
         "Remove Document";
 
+    /// <summary>Gets the label used for the action that closes a document.</summary>
     public const string CloseDocument =
         "Close Document";
 
@@ -658,198 +696,301 @@ public static class UiMessages
             "from DeskVault. This action cannot be undone.";
     }
 
+    /// <summary>Gets the title displayed after a document has been removed.</summary>
     public const string DocumentRemovedTitle =
         "Document Removed";
 
+    /// <summary>Gets the title displayed when document removal fails.</summary>
     public const string RemoveFailedTitle =
         "Remove Failed";
 
+    /// <summary>Gets the fallback message displayed when document removal fails unexpectedly.</summary>
     public const string UnableToRemoveDocument =
         "An unexpected error occurred while removing the document.";
 
 
     // Document opening and processing
 
+    /// <summary>Gets the status displayed when the application is ready.</summary>
     public const string ReadyStatus =
         "Ready";
 
+    /// <summary>Gets the label displayed on the button used to unlock DeskVault.</summary>
     public const string UnlockDeskVaultButton =
         "Unlock DeskVault";
 
+    /// <summary>Gets the message displayed when the authentication dialog cannot be opened.</summary>
     public const string AuthenticationDialogOpenFailed =
         "The authentication prompt could not be opened. Try again.";
 
+    /// <summary>Gets the status displayed while the DeskVault session is locked.</summary>
     public const string LockedSessionStatus =
         "DeskVault is locked. Authenticate to access protected content.";
 
+    /// <summary>Gets the status displayed when documents cannot be loaded.</summary>
     public const string UnableToLoadDocumentsStatus =
         "Unable to load documents.";
 
+    /// <summary>Gets the message displayed when imported documents cannot be loaded.</summary>
     public const string UnableToLoadDocuments =
         "The imported documents could not be loaded.";
 
+    /// <summary>Gets the status displayed while a document is being imported.</summary>
     public const string ImportingDocumentStatus =
         "Importing document...";
 
+    /// <summary>Gets the title displayed when document import completes.</summary>
     public const string ImportCompleteTitle =
         "Import Complete";
 
+    /// <summary>Gets the title displayed when document import fails.</summary>
     public const string ImportFailedTitle =
         "Import Failed";
 
+    /// <summary>Gets the status displayed while a document is being opened.</summary>
     public const string OpeningDocumentStatus =
         "Opening document...";
 
+    /// <summary>Gets the status displayed after a document has been opened.</summary>
     public const string DocumentOpenedStatus =
         "Document opened.";
 
+    /// <summary>Gets the status displayed when a document cannot be opened.</summary>
     public const string UnableToOpenDocumentStatus =
         "Unable to open document.";
 
+    /// <summary>Gets the message displayed when document opening fails.</summary>
     public const string UnableToOpenDocument =
         "The document could not be opened.";
 
+    /// <summary>Gets the status displayed while a document is being removed.</summary>
     public const string RemovingDocumentStatus =
         "Removing document...";
 
+    /// <summary>Gets the status displayed when document removal fails.</summary>
     public const string UnableToRemoveDocumentStatus =
         "Unable to remove document.";
 
+    /// <summary>Gets the fallback message displayed when document import fails unexpectedly.</summary>
     public const string UnexpectedImportError =
         "An unexpected error occurred while importing the document.";
 
+    /// <summary>Gets the status displayed while a document is being reprocessed.</summary>
     public const string ReprocessingDocumentStatus =
         "Reprocessing document...";
 
+    /// <summary>Gets the status displayed after document reprocessing succeeds.</summary>
     public const string DocumentReprocessedStatus =
         "Document reprocessed successfully.";
 
+    /// <summary>Gets the title displayed after document reprocessing completes.</summary>
     public const string ReprocessDocumentTitle =
         "Document Reprocessed";
 
+    /// <summary>Gets the status displayed when document reprocessing fails.</summary>
     public const string UnableToReprocessDocumentStatus =
         "Unable to reprocess document.";
 
+    /// <summary>Gets the message displayed when document reprocessing cannot be completed.</summary>
     public const string UnableToReprocessDocument =
         "The document could not be reprocessed.";
+
+    /// <summary>
+    /// Gets the title used when presenting a document-processing outcome.
+    /// </summary>
+    public const string DocumentProcessingTitle =
+        "Document Processing";
+
+    /// <summary>
+    /// Gets the title displayed after successful automatic document processing.
+    /// </summary>
+    public const string DocumentProcessingCompletedTitle =
+        "Processing Complete";
+
+    /// <summary>
+    /// Gets the success message displayed after automatic document processing.
+    /// </summary>
+    public const string DocumentProcessingCompletedStatus =
+        "Document processing completed successfully.";
+
+    /// <summary>
+    /// Gets the status displayed when the selected format has no supported text extractor.
+    /// </summary>
+    public const string DocumentProcessingUnsupportedStatus =
+        "Keyword-search processing is unavailable for this file type.";
+
+    /// <summary>
+    /// Gets the explanation displayed when automatic keyword-search processing is unsupported.
+    /// </summary>
+    public const string DocumentProcessingUnsupportedMessage =
+        "This file type does not support keyword-search processing. The document was imported successfully, but it will not be searchable by extracted keywords.";
 
 
     // Document workspace presentation
 
+    /// <summary>Gets the title displayed by the document-view form.</summary>
     public const string DocumentViewTitle =
         "Document";
 
+    /// <summary>Gets the glyph displayed on the document actions menu button.</summary>
     public const string DocumentActionsButton =
         "⋯";
 
+    /// <summary>Gets the fallback name used when a document workspace has no display name.</summary>
     public const string DocumentWorkspaceFallbackName =
         "Document";
 
+    /// <summary>Gets the display name used for the temporary workspace.</summary>
     public const string TemporaryWorkspace =
         "Temporary Workspace";
 
+    /// <summary>Gets the navigation label used to return to the document list.</summary>
     public const string BackToDocuments =
         "← Documents";
 
+    /// <summary>Gets the navigation label used to return to the workspace list.</summary>
     public const string BackToWorkspaces =
         "← Workspaces";
 
+    /// <summary>Gets the glyph displayed on the workspace menu button.</summary>
     public const string WorkspaceMenuButton =
         "⋯";
 
+    /// <summary>Gets the label displayed on the AI action button.</summary>
     public const string AiButton =
         "AI";
 
+    /// <summary>Gets the title displayed for document information.</summary>
     public const string DocumentInformation =
         "Document Information";
 
+    /// <summary>Gets the label used for the document display name.</summary>
     public const string DisplayNameLabel =
         "Display Name:";
 
+    /// <summary>Gets the label used for the original document filename.</summary>
     public const string DocumentFileNameLabel =
         "File Name:";
 
+    /// <summary>Gets the label used for the document file type.</summary>
     public const string DocumentFileTypeLabel =
         "File Type:";
 
+    /// <summary>Gets the label used for the document import timestamp.</summary>
     public const string ImportedAtLabel =
         "Imported At:";
 
+    /// <summary>Gets the label used for a document status value.</summary>
     public const string StatusLabel =
         "Status:";
 
+    /// <summary>
+    /// Gets the label for the independently presented processing execution state.
+    /// </summary>
+    public const string ProcessingLabel =
+        "Processing:";
+
+    /// <summary>
+    /// Gets the label for the independently presented KeywordSearch availability.
+    /// </summary>
+    public const string KeywordSearchLabel =
+        "Keyword Search:";
+
+    /// <summary>Gets the label used for the document SHA-256 hash.</summary>
     public const string Sha256Label =
         "SHA-256:";
 
+    /// <summary>Gets the label used for the action that saves the current view as a workspace.</summary>
     public const string SaveAsWorkspace =
         "Save as Workspace";
 
+    /// <summary>Gets the label used for the document-removal action.</summary>
     public const string RemoveDocument =
         "Remove Document";
 
+    /// <summary>Gets the label used for the action that closes the current workspace.</summary>
     public const string CloseWorkspace =
         "Close Workspace";
 
+    /// <summary>Gets the generic workspace label.</summary>
     public const string Workspace =
         "Workspace";
 
+    /// <summary>Gets the label or placeholder used for the workspace description.</summary>
     public const string WorkspaceDescription =
         "Workspace description";
 
+    /// <summary>Gets the accessible name for tab navigation.</summary>
     public const string TabsNavigation =
         "Tabs";
 
+    /// <summary>Gets the accessible name for sidebar navigation.</summary>
     public const string SidebarNavigation =
         "Sidebar";
 
+    /// <summary>Gets the empty-state message displayed when no documents are open.</summary>
     public const string NoDocumentsOpen =
         "No documents open";
 
 
     // Document preview
 
+    /// <summary>Gets the title displayed when a document preview is unavailable.</summary>
     public const string PreviewUnavailableTitle =
         "Preview Unavailable";
 
+    /// <summary>Gets the message displayed when a document format is not supported for in-app preview.</summary>
     public const string UnsupportedDocumentPreviewMessage =
         "This document format is not supported for in-app preview.";
 
+    /// <summary>Gets the label displayed on the button that opens a document externally.</summary>
     public const string OpenExternallyButton =
         "Open Externally";
 
 
     // Workspace management
 
+    /// <summary>Gets the label used for the workspace collection.</summary>
     public const string Workspaces =
         "Workspaces";
 
+    /// <summary>Gets the placeholder displayed in the document search input.</summary>
     public const string SearchDocumentsPlaceholder =
         "Search documents...";
 
+    /// <summary>Gets the status displayed when document search fails.</summary>
     public const string SearchFailedStatus =
         "Search failed.";
 
+    /// <summary>Gets the message displayed when document search cannot be completed.</summary>
     public const string SearchFailedMessage =
         "The search could not be completed. Please try again.";
 
+    /// <summary>Gets the empty-state message displayed when no workspaces are available.</summary>
     public const string NoWorkspacesAvailable =
         "No workspaces available.";
 
+    /// <summary>Gets the label identifying the required workspace-name field.</summary>
     public const string RequiredWorkspaceNameLabel =
         "*Workspace Name:";
 
+    /// <summary>Gets the validation message displayed when a workspace name is missing.</summary>
     public const string WorkspaceNameRequired =
         "Workspace name is required.";
 
+    /// <summary>Gets the label used for a description field.</summary>
     public const string DescriptionLabel =
         "Description:";
 
+    /// <summary>Gets the title displayed by the workspace-creation dialog.</summary>
     public const string CreateWorkspaceTitle =
         "Create Workspace";
 
+    /// <summary>Gets the title displayed by the workspace-details update dialog.</summary>
     public const string UpdateWorkspaceDetailsTitle =
         "Update Workspace Details";
 
+    /// <summary>Gets the label used for the workspace-deletion action.</summary>
     public const string DeleteWorkspace =
         "Delete Workspace";
 
@@ -886,129 +1027,177 @@ public static class UiMessages
             $"Are you sure you want to delete the workspace \"{workspaceName}\"?";
     }
 
+    /// <summary>Gets the title displayed by the dialog for adding documents to a workspace.</summary>
     public const string AddDocumentsToWorkspace =
         "Add Documents to Workspace";
 
+    /// <summary>Gets the title displayed by the dialog for removing documents from a workspace.</summary>
     public const string RemoveDocumentsFromWorkspace =
         "Remove Documents from Workspace";
 
+    /// <summary>Gets the empty-state message displayed when no documents are available for selection.</summary>
     public const string NoDocumentsAvailable =
         "No documents available.";
 
+    /// <summary>Gets the empty-state message displayed when the workspace contains no documents.</summary>
     public const string NoDocumentsInWorkspace =
         "No documents in this workspace.";
 
+    /// <summary>Gets the label displayed on the button that adds the selected documents.</summary>
     public const string AddSelectedButton =
         "Add Selected";
 
+    /// <summary>Gets the label displayed on the button that removes the selected documents.</summary>
     public const string RemoveSelectedButton =
         "Remove Selected";
 
+    /// <summary>Gets the message displayed when a workspace cannot be created.</summary>
     public const string UnableToCreateWorkspace =
         "Unable to create workspace.";
 
+    /// <summary>Gets the fallback name used when the current workspace name is unavailable.</summary>
     public const string CurrentWorkspaceFallbackName =
         "this workspace";
 
+    /// <summary>Gets the message displayed when a workspace cannot be closed.</summary>
     public const string UnableToCloseWorkspace =
         "Unable to close workspace.";
 
+    /// <summary>Gets the message displayed when a workspace cannot be removed.</summary>
     public const string UnableToRemoveWorkspace =
         "Unable to remove workspace.";
 
+    /// <summary>Gets the title displayed by the workspace-opening dialog.</summary>
     public const string OpenWorkspaceTitle =
         "Open Workspace";
 
+    /// <summary>Gets the message displayed when a workspace cannot be opened.</summary>
     public const string UnableToOpenWorkspace =
         "Unable to open workspace.";
 
 
     // Workspace list
 
+    /// <summary>Gets the heading for the workspace-name column.</summary>
     public const string WorkspaceNameColumnHeader =
         "Workspace Name";
 
+    /// <summary>Gets the heading for the description column.</summary>
     public const string DescriptionColumnHeader =
         "Description";
 
+    /// <summary>Gets the heading for the files column.</summary>
     public const string FilesColumnHeader =
         "Files";
 
+    /// <summary>Gets the heading for the last-updated column.</summary>
     public const string LastUpdatedColumnHeader =
         "Last Updated";
 
+    /// <summary>Gets the formatted plural count of workspaces.</summary>
     public const string WorkspacesCount =
         "{0} workspaces";
 
+    /// <summary>Gets the formatted count of workspaces.</summary>
     public const string WorkspaceCount =
         "{0} workspace(s)";
 
 
     // Document list columns
 
+    /// <summary>Gets the heading for the document filename column.</summary>
     public const string FileNameColumnHeader =
         "File Name";
 
+    /// <summary>Gets the heading for the document type column.</summary>
     public const string TypeColumnHeader =
         "Type";
 
+    /// <summary>Gets the heading for the document import-date column.</summary>
     public const string ImportedColumnHeader =
         "Imported";
 
+    /// <summary>Gets the heading for the status column.</summary>
     public const string StatusColumnHeader =
         "Status";
 
+    /// <summary>
+    /// Gets the document-list column heading for processing execution state.
+    /// </summary>
+    public const string ProcessingColumnHeader =
+        "Processing";
+
+    /// <summary>
+    /// Gets the document-list column heading for KeywordSearch availability.
+    /// </summary>
+    public const string KeywordSearchColumnHeader =
+        "Keyword Search";
+
+    /// <summary>Gets the formatted count of documents.</summary>
     public const string DocumentCount =
         "{0} document(s)";
 
 
     // Search results columns
 
+    /// <summary>Gets the heading for the name column in search results.</summary>
     public const string NameColumnHeader =
         "Name";
 
+    /// <summary>Gets the heading for the file column in search results.</summary>
     public const string FileColumnHeader =
         "File";
 
+    /// <summary>Gets the heading for the match column in search results.</summary>
     public const string MatchColumnHeader =
         "Match";
 
+    /// <summary>Gets the heading for the matches column in search results.</summary>
     public const string MatchesColumnHeader =
         "Matches";
 
 
     // Counts and general formatting
 
+    /// <summary>Gets the formatted plural count of documents.</summary>
     public const string DocumentsCount =
         "{0} documents";
 
+    /// <summary>Gets the separator displayed between adjacent count values.</summary>
     public const string CountSeparator =
         "|";
 
 
     // Workspace/document picker and removal dialogs
 
+    /// <summary>Gets the label used for the file-type field.</summary>
     public const string FileTypeLabel =
         "File Type";
 
+    /// <summary>Gets the file-type option that includes all document types.</summary>
     public const string AllDocumentTypes =
         "All types";
 
+    /// <summary>Gets the validation message displayed when no document is selected.</summary>
     public const string SelectDocumentValidationMessage =
         "Select at least one document.";
 
 
     // AI
 
+    /// <summary>Gets the title displayed for the AI assistant.</summary>
     public const string AiAssistant =
         "AI Assistant";
 
+    /// <summary>Gets the message explaining that AI assistance is planned for a future version.</summary>
     public const string AiAssistanceFutureVersion =
         "AI assistance will be available in a future version.";
 
+    /// <summary>Gets the placeholder displayed in the document-question input.</summary>
     public const string AskAboutDocuments =
         "Ask about your documents...";
 
+    /// <summary>Gets the label displayed on the button that sends a message.</summary>
     public const string SendButton =
         "Send";
 }
