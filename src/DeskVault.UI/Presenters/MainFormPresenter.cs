@@ -5406,7 +5406,7 @@ public sealed class MainFormPresenter : IDisposable
         _logger.LogDebug(
             LogMessages.DocumentListRefreshStarted);
 
-        var documents =
+        IReadOnlyList<ListDocumentResult> documents =
             await _listDocumentsHandler.HandleAsync(
                 new ListDocumentsQuery());
 
@@ -5549,7 +5549,7 @@ public sealed class MainFormPresenter : IDisposable
             return;
         }
 
-        var documents =
+        IReadOnlyList<ListDocumentResult> documents =
             await _listDocumentsHandler.HandleAsync(
                 new ListDocumentsQuery());
 

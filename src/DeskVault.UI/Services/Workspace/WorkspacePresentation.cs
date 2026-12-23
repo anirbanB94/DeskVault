@@ -14,7 +14,6 @@ using DeskVault.UI.Resources;
 using DeskVault.UI.Services.Interfaces;
 using DeskVault.UI.Views;
 using Microsoft.Extensions.Logging;
-using DeskVaultDocument = DeskVault.Domain.Documents.Document;
 using DiagnosticOperationCodes = DeskVault.Shared.Resources.DiagnosticOperationCodes;
 
 namespace DeskVault.UI.Services.Workspace;
@@ -419,7 +418,7 @@ public sealed class WorkspacePresentation : IDisposable
         HashSet<Guid> requestedDocumentIds =
             [.. workspaceDocumentIds];
 
-        IReadOnlyList<DeskVaultDocument> documents =
+        IReadOnlyList<ListDocumentResult> documents =
             await _listDocumentsHandler.HandleAsync(
                 new ListDocumentsQuery(),
                 cancellationToken);
@@ -1412,7 +1411,7 @@ public sealed class WorkspacePresentation : IDisposable
 
         try
         {
-            IReadOnlyList<DeskVault.Domain.Documents.Document> documents =
+            IReadOnlyList<ListDocumentResult> documents =
                 await _listDocumentsHandler.HandleAsync(
                     new ListDocumentsQuery());
 
@@ -1575,7 +1574,7 @@ public sealed class WorkspacePresentation : IDisposable
 
         try
         {
-            IReadOnlyList<DeskVault.Domain.Documents.Document> documents =
+            IReadOnlyList<ListDocumentResult> documents =
                 await _listDocumentsHandler.HandleAsync(
                     new ListDocumentsQuery());
 
@@ -1584,7 +1583,7 @@ public sealed class WorkspacePresentation : IDisposable
                 return;
             }
 
-            IReadOnlyList<DeskVault.Domain.Documents.Document> workspaceDocuments =
+            IReadOnlyList<ListDocumentResult> workspaceDocuments =
                 [.. documents
                     .Where(document =>
                         _workspaceDocumentIds.Contains(document.Id))

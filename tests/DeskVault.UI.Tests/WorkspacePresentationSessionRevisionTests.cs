@@ -1,3 +1,4 @@
+using DeskVault.Application.Documents.Queries.ListDocuments;
 using DeskVault.Application.Security.Sessions;
 using DeskVault.Domain.Workspaces;
 using DeskVault.UI.Services.Interfaces;
@@ -8,8 +9,14 @@ using static DeskVault.UI.Tests.PresentationSessionRevisionTestSupport;
 
 namespace DeskVault.UI.Tests;
 
+/// <summary>
+/// Verifies that workspace presentation operations remain bound to their owning security-session revision.
+/// </summary>
 public sealed class WorkspacePresentationSessionRevisionTests
 {
+    /// <summary>
+    /// Verifies that a workspace from an earlier authenticated revision cannot be activated after reauthentication.
+    /// </summary>
     [Fact]
     public void Activate_WhenSessionIsReauthenticatedAtNewRevision_DoesNotActivateOldWorkspace()
     {
@@ -37,6 +44,9 @@ public sealed class WorkspacePresentationSessionRevisionTests
         presentation.Dispose();
     }
 
+    /// <summary>
+    /// Verifies that opening a document is rejected before creating a child presentation when the workspace revision is stale.
+    /// </summary>
     [Fact]
     public void OpenDocument_WhenWorkspaceBelongsToOlderRevision_RejectsBeforeCreatingDocumentPresentation()
     {
@@ -67,6 +77,9 @@ public sealed class WorkspacePresentationSessionRevisionTests
         presentation.Dispose();
     }
 
+    /// <summary>
+    /// Verifies that document metadata is not published after the owning workspace revision becomes stale.
+    /// </summary>
     [Fact]
     public async Task SetWorkspaceDocumentsAsync_WhenWorkspaceBelongsToOlderRevision_DoesNotPublishMetadata()
     {
@@ -98,6 +111,9 @@ public sealed class WorkspacePresentationSessionRevisionTests
         presentation.Dispose();
     }
 
+    /// <summary>
+    /// Verifies that Save as Workspace does not display a dialog for a superseded session revision.
+    /// </summary>
     [Fact]
     public void SaveAsWorkspaceRequested_WhenOwningRevisionIsSuperseded_DoesNotShowDialog()
     {
@@ -139,6 +155,9 @@ public sealed class WorkspacePresentationSessionRevisionTests
         presentation.Dispose();
     }
 
+    /// <summary>
+    /// Verifies that workspace details cannot be edited from a superseded session revision.
+    /// </summary>
     [Fact]
     public void UpdateWorkspaceDetailsRequested_WhenOwningRevisionIsSuperseded_DoesNotShowDialog()
     {
@@ -177,6 +196,9 @@ public sealed class WorkspacePresentationSessionRevisionTests
         presentation.Dispose();
     }
 
+    /// <summary>
+    /// Verifies that document selection is not displayed for a superseded session revision.
+    /// </summary>
     [Fact]
     public void AddDocumentsRequested_WhenOwningRevisionIsSuperseded_DoesNotShowPicker()
     {
@@ -206,7 +228,7 @@ public sealed class WorkspacePresentationSessionRevisionTests
 
         dialogService.Verify(
             x => x.ShowDocumentPicker(
-                It.IsAny<IReadOnlyList<DeskVault.Domain.Documents.Document>>(),
+                It.IsAny<IReadOnlyList<ListDocumentResult>>(),
                 It.IsAny<IEnumerable<Guid>>(),
                 It.IsAny<long>()),
             Times.Never);
@@ -214,6 +236,9 @@ public sealed class WorkspacePresentationSessionRevisionTests
         presentation.Dispose();
     }
 
+    /// <summary>
+    /// Verifies that document removal is not displayed for a superseded session revision.
+    /// </summary>
     [Fact]
     public void RemoveDocumentsRequested_WhenOwningRevisionIsSuperseded_DoesNotShowRemovalDialog()
     {
@@ -243,13 +268,16 @@ public sealed class WorkspacePresentationSessionRevisionTests
 
         dialogService.Verify(
             x => x.ShowDocumentRemoval(
-                It.IsAny<IReadOnlyList<DeskVault.Domain.Documents.Document>>(),
+                It.IsAny<IReadOnlyList<ListDocumentResult>>(),
                 It.IsAny<long>()),
             Times.Never);
 
         presentation.Dispose();
     }
 
+    /// <summary>
+    /// Verifies that a delete request from a superseded workspace revision is not forwarded.
+    /// </summary>
     [Fact]
     public void DeleteWorkspaceRequested_WhenOwningRevisionIsSuperseded_DoesNotForwardRequest()
     {
@@ -284,6 +312,9 @@ public sealed class WorkspacePresentationSessionRevisionTests
         presentation.Dispose();
     }
 
+    /// <summary>
+    /// Verifies that a close-workspace request from a superseded revision is not forwarded.
+    /// </summary>
     [Fact]
     public void CloseWorkspaceRequested_WhenOwningRevisionIsSuperseded_DoesNotForwardRequest()
     {
@@ -318,6 +349,9 @@ public sealed class WorkspacePresentationSessionRevisionTests
         presentation.Dispose();
     }
 
+    /// <summary>
+    /// Verifies that a close-document request from a superseded revision is not forwarded.
+    /// </summary>
     [Fact]
     public void CloseDocumentRequested_WhenOwningRevisionIsSuperseded_DoesNotForwardRequest()
     {

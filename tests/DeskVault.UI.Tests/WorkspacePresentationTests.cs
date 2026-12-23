@@ -1547,7 +1547,7 @@ public sealed class WorkspacePresentationTests
 
         dialogService
             .Setup(x => x.ShowDocumentRemoval(
-                It.IsAny<IReadOnlyList<Document>>()))
+                It.IsAny<IReadOnlyList<ListDocumentResult>>()))
             .Returns(
                 new WorkspaceDocumentSelectionResult(
                     [documentId]));
@@ -3051,7 +3051,7 @@ public sealed class WorkspacePresentationTests
 
         dialogService
             .Setup(x => x.ShowDocumentPicker(
-                It.IsAny<IReadOnlyList<Document>>(),
+                It.IsAny<IReadOnlyList<ListDocumentResult>>(),
                 It.IsAny<IEnumerable<Guid>>()))
             .Returns((WorkspaceDocumentSelectionResult?)null);
 
@@ -3087,7 +3087,7 @@ public sealed class WorkspacePresentationTests
 
         dialogService
             .Setup(x => x.ShowDocumentRemoval(
-                It.IsAny<IReadOnlyList<Document>>()))
+                It.IsAny<IReadOnlyList<ListDocumentResult>>()))
             .Returns((WorkspaceDocumentSelectionResult?)null);
 
         WorkspacePresentation presentation =
@@ -3328,7 +3328,7 @@ public sealed class WorkspacePresentationTests
 
         dialogService.Verify(
             x => x.ShowDocumentPicker(
-                It.IsAny<IReadOnlyList<Document>>(),
+                It.IsAny<IReadOnlyList<ListDocumentResult>>(),
                 It.IsAny<IReadOnlyCollection<Guid>>()),
             Times.Never);
     }
@@ -3424,7 +3424,7 @@ public sealed class WorkspacePresentationTests
         // Assert: the stale result must not be passed to the picker.
         dialogService.Verify(
             x => x.ShowDocumentPicker(
-                It.IsAny<IReadOnlyList<Document>>(),
+                It.IsAny<IReadOnlyList<ListDocumentResult>>(),
                 It.IsAny<IEnumerable<Guid>>()),
             Times.Never);
 
@@ -3507,7 +3507,7 @@ public sealed class WorkspacePresentationTests
 
         dialogService
             .Setup(x => x.ShowDocumentPicker(
-                It.IsAny<IReadOnlyList<Document>>(),
+                It.IsAny<IReadOnlyList<ListDocumentResult>>(),
                 It.IsAny<IEnumerable<Guid>>()))
             .Callback(() => presentation.Dispose())
             .Returns(
@@ -3524,7 +3524,7 @@ public sealed class WorkspacePresentationTests
 
         dialogService.Verify(
             x => x.ShowDocumentPicker(
-                It.IsAny<IReadOnlyList<Document>>(),
+                It.IsAny<IReadOnlyList<ListDocumentResult>>(),
                 It.IsAny<IEnumerable<Guid>>()),
             Times.Once);
 
@@ -3613,7 +3613,7 @@ public sealed class WorkspacePresentationTests
 
         dialogService
             .Setup(x => x.ShowDocumentPicker(
-                It.IsAny<IReadOnlyList<Document>>(),
+                It.IsAny<IReadOnlyList<ListDocumentResult>>(),
                 It.IsAny<IEnumerable<Guid>>()))
             .Returns(
                 new WorkspaceDocumentSelectionResult([documentId]));
@@ -3743,7 +3743,7 @@ public sealed class WorkspacePresentationTests
 
         dialogService
             .Setup(x => x.ShowDocumentRemoval(
-                It.IsAny<IReadOnlyList<Document>>()))
+                It.IsAny<IReadOnlyList<ListDocumentResult>>()))
             .Callback(() => presentation.Dispose())
             .Returns(
                 new WorkspaceDocumentSelectionResult(
@@ -3759,7 +3759,7 @@ public sealed class WorkspacePresentationTests
 
         dialogService.Verify(
             x => x.ShowDocumentRemoval(
-                It.IsAny<IReadOnlyList<Document>>()),
+                It.IsAny<IReadOnlyList<ListDocumentResult>>()),
             Times.Once);
 
         workspaceRepository.Verify(
@@ -3847,7 +3847,7 @@ public sealed class WorkspacePresentationTests
 
         dialogService.Verify(
             x => x.ShowDocumentRemoval(
-                It.IsAny<IReadOnlyList<Document>>()),
+                It.IsAny<IReadOnlyList<ListDocumentResult>>()),
             Times.Never);
     }
 
@@ -3938,7 +3938,7 @@ public sealed class WorkspacePresentationTests
 
         dialogService.Verify(
             x => x.ShowDocumentRemoval(
-                It.IsAny<IReadOnlyList<Document>>()),
+                It.IsAny<IReadOnlyList<ListDocumentResult>>()),
             Times.Never);
 
         presentation.Dispose();
@@ -4012,7 +4012,7 @@ public sealed class WorkspacePresentationTests
 
         dialogService
             .Setup(x => x.ShowDocumentRemoval(
-                It.IsAny<IReadOnlyList<Document>>()))
+                It.IsAny<IReadOnlyList<ListDocumentResult>>()))
             .Returns(
                 new WorkspaceDocumentSelectionResult([documentId]));
 
@@ -5009,7 +5009,7 @@ public sealed class WorkspacePresentationTests
 
         dialogService
             .Setup(x => x.ShowDocumentPicker(
-                It.IsAny<IReadOnlyList<Document>>(),
+                It.IsAny<IReadOnlyList<ListDocumentResult>>(),
                 It.IsAny<IEnumerable<Guid>>()))
             .Returns(
                 new WorkspaceDocumentSelectionResult([documentId]));
@@ -5152,7 +5152,7 @@ public sealed class WorkspacePresentationTests
 
         dialogService
             .Setup(x => x.ShowDocumentRemoval(
-                It.IsAny<IReadOnlyList<Document>>()))
+                It.IsAny<IReadOnlyList<ListDocumentResult>>()))
             .Returns(
                 new WorkspaceDocumentSelectionResult([documentId]));
 

@@ -1,22 +1,34 @@
-using DeskVault.Domain.Documents;
+using DeskVault.Application.Documents.Queries.ListDocuments;
 using DeskVault.UI.Resources;
 
 namespace DeskVault.UI.Forms;
 
+/// <summary>
+/// Provides the document-selection interaction for adding documents to a workspace.
+/// </summary>
 public partial class WorkspaceDocumentPickerDialog : Form
 {
-    private readonly IReadOnlyList<Document> _documents;
+    /// <summary>
+    /// Contains the Application document-list results displayed by the dialog.
+    /// </summary>
+    private readonly IReadOnlyList<ListDocumentResult> _documents;
+    /// <summary>
+    /// Contains the document identifiers already belonging to the workspace.
+    /// </summary>
     private readonly HashSet<Guid> _workspaceDocumentIds;
 
+    /// <summary>
+    /// Initializes the workspace document picker.
+    /// </summary>
     public WorkspaceDocumentPickerDialog(
-        IReadOnlyList<Document> documents,
+        IReadOnlyList<ListDocumentResult> documents,
         IEnumerable<Guid> workspaceDocumentIds)
     {
         ArgumentNullException.ThrowIfNull(documents);
         ArgumentNullException.ThrowIfNull(workspaceDocumentIds);
 
         _documents = documents;
-        _workspaceDocumentIds = workspaceDocumentIds.ToHashSet();
+        _workspaceDocumentIds = [.. workspaceDocumentIds];
 
         InitializeComponent();
 
@@ -29,15 +41,21 @@ public partial class WorkspaceDocumentPickerDialog : Form
         UpdateColumnWidths();
     }
 
+    /// <summary>
+    /// Gets the document identifiers accepted by the user.
+    /// </summary>
     public IReadOnlyList<Guid> SelectedDocumentIds { get; private set; } = [];
 
+    /// <summary>
+    /// Loads available document types and the initial document list.
+    /// </summary>
     private void LoadDocumentList()
     {
         fileTypeComboBox.Items.Clear();
         fileTypeComboBox.Items.Add(
             UiMessages.AllDocumentTypes);
 
-        IEnumerable<Document> availableDocuments =
+        IEnumerable<ListDocumentResult> availableDocuments =
             _documents.Where(document =>
                 !_workspaceDocumentIds.Contains(document.Id));
 
@@ -59,6 +77,9 @@ public partial class WorkspaceDocumentPickerDialog : Form
         ApplyFilters();
     }
 
+    /// <summary>
+    /// Applies the filename and file-type filters to the available documents.
+    /// </summary>
     private void ApplyFilters()
     {
         string searchText = searchTextBox.Text.Trim();
@@ -67,7 +88,7 @@ public partial class WorkspaceDocumentPickerDialog : Form
             fileTypeComboBox.SelectedItem?.ToString() ??
             UiMessages.AllDocumentTypes;
 
-        IEnumerable<Document> filteredDocuments =
+        IEnumerable<ListDocumentResult> filteredDocuments =
             _documents.Where(document =>
                 !_workspaceDocumentIds.Contains(document.Id));
 
@@ -93,7 +114,7 @@ public partial class WorkspaceDocumentPickerDialog : Form
 
         documentListView.Items.Clear();
 
-        foreach (Document document in
+        foreach (ListDocumentResult document in
                  filteredDocuments.OrderBy(
                      document => document.FileName))
         {
@@ -119,6 +140,9 @@ public partial class WorkspaceDocumentPickerDialog : Form
         UpdateColumnWidths();
     }
 
+    /// <summary>
+    /// Adjusts the document-list columns to fit the available client width.
+    /// </summary>
     private void UpdateColumnWidths()
     {
         if (documentListView.Columns.Count < 3)
@@ -146,6 +170,9 @@ public partial class WorkspaceDocumentPickerDialog : Form
             typeColumnHeader.Width;
     }
 
+    /// <summary>
+    /// Recalculates document-list column widths after a resize.
+    /// </summary>
     private void OnDocumentListViewResize(
         object? sender,
         EventArgs e)
@@ -153,6 +180,9 @@ public partial class WorkspaceDocumentPickerDialog : Form
         UpdateColumnWidths();
     }
 
+    /// <summary>
+    /// Reapplies the document filters after the search text changes.
+    /// </summary>
     private void OnSearchTextChanged(
         object? sender,
         EventArgs e)
@@ -160,6 +190,9 @@ public partial class WorkspaceDocumentPickerDialog : Form
         ApplyFilters();
     }
 
+    /// <summary>
+    /// Reapplies the document filters after the selected file type changes.
+    /// </summary>
     private void OnFilterChanged(
         object? sender,
         EventArgs e)
@@ -167,17 +200,19 @@ public partial class WorkspaceDocumentPickerDialog : Form
         ApplyFilters();
     }
 
+    /// <summary>
+    /// Validates and captures the checked document identifiers.
+    /// </summary>
     private void OnAddButtonClick(
         object? sender,
         EventArgs e)
     {
         Guid[] selectedDocumentIds =
-            documentListView.CheckedItems
+            [.. documentListView.CheckedItems
                 .Cast<ListViewItem>()
                 .Select(item => item.Tag)
                 .OfType<Guid>()
-                .Distinct()
-                .ToArray();
+                .Distinct()];
 
         if (selectedDocumentIds.Length == 0)
         {
@@ -192,6 +227,9 @@ public partial class WorkspaceDocumentPickerDialog : Form
         DialogResult = DialogResult.OK;
     }
 
+    /// <summary>
+    /// Inherits the base form display behavior.
+    /// </summary>
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);

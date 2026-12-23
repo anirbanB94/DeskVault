@@ -1,3 +1,4 @@
+using DeskVault.Application.Documents.Queries.ListDocuments;
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Security.Sessions;
 using DeskVault.Application.Workspaces.Commands.AddDocumentToWorkspace;
@@ -63,10 +64,10 @@ public sealed class WorkspacePresentationQuiescenceTests
         var dialogService = new Mock<IWorkspaceDialogService>();
         dialogService
             .Setup(service => service.ShowDocumentPicker(
-                It.IsAny<IReadOnlyList<Document>>(),
+                It.IsAny<IReadOnlyList<ListDocumentResult>>(),
                 It.IsAny<IEnumerable<Guid>>(),
                 It.IsAny<long>()))
-            .Callback<IReadOnlyList<Document>, IEnumerable<Guid>, long>(
+            .Callback<IReadOnlyList<ListDocumentResult>, IEnumerable<Guid>, long>(
                 (_, _, _) =>
                 {
                     if (Volatile.Read(ref listQueryCount) >= 2)
