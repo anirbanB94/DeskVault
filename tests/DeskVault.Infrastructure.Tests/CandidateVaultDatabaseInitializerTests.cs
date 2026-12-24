@@ -143,6 +143,116 @@ public sealed class CandidateVaultDatabaseInitializerTests
     }
 
     /// <summary>
+    /// Verifies that an encrypted candidate containing only canonical
+    /// generation-zero chunks initializes without rewriting those chunks.
+    /// </summary>
+    [Fact]
+    public async Task InitializeAsync_WhenEncryptedCanonicalGenerationZeroCandidateIsValid_PreservesCanonicalChunkWithoutBackfill()
+    {
+        // Arrange
+        using var fixture =
+            new CandidateDatabaseTestFixture();
+
+        const string canonicalChunkText =
+            "Already canonical generation-zero knowledge in the restore candidate.";
+
+        await fixture.CreateLegacyDatabaseAsync(
+            fixture.CandidateDatabasePath,
+            encrypt: true);
+
+        await fixture.PrepareCanonicalCandidateDatabaseAsync(
+            fixture.CandidateDatabasePath,
+            canonicalChunkText);
+
+        byte[] expectedDatabaseKey =
+            [.. fixture.DatabaseKey];
+
+        try
+        {
+            // Act
+            await fixture.Initializer.InitializeAsync(
+                fixture.CandidateDatabasePath,
+                fixture.DatabaseKey,
+                TestContext.Current.CancellationToken);
+
+            await using var dbContext =
+                EncryptedDeskVaultDbContextFactory.CreateDbContext(
+                    fixture.CandidateDatabasePath,
+                    fixture.DatabaseKey);
+
+            IReadOnlyList<string> pendingMigrations =
+                [.. await dbContext.Database.GetPendingMigrationsAsync(
+                    TestContext.Current.CancellationToken)];
+
+            DocumentChunkEntity chunk =
+                await dbContext.DocumentChunks.SingleAsync(
+                    item =>
+                        item.DocumentId == fixture.DocumentId,
+                    TestContext.Current.CancellationToken);
+
+            // Assert
+            Assert.Empty(pendingMigrations);
+
+            Assert.Equal(
+                DocumentChunkIdentity.CreateLogicalId(
+                    fixture.DocumentId,
+                    order: 0),
+                chunk.Id);
+
+            Assert.Equal(
+                fixture.DocumentId,
+                chunk.DocumentId);
+
+            Assert.Equal(
+                0,
+                chunk.Order);
+
+            Assert.Equal(
+                canonicalChunkText,
+                chunk.Text);
+
+            Assert.Equal(
+                DocumentChunkIdentity.ComputeContentHash(
+                    canonicalChunkText),
+                chunk.ContentHash);
+
+            Assert.Equal(
+                0L,
+                chunk.ProcessingGeneration);
+
+            Assert.Null(
+                chunk.ChunkingRuleVersion);
+
+            Assert.Null(
+                chunk.SourceLocationStartLine);
+
+            Assert.Null(
+                chunk.SourceLocationEndLine);
+
+            // Candidate initialization must not create or migrate the
+            // configured canonical database.
+            Assert.False(
+                File.Exists(
+                    fixture.DataPaths.DatabasePath));
+
+            // The supplied candidate key remains caller-owned and unchanged.
+            Assert.Equal(
+                expectedDatabaseKey,
+                fixture.DatabaseKey);
+
+            // Candidate initialization must not retrieve the canonical key.
+            fixture.DatabaseKeyService.Verify(
+                service => service.GetKeyAsync(
+                    It.IsAny<CancellationToken>()),
+                Times.Never);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(
+                expectedDatabaseKey);
+        }
+    }
+    /// <summary>
     /// Verifies that a plaintext SQLite candidate is rejected before
     /// schema migration or backfill changes its contents.
     /// </summary>
@@ -720,6 +830,70 @@ public sealed class CandidateVaultDatabaseInitializerTests
             }
         }
 
+        /// <summary>
+        /// Migrates an encrypted legacy candidate to the current schema and
+        /// replaces its legacy chunk with an already-canonical generation-zero chunk.
+        /// </summary>
+        /// <param name="databasePath">
+        /// The encrypted candidate database to prepare.
+        /// </param>
+        /// <param name="canonicalChunkText">
+        /// The text stored in the canonical generation-zero chunk.
+        /// </param>
+        /// <returns>
+        /// A task representing the asynchronous candidate preparation operation.
+        /// </returns>
+        public async Task PrepareCanonicalCandidateDatabaseAsync(
+            string databasePath,
+            string canonicalChunkText)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
+            ArgumentException.ThrowIfNullOrWhiteSpace(canonicalChunkText);
+
+            await using DeskVaultDbContext dbContext =
+                EncryptedDeskVaultDbContextFactory.CreateDbContext(
+                    databasePath,
+                    DatabaseKey);
+
+            // Apply schema migrations without invoking the candidate
+            // initializer or the document-chunk identity backfill.
+            await dbContext.Database.MigrateAsync(
+                TestContext.Current.CancellationToken);
+
+            DocumentChunkEntity legacyChunk =
+                await dbContext.DocumentChunks.SingleAsync(
+                    chunk =>
+                        chunk.DocumentId == DocumentId,
+                    TestContext.Current.CancellationToken);
+
+            dbContext.DocumentChunks.Remove(
+                legacyChunk);
+
+            await dbContext.SaveChangesAsync(
+                TestContext.Current.CancellationToken);
+
+            dbContext.DocumentChunks.Add(
+                new DocumentChunkEntity
+                {
+                    Id =
+                        DocumentChunkIdentity.CreateLogicalId(
+                            DocumentId,
+                            order: 0),
+                    DocumentId = DocumentId,
+                    Order = 0,
+                    Text = canonicalChunkText,
+                    ContentHash =
+                        DocumentChunkIdentity.ComputeContentHash(
+                            canonicalChunkText),
+                    ProcessingGeneration = 0L,
+                    ChunkingRuleVersion = null,
+                    SourceLocationStartLine = null,
+                    SourceLocationEndLine = null
+                });
+
+            await dbContext.SaveChangesAsync(
+                TestContext.Current.CancellationToken);
+        }
         /// <summary>
         /// Clears the recovered key buffer and removes all temporary
         /// candidate and canonical test data.

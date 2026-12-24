@@ -1,4 +1,3 @@
-using System.Data.Common;
 using DeskVault.Application.Documents.Chunking;
 using DeskVault.Domain.Documents;
 using DeskVault.Infrastructure.Persistence;
@@ -7,6 +6,7 @@ using DeskVault.Infrastructure.Persistence.Entities;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using System.Data.Common;
 
 namespace DeskVault.Infrastructure.Tests;
 
@@ -101,6 +101,7 @@ public sealed class SqliteDocumentChunkIdentityBackfillOptimizedAccessTests
                     Text = currentText,
                     ContentHash = string.Empty,
                     ProcessingGeneration = 7L,
+                    ChunkingRuleVersion = "chunking-rules-v7",
                     SourceLocationStartLine = 5,
                     SourceLocationEndLine = 8
                 }
@@ -189,6 +190,10 @@ public sealed class SqliteDocumentChunkIdentityBackfillOptimizedAccessTests
         Assert.Equal(
             7L,
             currentChunk.ProcessingGeneration);
+
+        Assert.Equal(
+            "chunking-rules-v7",
+            currentChunk.ChunkingRuleVersion);
 
         Assert.Equal(
             5,
@@ -391,6 +396,106 @@ public sealed class SqliteDocumentChunkIdentityBackfillOptimizedAccessTests
             "ORDER BY",
             executedCommand,
             StringComparison.OrdinalIgnoreCase);
+
+        Assert.Equal(
+            0,
+            interceptor.DocumentChunkMaterializationCount);
+    }
+
+    /// <summary>
+    /// Verifies that a generation-zero chunk with its correct logical identity
+    /// but an incorrect content hash is detected and repaired.
+    /// </summary>
+    /// <returns>
+    /// A task representing the asynchronous test operation.
+    /// </returns>
+    [Fact]
+    public async Task BackfillAsync_WhenLogicalIdentityIsCanonicalButContentHashIsIncorrect_RepairsContentHash()
+    {
+        // Arrange
+        await using SqliteConnection connection =
+            CreateConnection();
+
+        DocumentEntity document =
+            await CreateAndPersistDocumentAsync(
+                connection,
+                "Incorrect content hash document");
+
+        const string text =
+            "Historical chunk with a canonical identity and incorrect content hash.";
+
+        const string incorrectContentHash =
+            "incorrect-content-hash";
+
+        Guid logicalId =
+            DocumentChunkIdentity.CreateLogicalId(
+                document.Id,
+                0);
+
+        await InsertChunksAsync(
+            connection,
+            [
+                new DocumentChunkEntity
+                {
+                    Id = logicalId,
+                    DocumentId = document.Id,
+                    Order = 0,
+                    Text = text,
+                    ContentHash = incorrectContentHash,
+                    ProcessingGeneration = 0L
+                }
+            ]);
+
+        var backfill =
+            CreateBackfill(connection);
+
+        // Act
+        await backfill.BackfillAsync(
+            TestContext.Current.CancellationToken);
+
+        DocumentChunkEntity repairedChunk =
+            Assert.Single(
+                await GetChunksAsync(
+                    connection));
+
+        // Assert
+        Assert.Equal(
+            logicalId,
+            repairedChunk.Id);
+
+        Assert.Equal(
+            document.Id,
+            repairedChunk.DocumentId);
+
+        Assert.Equal(
+            0,
+            repairedChunk.Order);
+
+        Assert.Equal(
+            text,
+            repairedChunk.Text);
+
+        Assert.Equal(
+            DocumentChunkIdentity.ComputeContentHash(
+                text),
+            repairedChunk.ContentHash);
+
+        Assert.NotEqual(
+            incorrectContentHash,
+            repairedChunk.ContentHash);
+
+        Assert.Equal(
+            0L,
+            repairedChunk.ProcessingGeneration);
+
+        Assert.Null(
+            repairedChunk.ChunkingRuleVersion);
+
+        Assert.Null(
+            repairedChunk.SourceLocationStartLine);
+
+        Assert.Null(
+            repairedChunk.SourceLocationEndLine);
     }
 
     /// <summary>
@@ -851,7 +956,7 @@ public sealed class SqliteDocumentChunkIdentityBackfillOptimizedAccessTests
     /// the number and shape of executed database operations.
     /// </summary>
     private sealed class RecordingDbCommandInterceptor
-        : DbCommandInterceptor
+        : DbCommandInterceptor, IMaterializationInterceptor
     {
         /// <summary>
         /// Stores the SQL command text in the order commands are executed.
@@ -859,10 +964,48 @@ public sealed class SqliteDocumentChunkIdentityBackfillOptimizedAccessTests
         private readonly List<string> _commandTexts = [];
 
         /// <summary>
+        /// Tracks the number of initialized document chunk entities.
+        /// </summary>
+        private int _documentChunkMaterializationCount;
+
+        /// <summary>
         /// Gets the SQL command text recorded by the interceptor.
         /// </summary>
         public IReadOnlyList<string> CommandTexts =>
             _commandTexts;
+
+        /// <summary>
+        /// Gets the number of document chunk entities initialized by EF Core.
+        /// </summary>
+        public int DocumentChunkMaterializationCount =>
+            Volatile.Read(
+                ref _documentChunkMaterializationCount);
+
+        /// <summary>
+        /// Records each initialized document chunk entity materialized by EF Core.
+        /// </summary>
+        /// <param name="materializationData">
+        /// Metadata describing the entity being initialized.
+        /// </param>
+        /// <param name="entity">
+        /// The initialized entity instance.
+        /// </param>
+        /// <returns>
+        /// The unchanged initialized entity instance.
+        /// </returns>
+        public object InitializedInstance(
+            MaterializationInterceptionData materializationData,
+            object entity)
+        {
+            if (materializationData.EntityType.ClrType ==
+                typeof(DocumentChunkEntity))
+            {
+                Interlocked.Increment(
+                    ref _documentChunkMaterializationCount);
+            }
+
+            return entity;
+        }
 
         /// <summary>
         /// Records a database command executed through a reader operation.
