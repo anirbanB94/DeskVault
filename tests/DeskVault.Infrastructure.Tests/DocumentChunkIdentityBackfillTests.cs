@@ -8,12 +8,26 @@ using Microsoft.EntityFrameworkCore;
 
 namespace DeskVault.Infrastructure.Tests;
 
+/// <summary>
+/// Verifies the transactional backfill of historical document chunks
+/// into their stable logical identities using a real SQLite database.
+/// </summary>
 public sealed class DocumentChunkIdentityBackfillTests
 {
+    /// <summary>
+    /// Provides a deterministic document identity shared by the test scenarios.
+    /// </summary>
     private static readonly Guid DocumentId =
         Guid.Parse(
             "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
 
+    /// <summary>
+    /// Verifies that an eligible legacy chunk is replaced with its stable
+    /// logical identity and canonical content hash.
+    /// </summary>
+    /// <returns>
+    /// A task representing the asynchronous test operation.
+    /// </returns>
     [Fact]
     public async Task BackfillAsync_ConvertsLegacyChunksToStableIdentityAndProvenance()
     {
@@ -48,7 +62,8 @@ public sealed class DocumentChunkIdentityBackfillTests
             CreateBackfill(connection);
 
         // Act
-        await backfill.BackfillAsync(TestContext.Current.CancellationToken);
+        await backfill.BackfillAsync(
+            TestContext.Current.CancellationToken);
 
         DocumentChunkEntity chunk =
             await GetSingleChunkAsync(
@@ -85,8 +100,24 @@ public sealed class DocumentChunkIdentityBackfillTests
         Assert.Equal(
             0L,
             chunk.ProcessingGeneration);
+
+        Assert.Null(
+            chunk.ChunkingRuleVersion);
+
+        Assert.Null(
+            chunk.SourceLocationStartLine);
+
+        Assert.Null(
+            chunk.SourceLocationEndLine);
     }
 
+    /// <summary>
+    /// Verifies that all eligible legacy chunks are retained in their original
+    /// document order after their identities and content hashes are backfilled.
+    /// </summary>
+    /// <returns>
+    /// A task representing the asynchronous test operation.
+    /// </returns>
     [Fact]
     public async Task BackfillAsync_PreservesAllLegacyChunksAndTheirOrder()
     {
@@ -132,7 +163,8 @@ public sealed class DocumentChunkIdentityBackfillTests
             CreateBackfill(connection);
 
         // Act
-        await backfill.BackfillAsync(TestContext.Current.CancellationToken);
+        await backfill.BackfillAsync(
+            TestContext.Current.CancellationToken);
 
         List<DocumentChunkEntity> chunks =
             await GetChunksAsync(
@@ -189,6 +221,13 @@ public sealed class DocumentChunkIdentityBackfillTests
                     chunk.ProcessingGeneration));
     }
 
+    /// <summary>
+    /// Verifies that running the backfill repeatedly does not change an
+    /// already canonicalized chunk.
+    /// </summary>
+    /// <returns>
+    /// A task representing the asynchronous test operation.
+    /// </returns>
     [Fact]
     public async Task BackfillAsync_WhenRunAgain_IsIdempotent()
     {
@@ -218,14 +257,16 @@ public sealed class DocumentChunkIdentityBackfillTests
         var backfill =
             CreateBackfill(connection);
 
-        await backfill.BackfillAsync(TestContext.Current.CancellationToken);
+        await backfill.BackfillAsync(
+            TestContext.Current.CancellationToken);
 
         DocumentChunkEntity firstChunk =
             await GetSingleChunkAsync(
                 connection);
 
         // Act
-        await backfill.BackfillAsync(TestContext.Current.CancellationToken);
+        await backfill.BackfillAsync(
+            TestContext.Current.CancellationToken);
 
         DocumentChunkEntity secondChunk =
             await GetSingleChunkAsync(
@@ -257,6 +298,13 @@ public sealed class DocumentChunkIdentityBackfillTests
             secondChunk.ProcessingGeneration);
     }
 
+    /// <summary>
+    /// Verifies that the backfill completes without creating rows when the
+    /// document has no persisted chunks.
+    /// </summary>
+    /// <returns>
+    /// A task representing the asynchronous test operation.
+    /// </returns>
     [Fact]
     public async Task BackfillAsync_WhenThereAreNoChunks_DoesNothing()
     {
@@ -271,7 +319,8 @@ public sealed class DocumentChunkIdentityBackfillTests
             CreateBackfill(connection);
 
         // Act
-        await backfill.BackfillAsync(TestContext.Current.CancellationToken);
+        await backfill.BackfillAsync(
+            TestContext.Current.CancellationToken);
 
         List<DocumentChunkEntity> chunks =
             await GetChunksAsync(
@@ -282,6 +331,103 @@ public sealed class DocumentChunkIdentityBackfillTests
             chunks);
     }
 
+    /// <summary>
+    /// Verifies that a canonical historical generation-zero chunk
+    /// remains unchanged when no legacy backfill work is required.
+    /// </summary>
+    /// <returns>
+    /// A task representing the asynchronous test operation.
+    /// </returns>
+    [Fact]
+    public async Task BackfillAsync_WhenHistoricalGenerationZeroChunkIsCanonical_PreservesItsStoredState()
+    {
+        // Arrange
+        await using SqliteConnection connection =
+            CreateConnection();
+
+        Document document =
+            CreateAndPersistDocument(
+                connection);
+
+        const int order = 0;
+
+        const string text =
+            "Canonical historical generation-zero chunk.";
+
+        Guid logicalId =
+            DocumentChunkIdentity.CreateLogicalId(
+                document.Id,
+                order);
+
+        string contentHash =
+            DocumentChunkIdentity.ComputeContentHash(
+                text);
+
+        await InsertChunkAsync(
+            connection,
+            new DocumentChunkEntity
+            {
+                Id = logicalId,
+                DocumentId = document.Id,
+                Order = order,
+                Text = text,
+                ContentHash = contentHash,
+                ProcessingGeneration = 0L
+            });
+
+        var backfill =
+            CreateBackfill(connection);
+
+        // Act
+        await backfill.BackfillAsync(
+            TestContext.Current.CancellationToken);
+
+        DocumentChunkEntity chunk =
+            await GetSingleChunkAsync(
+                connection);
+
+        // Assert
+        Assert.Equal(
+            logicalId,
+            chunk.Id);
+
+        Assert.Equal(
+            document.Id,
+            chunk.DocumentId);
+
+        Assert.Equal(
+            order,
+            chunk.Order);
+
+        Assert.Equal(
+            text,
+            chunk.Text);
+
+        Assert.Equal(
+            contentHash,
+            chunk.ContentHash);
+
+        Assert.Equal(
+            0L,
+            chunk.ProcessingGeneration);
+
+        Assert.Null(
+            chunk.ChunkingRuleVersion);
+
+        Assert.Null(
+            chunk.SourceLocationStartLine);
+
+        Assert.Null(
+            chunk.SourceLocationEndLine);
+    }
+
+    /// <summary>
+    /// Verifies that cancellation requested before the backfill starts is
+    /// propagated as an operation-canceled exception.
+    /// </summary>
+    /// <returns>
+    /// A task representing the asynchronous test operation.
+    /// </returns>
     [Fact]
     public async Task BackfillAsync_WhenCancelled_ThrowsOperationCanceledException()
     {
@@ -314,16 +460,22 @@ public sealed class DocumentChunkIdentityBackfillTests
         cancellationTokenSource.Cancel();
 
         // Act
-        Func<Task> act =
-            () =>
-                backfill.BackfillAsync(
-                    cancellationTokenSource.Token);
+        Task act() =>
+            backfill.BackfillAsync(
+                cancellationTokenSource.Token);
 
         // Assert
         await Assert.ThrowsAsync<OperationCanceledException>(
             act);
     }
 
+    /// <summary>
+    /// Verifies that a current processed chunk is not transformed and retains
+    /// its identity, processing generation, and source-location provenance.
+    /// </summary>
+    /// <returns>
+    /// A task representing the asynchronous test operation.
+    /// </returns>
     [Fact]
     public async Task BackfillAsync_WhenCurrentProcessedChunkExists_PreservesItsIdentityGenerationAndProvenance()
     {
@@ -366,7 +518,8 @@ public sealed class DocumentChunkIdentityBackfillTests
             CreateBackfill(connection);
 
         // Act
-        await backfill.BackfillAsync(TestContext.Current.CancellationToken);
+        await backfill.BackfillAsync(
+            TestContext.Current.CancellationToken);
 
         DocumentChunkEntity chunk =
             await GetSingleChunkAsync(
@@ -407,6 +560,13 @@ public sealed class DocumentChunkIdentityBackfillTests
             chunk.SourceLocationEndLine);
     }
 
+    /// <summary>
+    /// Verifies that a failure during insertion rolls back the backfill
+    /// transaction and that the operation succeeds when retried.
+    /// </summary>
+    /// <returns>
+    /// A task representing the asynchronous test operation.
+    /// </returns>
     [Fact]
     public async Task BackfillAsync_WhenInterruptedMidBackfill_RollsBackAndCanRetry()
     {
@@ -466,7 +626,8 @@ public sealed class DocumentChunkIdentityBackfillTests
         DbUpdateException exception =
             await Assert.ThrowsAsync<DbUpdateException>(
                 () =>
-                    backfill.BackfillAsync(TestContext.Current.CancellationToken));
+                    backfill.BackfillAsync(
+                        TestContext.Current.CancellationToken));
 
         // Assert
         Assert.IsType<SqliteException>(
@@ -505,7 +666,8 @@ public sealed class DocumentChunkIdentityBackfillTests
             connection);
 
         // Retry.
-        await backfill.BackfillAsync(TestContext.Current.CancellationToken);
+        await backfill.BackfillAsync(
+            TestContext.Current.CancellationToken);
 
         List<DocumentChunkEntity> afterRetry =
             await GetChunksAsync(
@@ -545,6 +707,15 @@ public sealed class DocumentChunkIdentityBackfillTests
                     chunk.ProcessingGeneration));
     }
 
+    /// <summary>
+    /// Creates a backfill instance that uses the supplied open SQLite connection.
+    /// </summary>
+    /// <param name="connection">
+    /// The open in-memory SQLite connection used by the test.
+    /// </param>
+    /// <returns>
+    /// A backfill component backed by the test database context factory.
+    /// </returns>
     private static DocumentChunkIdentityBackfill CreateBackfill(
         SqliteConnection connection)
     {
@@ -553,6 +724,15 @@ public sealed class DocumentChunkIdentityBackfillTests
                 connection));
     }
 
+    /// <summary>
+    /// Creates and persists the document used by a backfill test.
+    /// </summary>
+    /// <param name="connection">
+    /// The open SQLite connection used to persist the document.
+    /// </param>
+    /// <returns>
+    /// The domain document corresponding to the persisted document row.
+    /// </returns>
     private static Document CreateAndPersistDocument(
         SqliteConnection connection)
     {
@@ -588,6 +768,18 @@ public sealed class DocumentChunkIdentityBackfillTests
         return document;
     }
 
+    /// <summary>
+    /// Persists a document chunk using the supplied SQLite connection.
+    /// </summary>
+    /// <param name="connection">
+    /// The open SQLite connection used by the test.
+    /// </param>
+    /// <param name="chunk">
+    /// The document chunk to persist.
+    /// </param>
+    /// <returns>
+    /// A task representing the asynchronous insert operation.
+    /// </returns>
     private static async Task InsertChunkAsync(
         SqliteConnection connection,
         DocumentChunkEntity chunk)
@@ -601,6 +793,18 @@ public sealed class DocumentChunkIdentityBackfillTests
         await context.SaveChangesAsync();
     }
 
+    /// <summary>
+    /// Retrieves the only persisted document chunk.
+    /// </summary>
+    /// <param name="connection">
+    /// The open SQLite connection used by the test.
+    /// </param>
+    /// <returns>
+    /// The single persisted document chunk.
+    /// </returns>
+    /// <remarks>
+    /// The assertion fails when the database does not contain exactly one chunk.
+    /// </remarks>
     private static async Task<DocumentChunkEntity> GetSingleChunkAsync(
         SqliteConnection connection)
     {
@@ -612,6 +816,15 @@ public sealed class DocumentChunkIdentityBackfillTests
             chunks);
     }
 
+    /// <summary>
+    /// Retrieves all persisted document chunks in document order.
+    /// </summary>
+    /// <param name="connection">
+    /// The open SQLite connection used by the test.
+    /// </param>
+    /// <returns>
+    /// A task containing the persisted chunks ordered by their chunk position.
+    /// </returns>
     private static async Task<List<DocumentChunkEntity>> GetChunksAsync(
         SqliteConnection connection)
     {
@@ -625,6 +838,12 @@ public sealed class DocumentChunkIdentityBackfillTests
             .ToListAsync();
     }
 
+    /// <summary>
+    /// Creates and initializes an open in-memory SQLite database connection.
+    /// </summary>
+    /// <returns>
+    /// An open SQLite connection whose database schema has been created.
+    /// </returns>
     private static SqliteConnection CreateConnection()
     {
         var connection =
@@ -641,6 +860,15 @@ public sealed class DocumentChunkIdentityBackfillTests
         return connection;
     }
 
+    /// <summary>
+    /// Creates a persistence context that uses the supplied SQLite connection.
+    /// </summary>
+    /// <param name="connection">
+    /// The open SQLite connection used by the context.
+    /// </param>
+    /// <returns>
+    /// A persistence context configured for the in-memory test database.
+    /// </returns>
     private static DeskVaultDbContext CreateContext(
         SqliteConnection connection)
     {
@@ -653,22 +881,54 @@ public sealed class DocumentChunkIdentityBackfillTests
             options);
     }
 
+    /// <summary>
+    /// Supplies persistence contexts backed by the test's shared SQLite connection.
+    /// </summary>
     private sealed class TestDbContextFactory
         : IDbContextFactory<DeskVaultDbContext>
     {
+        /// <summary>
+        /// Holds the open SQLite connection shared by contexts created for the test.
+        /// </summary>
         private readonly SqliteConnection _connection;
 
+        /// <summary>
+        /// Initializes the factory with the shared in-memory SQLite connection.
+        /// </summary>
+        /// <param name="connection">
+        /// The open SQLite connection used by created contexts.
+        /// </param>
         public TestDbContextFactory(
             SqliteConnection connection)
         {
+            ArgumentNullException.ThrowIfNull(connection);
+
             _connection = connection;
         }
 
+        /// <summary>
+        /// Creates a persistence context using the shared SQLite connection.
+        /// </summary>
+        /// <returns>
+        /// A new persistence context.
+        /// </returns>
         public DeskVaultDbContext CreateDbContext()
         {
             return CreateContext();
         }
 
+        /// <summary>
+        /// Asynchronously creates a persistence context using the shared SQLite connection.
+        /// </summary>
+        /// <param name="cancellationToken">
+        /// The token used to cancel context creation.
+        /// </param>
+        /// <returns>
+        /// A task containing the newly created persistence context.
+        /// </returns>
+        /// <exception cref="OperationCanceledException">
+        /// Thrown when cancellation is requested before the context is created.
+        /// </exception>
         public Task<DeskVaultDbContext> CreateDbContextAsync(
             CancellationToken cancellationToken = default)
         {
@@ -678,6 +938,12 @@ public sealed class DocumentChunkIdentityBackfillTests
                 CreateContext());
         }
 
+        /// <summary>
+        /// Creates a persistence context through the test fixture's context factory.
+        /// </summary>
+        /// <returns>
+        /// A new persistence context using the shared SQLite connection.
+        /// </returns>
         private DeskVaultDbContext CreateContext()
         {
             return DocumentChunkIdentityBackfillTests
@@ -686,6 +952,15 @@ public sealed class DocumentChunkIdentityBackfillTests
         }
     }
 
+    /// <summary>
+    /// Creates a SQLite trigger that aborts insertion of the replacement chunk at order one.
+    /// </summary>
+    /// <param name="connection">
+    /// The open SQLite connection containing the test database.
+    /// </param>
+    /// <returns>
+    /// A task representing trigger creation.
+    /// </returns>
     private static async Task CreateBackfillInterruptionTriggerAsync(
         SqliteConnection connection)
     {
@@ -703,6 +978,15 @@ public sealed class DocumentChunkIdentityBackfillTests
         """);
     }
 
+    /// <summary>
+    /// Removes the trigger used to simulate an interrupted backfill.
+    /// </summary>
+    /// <param name="connection">
+    /// The open SQLite connection containing the test database.
+    /// </param>
+    /// <returns>
+    /// A task representing trigger removal.
+    /// </returns>
     private static async Task DropBackfillInterruptionTriggerAsync(
         SqliteConnection connection)
     {
