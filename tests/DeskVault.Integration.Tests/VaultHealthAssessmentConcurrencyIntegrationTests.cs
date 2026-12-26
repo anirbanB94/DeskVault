@@ -15,6 +15,13 @@ namespace DeskVault.Integration.Tests;
 /// the same per-document coordination boundary as import, removal and
 /// orphan-artifact recovery operations.
 /// </summary>
+/// <remarks>
+/// Each scenario initializes the shared encrypted vault through its first
+/// provider. Additional independently composed and authenticated providers
+/// reuse that initialized state; these tests focus on health-assessment and
+/// document-lease coordination rather than repeating database migrations
+/// and backfills.
+/// </remarks>
 public sealed class VaultHealthAssessmentConcurrencyIntegrationTests
 {
     /// <summary>
@@ -95,10 +102,6 @@ public sealed class VaultHealthAssessmentConcurrencyIntegrationTests
                 CreateHealthProvider(
                     environment,
                     healthWaitingForLease);
-
-            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
-                healthProvider,
-                cancellationToken);
 
             await using IAsyncDisposable importAdmission =
                 await importProvider
@@ -293,18 +296,10 @@ public sealed class VaultHealthAssessmentConcurrencyIntegrationTests
                                     releaseDelete));
                     });
 
-            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
-                removalProvider,
-                cancellationToken);
-
             ServiceProvider healthProvider =
                 CreateHealthProvider(
                     environment,
                     healthWaitingForLease);
-
-            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
-                healthProvider,
-                cancellationToken);
 
             await using IAsyncDisposable seedAdmission =
                 await seedProvider
@@ -519,10 +514,6 @@ public sealed class VaultHealthAssessmentConcurrencyIntegrationTests
                 CreateHealthProvider(
                     environment,
                     healthWaitingForLease);
-
-            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
-                healthProvider,
-                cancellationToken);
 
             await using IAsyncDisposable recoveryAdmission =
                 await recoveryProvider

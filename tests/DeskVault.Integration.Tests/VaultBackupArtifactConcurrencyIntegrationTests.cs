@@ -23,6 +23,12 @@ namespace DeskVault.Integration.Tests;
 /// sharing one encrypted vault root. Test decorators observe or pause
 /// operations while delegating the actual coordination, storage, backup,
 /// import, removal and recovery behavior to production implementations.
+///
+/// Each scenario initializes the shared vault through its first provider.
+/// One scenario deliberately initializes a second provider to retain
+/// independent-instance startup coverage. Other additional providers reuse
+/// the initialized vault while retaining their independent authenticated
+/// service graphs and document coordinators.
 /// </remarks>
 public sealed class VaultBackupArtifactConcurrencyIntegrationTests
 {
@@ -129,10 +135,6 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
             // graph and has its own production coordinator instance.
             ServiceProvider backupProvider =
                 environment.CreateServiceProvider();
-
-            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
-                backupProvider,
-                cancellationToken);
 
             ImportDocumentHandler importHandler =
                 importProvider.GetRequiredService<
@@ -399,10 +401,6 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
                                     releaseBackupLease));
                     });
 
-            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
-                backupProvider,
-                cancellationToken);
-
             // Provider C observes removal waiting on the same production
             // document lease from its independent provider instance.
             ServiceProvider removalProvider =
@@ -419,10 +417,6 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
                                             serviceProvider),
                                     removalWaitingForLease));
                     });
-
-            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
-                removalProvider,
-                cancellationToken);
 
             IVaultBackupService backupService =
                 backupProvider.GetRequiredService<
@@ -685,18 +679,10 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
                                     releaseRecoveryLease));
                     });
 
-            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
-                recoveryProvider,
-                cancellationToken);
-
             // Provider C performs normal production backup with its own
             // production document-artifact coordinator.
             ServiceProvider backupProvider =
                 environment.CreateServiceProvider();
-
-            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
-                backupProvider,
-                cancellationToken);
 
             RecoverDocumentArtifactsHandler recoveryHandler =
                 recoveryProvider.GetRequiredService<
@@ -929,18 +915,11 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
                                     releaseBackupLease));
                     });
 
-            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
-                backupProvider,
-                cancellationToken);
-
             // Provider C performs an unrelated import through its own
             // production service graph and document-artifact coordinator.
             ServiceProvider importProvider =
                 environment.CreateServiceProvider();
 
-            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
-                importProvider,
-                cancellationToken);
 
             IVaultBackupService backupService =
                 backupProvider.GetRequiredService<
@@ -1199,18 +1178,10 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
                                     releaseBackupLeaseAcquisition));
                     });
 
-            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
-                backupProvider,
-                cancellationToken);
-
             // Provider C performs removal through an independent production
             // service graph and its own real document-artifact coordinator.
             ServiceProvider removalProvider =
                 environment.CreateServiceProvider();
-
-            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
-                removalProvider,
-                cancellationToken);
 
             IVaultBackupService backupService =
                 backupProvider.GetRequiredService<
@@ -1481,10 +1452,6 @@ public sealed class VaultBackupArtifactConcurrencyIntegrationTests
                                 return cancellingDocumentKeyService;
                             });
                     });
-
-            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
-                backupProvider,
-                testCancellationToken);
 
             // Resolve the decorated singleton explicitly. DI singleton
             // factories are lazy and may not have run during initialization.

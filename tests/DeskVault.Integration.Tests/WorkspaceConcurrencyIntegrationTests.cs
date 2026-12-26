@@ -19,6 +19,12 @@ namespace DeskVault.Integration.Tests;
 /// Verifies persistent workspace concurrency across independently composed
 /// application providers using the production encrypted SQLite database.
 /// </summary>
+/// <remarks>
+/// Each scenario initializes the encrypted vault through the first provider.
+/// The second provider remains independently composed and authenticated but
+/// reuses the initialized database, keeping the scenarios focused on workspace
+/// revision and stale-state concurrency rather than duplicate startup migrations.
+/// </remarks>
 public sealed class WorkspaceConcurrencyIntegrationTests
 {
     /// <summary>
@@ -45,10 +51,6 @@ public sealed class WorkspaceConcurrencyIntegrationTests
 
         ServiceProvider secondProvider =
             environment.CreateServiceProvider();
-
-        await EncryptedActiveVaultTestEnvironment.InitializeAsync(
-            secondProvider,
-            cancellationToken);
 
         Document firstDocument =
             await ImportDocumentAsync(
@@ -452,10 +454,6 @@ public sealed class WorkspaceConcurrencyIntegrationTests
 
         ServiceProvider secondProvider =
             environment.CreateServiceProvider();
-
-        await EncryptedActiveVaultTestEnvironment.InitializeAsync(
-            secondProvider,
-            cancellationToken);
 
         Workspace createdWorkspace =
             await CreatePersistentWorkspaceAsync(
