@@ -19,6 +19,12 @@ namespace DeskVault.Integration.Tests;
 /// Each test uses the real backup service and real document-artifact
 /// coordinator. A test-only coordinator decorator pauses after acquiring
 /// the production document lease and before the source artifact is opened.
+///
+/// Each scenario initializes the shared vault through the import provider.
+/// The independently composed backup provider reuses the initialized vault
+/// while retaining its own authenticated production service graph. These
+/// scenarios focus on source-artifact integrity and backup failure handling,
+/// not repeated database startup.
 /// </remarks>
 public sealed class VaultBackupSourceFailureIntegrationTests
 {
@@ -155,10 +161,6 @@ public sealed class VaultBackupSourceFailureIntegrationTests
                                     leaseAcquired,
                                     releaseLease));
                     });
-
-            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
-                backupProvider,
-                cancellationToken);
 
             IVaultBackupService backupService =
                 backupProvider.GetRequiredService<
@@ -349,10 +351,6 @@ public sealed class VaultBackupSourceFailureIntegrationTests
                                     leaseAcquired,
                                     releaseLease));
                     });
-
-            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
-                backupProvider,
-                cancellationToken);
 
             IVaultBackupService backupService =
                 backupProvider.GetRequiredService<

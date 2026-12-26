@@ -15,6 +15,12 @@ namespace DeskVault.Integration.Tests;
 /// Verifies document-artifact concurrency through independent production
 /// providers using the encrypted SQLite database and encrypted artifact path.
 /// </summary>
+/// <remarks>
+/// The import provider initializes the shared vault.
+/// The recovery provider reuses that initialized state while retaining
+/// an independent coordinator and authenticated session.
+/// The final verification provider is explicitly initialized to preserve fresh-provider reopening coverage.
+/// </remarks>
 public sealed class DocumentArtifactConcurrencyIntegrationTests
 {
     private static readonly TimeSpan OperationTimeout =
@@ -105,10 +111,6 @@ public sealed class DocumentArtifactConcurrencyIntegrationTests
                                             serviceProvider),
                                     recoveryWaitingForLease));
                     });
-
-            await EncryptedActiveVaultTestEnvironment.InitializeAsync(
-                recoveryProvider,
-                cancellationToken);
 
             ImportDocumentHandler importHandler =
                 importProvider.GetRequiredService<
