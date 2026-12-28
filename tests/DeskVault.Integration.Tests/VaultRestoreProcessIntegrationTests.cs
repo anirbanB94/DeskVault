@@ -13,6 +13,7 @@ using DeskVault.Tests.ProcessHosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using System.Diagnostics;
 using System.Security.Cryptography;
 
 namespace DeskVault.Integration.Tests;
@@ -21,27 +22,64 @@ namespace DeskVault.Integration.Tests;
 /// Verifies that startup recovery restores the previous authoritative vault
 /// after the restore-owning operating-system process terminates unexpectedly.
 /// </summary>
-public sealed class VaultRestoreProcessIntegrationTests
+public sealed class VaultRestoreProcessIntegrationTests :
+    IClassFixture<RestoreProcessSeedFixture>
 {
+    /// <summary>
+    /// Provides the immutable production seed shared by restore scenarios.
+    /// </summary>
+    private readonly RestoreProcessSeedFixture _seedFixture;
+
+    /// <summary>
+    /// Initializes the test class with its class-scoped immutable seed.
+    /// </summary>
+    /// <param name="seedFixture">The production-generated immutable seed.</param>
+    public VaultRestoreProcessIntegrationTests(
+        RestoreProcessSeedFixture seedFixture)
+    {
+        ArgumentNullException.ThrowIfNull(seedFixture);
+        _seedFixture = seedFixture;
+    }
+
+    /// <summary>
+    /// Defines the filename used for the original document in the process-restore seed.
+    /// </summary>
     private const string OriginalDocumentFileName =
         "process-restore-original.txt";
 
+    /// <summary>
+    /// Defines the content of the original document included in the requested backup.
+    /// </summary>
     private const string OriginalDocumentContent =
         "Original document content before process-interrupted restore.";
 
+    /// <summary>
+    /// Defines the filename used for the later document excluded from the requested backup.
+    /// </summary>
     private const string LaterDocumentFileName =
         "process-restore-later.txt";
 
+    /// <summary>
+    /// Defines the content of the later document imported after backup creation.
+    /// </summary>
     private const string LaterDocumentContent =
         "Document added after the requested backup was created.";
 
-
+    /// <summary>
+    /// Defines the maximum time allowed for a child process to report readiness.
+    /// </summary>
     private static readonly TimeSpan ProcessReadinessTimeout =
         TimeSpan.FromSeconds(20);
 
+    /// <summary>
+    /// Defines the maximum time allowed for production startup recovery to complete.
+    /// </summary>
     private static readonly TimeSpan RecoveryTimeout =
         TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// Defines the maximum time allowed for child-process shutdown and output draining.
+    /// </summary>
     private static readonly TimeSpan ProcessCleanupTimeout =
         TimeSpan.FromSeconds(5);
 
@@ -57,32 +95,23 @@ public sealed class VaultRestoreProcessIntegrationTests
             TestContext.Current.CancellationToken;
 
         await using var fixture =
-            new RestoreProcessTestFixture();
+            new RestoreProcessTestFixture(_seedFixture);
 
         Guid originalDocumentId =
-            await fixture.ImportDocumentAsync(
-                OriginalDocumentFileName,
-                OriginalDocumentContent,
-                cancellationToken);
+            fixture.OriginalDocumentId;
 
         CreatedVaultBackup requestedBackup =
-            await fixture.CreateBackupAsync(
-                cancellationToken);
+            fixture.SeededBackup;
 
         Guid laterDocumentId =
-            await fixture.ImportDocumentAsync(
-                LaterDocumentFileName,
-                LaterDocumentContent,
-                cancellationToken);
+            fixture.LaterDocumentId;
 
         Guid[] expectedPreviousDocumentIds =
-            await fixture.ReadCanonicalDocumentIdsAsync(
-                cancellationToken);
+            fixture.ExpectedPreviousDocumentIds;
 
         Assert.Equal(
             new[] { originalDocumentId, laterDocumentId }.OrderBy(id => id),
             expectedPreviousDocumentIds);
-
 
         ProcessHostClient? restoreProcess = null;
 
@@ -90,10 +119,10 @@ public sealed class VaultRestoreProcessIntegrationTests
         {
             // Act 1: start a separate process using the production restore service.
             restoreProcess =
-                StartRestoreProcess(
+                fixture.RegisterProcess(StartRestoreProcess(
                     fixture.RootDirectory,
                     requestedBackup.BackupDirectoryPath,
-                    requestedBackup.BackupId);
+                    requestedBackup.BackupId));
 
             await restoreProcess.WaitForReadyAsync(
                 ProcessReadinessTimeout,
@@ -223,27 +252,19 @@ public sealed class VaultRestoreProcessIntegrationTests
             TestContext.Current.CancellationToken;
 
         await using var fixture =
-            new RestoreProcessTestFixture();
+            new RestoreProcessTestFixture(_seedFixture);
 
         Guid originalDocumentId =
-            await fixture.ImportDocumentAsync(
-                OriginalDocumentFileName,
-                OriginalDocumentContent,
-                cancellationToken);
+            fixture.OriginalDocumentId;
 
         CreatedVaultBackup requestedBackup =
-            await fixture.CreateBackupAsync(
-                cancellationToken);
+            fixture.SeededBackup;
 
         Guid laterDocumentId =
-            await fixture.ImportDocumentAsync(
-                LaterDocumentFileName,
-                LaterDocumentContent,
-                cancellationToken);
+            fixture.LaterDocumentId;
 
         Guid[] expectedPreviousDocumentIds =
-            await fixture.ReadCanonicalDocumentIdsAsync(
-                cancellationToken);
+            fixture.ExpectedPreviousDocumentIds;
 
         Assert.Equal(
             new[] { originalDocumentId, laterDocumentId }.OrderBy(id => id),
@@ -258,11 +279,11 @@ public sealed class VaultRestoreProcessIntegrationTests
             // after the canonical database has been atomically promoted and
             // before the DatabasePromoted journal phase is published.
             restoreProcess =
-                StartRestoreProcessAtCheckpoint(
+                fixture.RegisterProcess(StartRestoreProcessAtCheckpoint(
                     fixture.RootDirectory,
                     requestedBackup.BackupDirectoryPath,
                     requestedBackup.BackupId,
-                    "DatabasePromotionCompletedBeforeJournalAdvance");
+                    "DatabasePromotionCompletedBeforeJournalAdvance"));
 
             await restoreProcess.WaitForReadyAsync(
                 ProcessReadinessTimeout,
@@ -300,8 +321,8 @@ public sealed class VaultRestoreProcessIntegrationTests
             // startup admission. Its READY signal is emitted only after
             // IVaultActiveUseAdmissionService.AcquireAsync has returned.
             recoveryProcess =
-                StartStartupRecoveryProcess(
-                    fixture.RootDirectory);
+                fixture.RegisterProcess(StartStartupRecoveryProcess(
+                    fixture.RootDirectory));
 
             await recoveryProcess.WaitForReadyAsync(
                 RecoveryTimeout,
@@ -388,6 +409,7 @@ public sealed class VaultRestoreProcessIntegrationTests
     /// Verifies that terminal cleanup resumes in a fresh process after the
     /// restore-owning process terminates at plan publication or after a deletion.
     /// </summary>
+    /// <param name="checkpointKind">The terminal-cleanup checkpoint selected for the process interruption.</param>
     [Theory]
     [InlineData("TerminalCleanupPlanPublished")]
     [InlineData("CleanupEntryDeleted")]
@@ -398,23 +420,16 @@ public sealed class VaultRestoreProcessIntegrationTests
             TestContext.Current.CancellationToken;
 
         await using var fixture =
-            new RestoreProcessTestFixture();
+            new RestoreProcessTestFixture(_seedFixture);
 
         Guid originalDocumentId =
-            await fixture.ImportDocumentAsync(
-                OriginalDocumentFileName,
-                OriginalDocumentContent,
-                cancellationToken);
+            fixture.OriginalDocumentId;
 
         CreatedVaultBackup requestedBackup =
-            await fixture.CreateBackupAsync(
-                cancellationToken);
+            fixture.SeededBackup;
 
         Guid laterDocumentId =
-            await fixture.ImportDocumentAsync(
-                LaterDocumentFileName,
-                LaterDocumentContent,
-                cancellationToken);
+            fixture.LaterDocumentId;
 
         ProcessHostClient? interruptedProcess = null;
         ProcessHostClient? recoveryProcess = null;
@@ -422,11 +437,11 @@ public sealed class VaultRestoreProcessIntegrationTests
         try
         {
             interruptedProcess =
-                StartRestoreProcessAtCheckpoint(
+                fixture.RegisterProcess(StartRestoreProcessAtCheckpoint(
                     fixture.RootDirectory,
                     requestedBackup.BackupDirectoryPath,
                     requestedBackup.BackupId,
-                    checkpointKind);
+                    checkpointKind));
 
             await interruptedProcess.WaitForReadyAsync(
                 ProcessReadinessTimeout,
@@ -492,8 +507,8 @@ public sealed class VaultRestoreProcessIntegrationTests
 
             // A distinct process must finish cleanup before receiving admission.
             recoveryProcess =
-                StartStartupRecoveryProcess(
-                    fixture.RootDirectory);
+                fixture.RegisterProcess(StartStartupRecoveryProcess(
+                    fixture.RootDirectory));
 
             await recoveryProcess.WaitForReadyAsync(
                 RecoveryTimeout,
@@ -610,9 +625,9 @@ public sealed class VaultRestoreProcessIntegrationTests
             // Pause the contender after it detects the interrupted preparation
             // and releases its initial shared lease, but before exclusive recovery.
             contenderProcess =
-                StartStartupRecoveryProcessAtCheckpoint(
+                fixture.RegisterProcess(StartStartupRecoveryProcessAtCheckpoint(
                     fixture.RootDirectory,
-                    "StartupRecoveryDetectedBeforeExclusiveAcquisition");
+                    "StartupRecoveryDetectedBeforeExclusiveAcquisition"));
 
             await contenderProcess.WaitForReadyAsync(
                 ProcessReadinessTimeout,
@@ -628,8 +643,8 @@ public sealed class VaultRestoreProcessIntegrationTests
             // The winner performs production recovery, then retains shared
             // admission while waiting for an explicit parent-process release.
             recoveryWinnerProcess =
-                StartStartupRecoveryProcess(
-                    fixture.RootDirectory);
+                fixture.RegisterProcess(StartStartupRecoveryProcess(
+                    fixture.RootDirectory));
 
             await recoveryWinnerProcess.WaitForReadyAsync(
                 RecoveryTimeout,
@@ -721,6 +736,7 @@ public sealed class VaultRestoreProcessIntegrationTests
     /// Verifies that interrupted preparation cleanup resumes in a fresh process
     /// after plan publication or after an individual planned entry is deleted.
     /// </summary>
+    /// <param name="checkpointKind">The preparation-cleanup checkpoint selected for the process interruption.</param>
     [Theory]
     [InlineData("PreparationCleanupPlanPublished")]
     [InlineData("CleanupEntryDeleted")]
@@ -766,9 +782,9 @@ public sealed class VaultRestoreProcessIntegrationTests
         try
         {
             interruptedProcess =
-                StartStartupRecoveryProcessAtCheckpoint(
+                fixture.RegisterProcess(StartStartupRecoveryProcessAtCheckpoint(
                     fixture.RootDirectory,
-                    checkpointKind);
+                    checkpointKind));
 
             await interruptedProcess.WaitForReadyAsync(
                 ProcessReadinessTimeout,
@@ -814,8 +830,8 @@ public sealed class VaultRestoreProcessIntegrationTests
             // A new process must reuse the durable plan, skip entries already
             // removed, finish cleanup and only then return shared admission.
             recoveryProcess =
-                StartStartupRecoveryProcess(
-                    fixture.RootDirectory);
+                fixture.RegisterProcess(StartStartupRecoveryProcess(
+                    fixture.RootDirectory));
 
             await recoveryProcess.WaitForReadyAsync(
                 RecoveryTimeout,
@@ -912,37 +928,26 @@ public sealed class VaultRestoreProcessIntegrationTests
             TestContext.Current.CancellationToken;
 
         await using var fixture =
-            new RestoreProcessTestFixture();
+            new RestoreProcessTestFixture(_seedFixture);
 
         Guid originalDocumentId =
-            await fixture.ImportDocumentAsync(
-                OriginalDocumentFileName,
-                OriginalDocumentContent,
-                cancellationToken);
+            fixture.OriginalDocumentId;
 
         CreatedVaultBackup requestedBackup =
-            await fixture.CreateBackupAsync(
-                cancellationToken);
+            fixture.SeededBackup;
 
         Guid laterDocumentId =
-            await fixture.ImportDocumentAsync(
-                LaterDocumentFileName,
-                LaterDocumentContent,
-                cancellationToken);
+            fixture.LaterDocumentId;
 
         Guid[] expectedDocumentIds =
-            await fixture.ReadCanonicalDocumentIdsAsync(
-                cancellationToken);
+            fixture.ExpectedPreviousDocumentIds;
 
         Assert.Equal(
             new[] { originalDocumentId, laterDocumentId }.OrderBy(id => id),
             expectedDocumentIds);
 
         CanonicalVaultFingerprintSnapshot expectedCanonicalArtifacts =
-            await CaptureCanonicalVaultFingerprintSnapshotAsync(
-                fixture,
-                expectedDocumentIds,
-                cancellationToken);
+            fixture.ExpectedPreviousArtifacts;
 
         VaultRestoreJournalStore journalStore =
             fixture.Services.GetRequiredService<VaultRestoreJournalStore>();
@@ -953,11 +958,11 @@ public sealed class VaultRestoreProcessIntegrationTests
         try
         {
             interruptedProcess =
-                StartRestoreProcessAtCheckpoint(
+                fixture.RegisterProcess(StartRestoreProcessAtCheckpoint(
                     fixture.RootDirectory,
                     requestedBackup.BackupDirectoryPath,
                     requestedBackup.BackupId,
-                    "CandidateOwnershipTemporaryFileCreated");
+                    "CandidateOwnershipTemporaryFileCreated"));
 
             await interruptedProcess.WaitForReadyAsync(
                 ProcessReadinessTimeout,
@@ -1032,8 +1037,8 @@ public sealed class VaultRestoreProcessIntegrationTests
             // preparation intent, validate the exact temporary-marker-only
             // state, remove it, and only then acquire shared admission.
             recoveryProcess =
-                StartStartupRecoveryProcess(
-                    fixture.RootDirectory);
+                fixture.RegisterProcess(StartStartupRecoveryProcess(
+                    fixture.RootDirectory));
 
             await recoveryProcess.WaitForReadyAsync(
                 RecoveryTimeout,
@@ -1132,6 +1137,7 @@ public sealed class VaultRestoreProcessIntegrationTests
     /// Verifies that startup recovery restores the previous vault after the
     /// restore-owning process terminates at an individual promotion boundary.
     /// </summary>
+    /// <param name="checkpointKind">The promotion checkpoint selected for the process interruption.</param>
     [Theory]
     [InlineData("PreviousDocumentsMovedBeforeJournalAdvance")]
     [InlineData("RequestedDocumentsInstalledBeforeJournalAdvance")]
@@ -1149,6 +1155,7 @@ public sealed class VaultRestoreProcessIntegrationTests
     /// Verifies that startup recovery resumes production rollback after the
     /// restore-owning process terminates at an individual rollback boundary.
     /// </summary>
+    /// <param name="checkpointKind">The rollback checkpoint selected for the process interruption.</param>
     [Theory]
     [InlineData("DatabaseRollbackCompletedBeforeJournalAdvance")]
     [InlineData("DocumentEncryptionKeyRestoredBeforeJournalAdvance")]
@@ -1164,10 +1171,11 @@ public sealed class VaultRestoreProcessIntegrationTests
     }
 
     /// <summary>
-    /// Terminates the restore-owning process immediately after each durable
-    /// promotion, verification, commit, rollback and rollback-verification
-    /// journal phase has been published.
+    /// Verifies that process interruption after each durable journal-phase
+    /// publication is reconciled before startup recovery grants shared admission.
     /// </summary>
+    /// <param name="forcePostPromotionVerificationFailure">Whether the scenario injects the post-promotion verification failure that enters rollback.</param>
+    /// <param name="journalPhase">The durable journal phase at which the child process is terminated.</param>
     [Theory]
     [InlineData(false, "Prepared")]
     [InlineData(false, "PromotionStarted")]
@@ -1217,27 +1225,19 @@ public sealed class VaultRestoreProcessIntegrationTests
             TestContext.Current.CancellationToken;
 
         await using var fixture =
-            new RestoreProcessTestFixture();
+            new RestoreProcessTestFixture(_seedFixture);
 
         Guid originalDocumentId =
-            await fixture.ImportDocumentAsync(
-                OriginalDocumentFileName,
-                OriginalDocumentContent,
-                cancellationToken);
+            fixture.OriginalDocumentId;
 
         CreatedVaultBackup requestedBackup =
-            await fixture.CreateBackupAsync(
-                cancellationToken);
+            fixture.SeededBackup;
 
         Guid laterDocumentId =
-            await fixture.ImportDocumentAsync(
-                LaterDocumentFileName,
-                LaterDocumentContent,
-                cancellationToken);
+            fixture.LaterDocumentId;
 
         Guid[] expectedPreviousDocumentIds =
-            await fixture.ReadCanonicalDocumentIdsAsync(
-                cancellationToken);
+            fixture.ExpectedPreviousDocumentIds;
 
         Assert.Equal(
             new[] { originalDocumentId, laterDocumentId }.OrderBy(id => id),
@@ -1249,13 +1249,13 @@ public sealed class VaultRestoreProcessIntegrationTests
         try
         {
             interruptedProcess =
-                StartRestoreProcessAtRollbackCheckpoint(
+                fixture.RegisterProcess(StartRestoreProcessAtRollbackCheckpoint(
                     fixture.RootDirectory,
                     requestedBackup.BackupDirectoryPath,
                     requestedBackup.BackupId,
                     "JournalPhasePublished",
                     targetJournalPhase: "RecoveryRequired",
-                    failCheckpointKind: "DatabaseRollbackCompletedBeforeJournalAdvance");
+                    failCheckpointKind: "DatabaseRollbackCompletedBeforeJournalAdvance"));
 
             await interruptedProcess.WaitForReadyAsync(
                 ProcessReadinessTimeout,
@@ -1285,8 +1285,8 @@ public sealed class VaultRestoreProcessIntegrationTests
             // withhold shared admission until rollback and terminal cleanup
             // have completed.
             freshStartupProcess =
-                StartStartupRecoveryProcess(
-                    fixture.RootDirectory);
+                fixture.RegisterProcess(StartStartupRecoveryProcess(
+                    fixture.RootDirectory));
 
             // READY is emitted only after production startup recovery has
             // completed and returned the shared active-use admission lease.
@@ -1358,10 +1358,11 @@ public sealed class VaultRestoreProcessIntegrationTests
     /// startup-recovery process restores the previous candidate before admission.
     /// </summary>
     /// <param name="checkpointKind">The exact typed restore checkpoint.</param>
-    /// <param name="forcePostPromotionVerificationFailure">
-    /// Whether the process host must inject a failure to enter production rollback.
-    /// </param>
-    private static async Task AssertInterruptedRestoreRecoversPreviousVaultAsync(
+    /// <param name="forcePostPromotionVerificationFailure">Whether the process host must inject a failure to enter production rollback.</param>
+    /// <param name="targetJournalPhase">The optional durable journal phase at which the child process pauses.</param>
+    /// <param name="failCheckpointKind">The optional checkpoint at which the process host injects a failure.</param>
+    /// <returns>A task representing completion of the interruption and recovery scenario.</returns>
+    private async Task AssertInterruptedRestoreRecoversPreviousVaultAsync(
         string checkpointKind,
         bool forcePostPromotionVerificationFailure,
         string? targetJournalPhase = null,
@@ -1373,37 +1374,26 @@ public sealed class VaultRestoreProcessIntegrationTests
             TestContext.Current.CancellationToken;
 
         await using var fixture =
-            new RestoreProcessTestFixture();
+            new RestoreProcessTestFixture(_seedFixture);
 
         Guid originalDocumentId =
-            await fixture.ImportDocumentAsync(
-                OriginalDocumentFileName,
-                OriginalDocumentContent,
-                cancellationToken);
+            fixture.OriginalDocumentId;
 
         CreatedVaultBackup requestedBackup =
-            await fixture.CreateBackupAsync(
-                cancellationToken);
+            fixture.SeededBackup;
 
         Guid laterDocumentId =
-            await fixture.ImportDocumentAsync(
-                LaterDocumentFileName,
-                LaterDocumentContent,
-                cancellationToken);
+            fixture.LaterDocumentId;
 
         Guid[] expectedPreviousDocumentIds =
-            await fixture.ReadCanonicalDocumentIdsAsync(
-                cancellationToken);
+            fixture.ExpectedPreviousDocumentIds;
 
         Assert.Equal(
             new[] { originalDocumentId, laterDocumentId }.OrderBy(id => id),
             expectedPreviousDocumentIds);
 
         CanonicalVaultFingerprintSnapshot expectedPreviousArtifacts =
-            await CaptureCanonicalVaultFingerprintSnapshotAsync(
-                fixture,
-                expectedPreviousDocumentIds,
-                cancellationToken);
+            fixture.ExpectedPreviousArtifacts;
 
         ProcessHostClient? interruptedProcess = null;
         ProcessHostClient? recoveryProcess = null;
@@ -1412,20 +1402,20 @@ public sealed class VaultRestoreProcessIntegrationTests
         {
             interruptedProcess =
                 forcePostPromotionVerificationFailure
-                    ? StartRestoreProcessAtRollbackCheckpoint(
+                    ? fixture.RegisterProcess(StartRestoreProcessAtRollbackCheckpoint(
                         fixture.RootDirectory,
                         requestedBackup.BackupDirectoryPath,
                         requestedBackup.BackupId,
                         checkpointKind,
                         targetJournalPhase,
-                        failCheckpointKind)
-                    : StartRestoreProcessAtCheckpoint(
+                        failCheckpointKind))
+                    : fixture.RegisterProcess(StartRestoreProcessAtCheckpoint(
                         fixture.RootDirectory,
                         requestedBackup.BackupDirectoryPath,
                         requestedBackup.BackupId,
                         checkpointKind,
                         targetJournalPhase,
-                        failCheckpointKind);
+                        failCheckpointKind));
 
             await interruptedProcess.WaitForReadyAsync(
                 ProcessReadinessTimeout,
@@ -1500,8 +1490,8 @@ public sealed class VaultRestoreProcessIntegrationTests
             // A distinct process must finish startup recovery before receiving
             // normal shared active-vault admission.
             recoveryProcess =
-                StartStartupRecoveryProcess(
-                    fixture.RootDirectory);
+                fixture.RegisterProcess(StartStartupRecoveryProcess(
+                    fixture.RootDirectory));
 
             await recoveryProcess.WaitForReadyAsync(
                 RecoveryTimeout,
@@ -1628,60 +1618,6 @@ public sealed class VaultRestoreProcessIntegrationTests
     }
 
     /// <summary>
-    /// Captures fingerprints for the canonical database, protected key files
-    /// and encrypted document artifacts before an interrupted restore begins.
-    /// </summary>
-    /// <param name="fixture">The isolated production vault fixture.</param>
-    /// <param name="documentIds">The complete expected previous document inventory.</param>
-    /// <param name="cancellationToken">The operation cancellation token.</param>
-    /// <returns>A snapshot containing hashes only, never key or document contents.</returns>
-    private static async Task<CanonicalVaultFingerprintSnapshot>
-        CaptureCanonicalVaultFingerprintSnapshotAsync(
-            RestoreProcessTestFixture fixture,
-            IReadOnlyCollection<Guid> documentIds,
-            CancellationToken cancellationToken)
-    {
-        string databaseSha256 =
-            await VaultRestoreDatabaseFingerprint.ComputeSha256Async(
-                fixture.DataPaths.DatabasePath,
-                cancellationToken);
-
-        string documentKeySha256 =
-            await ComputeFileSha256Async(
-                Path.Combine(
-                    fixture.DataPaths.SecurityDirectory,
-                    "master.key"),
-                cancellationToken);
-
-        string databaseKeySha256 =
-            await ComputeFileSha256Async(
-                Path.Combine(
-                    fixture.DataPaths.SecurityDirectory,
-                    "database.key"),
-                cancellationToken);
-
-        var documentArtifactFingerprints =
-            new Dictionary<Guid, string>();
-
-        foreach (Guid documentId in documentIds)
-        {
-            documentArtifactFingerprints.Add(
-                documentId,
-                await ComputeFileSha256Async(
-                    GetCanonicalDocumentArtifactPath(
-                        fixture.DataPaths,
-                        documentId),
-                    cancellationToken));
-        }
-
-        return new CanonicalVaultFingerprintSnapshot(
-            databaseSha256,
-            documentKeySha256,
-            databaseKeySha256,
-            documentArtifactFingerprints);
-    }
-
-    /// <summary>
     /// Verifies that rollback restored the original protected key artifacts
     /// and encrypted document files byte-for-byte.
     /// </summary>
@@ -1784,6 +1720,8 @@ public sealed class VaultRestoreProcessIntegrationTests
     /// <param name="backupDirectory">The requested backup directory.</param>
     /// <param name="requestedBackupId">The requested backup identity.</param>
     /// <param name="checkpointKind">The exact typed rollback checkpoint.</param>
+    /// <param name="targetJournalPhase">The optional durable journal phase at which the child process pauses.</param>
+    /// <param name="failCheckpointKind">The optional checkpoint at which the process host injects a failure.</param>
     /// <returns>The started process-host client.</returns>
     private static ProcessHostClient StartRestoreProcessAtRollbackCheckpoint(
         string vaultRoot,
@@ -1814,6 +1752,8 @@ public sealed class VaultRestoreProcessIntegrationTests
     /// <param name="backupDirectory">The validated requested backup directory.</param>
     /// <param name="requestedBackupId">The requested backup identity.</param>
     /// <param name="checkpointKind">The exact typed checkpoint enum name.</param>
+    /// <param name="targetJournalPhase">The optional durable journal phase at which the child process pauses.</param>
+    /// <param name="failCheckpointKind">The optional checkpoint at which the process host injects a failure.</param>
     /// <returns>The started process-host client.</returns>
     private static ProcessHostClient StartRestoreProcessAtCheckpoint(
         string vaultRoot,
@@ -1838,14 +1778,11 @@ public sealed class VaultRestoreProcessIntegrationTests
     }
 
     /// <summary>
-    /// Starts a fresh process that performs production startup recovery and
-    /// holds shared admission until the parent requests graceful release.
-    /// </summary>
-    /// <param name="vaultRoot">The isolated vault root.</param>
-    /// <returns>The started process-host client.</returns>
-    /// <summary>
     /// Starts production startup recovery and pauses at a selected cleanup checkpoint.
     /// </summary>
+    /// <param name="vaultRoot">The isolated vault root.</param>
+    /// <param name="checkpointKind">The exact cleanup checkpoint selected for the child process.</param>
+    /// <returns>The started process-host client.</returns>
     private static ProcessHostClient StartStartupRecoveryProcessAtCheckpoint(
         string vaultRoot,
         string checkpointKind)
@@ -1860,6 +1797,12 @@ public sealed class VaultRestoreProcessIntegrationTests
             checkpointKind);
     }
 
+    /// <summary>
+    /// Starts a fresh process that performs production startup recovery and
+    /// holds shared admission until the parent requests graceful release.
+    /// </summary>
+    /// <param name="vaultRoot">The isolated vault root.</param>
+    /// <returns>The started process-host client.</returns>
     private static ProcessHostClient StartStartupRecoveryProcess(
         string vaultRoot)
     {
@@ -1874,6 +1817,10 @@ public sealed class VaultRestoreProcessIntegrationTests
     /// Starts the production restore process and pauses at post-promotion
     /// verification using the shared standard-stream protocol.
     /// </summary>
+    /// <param name="vaultRoot">The isolated vault root.</param>
+    /// <param name="backupDirectory">The requested production-created backup directory.</param>
+    /// <param name="requestedBackupId">The requested backup identity.</param>
+    /// <returns>The started process-host client.</returns>
     private static ProcessHostClient StartRestoreProcess(
         string vaultRoot,
         string backupDirectory,
@@ -1891,6 +1838,7 @@ public sealed class VaultRestoreProcessIntegrationTests
     /// <summary>
     /// Resolves the process-host assembly built for the integration-test configuration.
     /// </summary>
+    /// <returns>The absolute path to the process-host assembly.</returns>
     private static string ResolveProcessHostAssemblyPath()
     {
         var outputDirectory =
@@ -1935,12 +1883,14 @@ public sealed class VaultRestoreProcessIntegrationTests
     /// Immediately terminates the restore process tree so cleanup cannot
     /// release the post-promotion pause and allow the interrupted restore to finish.
     /// </summary>
+    /// <param name="processHostClient">The process-host client that owns the child process.</param>
+    /// <returns>A task that completes after the child process has exited.</returns>
     private static async Task TerminateProcessAsync(
         ProcessHostClient processHostClient)
     {
         ArgumentNullException.ThrowIfNull(processHostClient);
 
-        System.Diagnostics.Process process =
+        Process process =
             processHostClient.Process;
 
         if (process.HasExited)
@@ -1963,8 +1913,12 @@ public sealed class VaultRestoreProcessIntegrationTests
     }
 
     /// <summary>
-    /// Resolves the canonical GUID D-format encrypted document artifact path.
+    /// Determines whether a terminal cleanup entry still exists beneath its
+    /// resolved cleanup root.
     /// </summary>
+    /// <param name="entry">The terminal cleanup entry to inspect.</param>
+    /// <param name="paths">The canonical paths owned by the restore operation.</param>
+    /// <returns>True when the cleanup entry still identifies an existing file or directory.</returns>
     private static bool IsTerminalCleanupEntryPresent(
         VaultRestoreTerminalCleanupEntry entry,
         VaultRestoreOperationPaths paths)
@@ -1990,6 +1944,13 @@ public sealed class VaultRestoreProcessIntegrationTests
         return File.Exists(fullPath) || Directory.Exists(fullPath);
     }
 
+    /// <summary>
+    /// Determines whether a preparation cleanup entry still exists beneath
+    /// its resolved cleanup root.
+    /// </summary>
+    /// <param name="entry">The preparation cleanup entry to inspect.</param>
+    /// <param name="paths">The canonical paths owned by the restore operation.</param>
+    /// <returns>True when the cleanup entry still identifies an existing file or directory.</returns>
     private static bool IsPreparationCleanupEntryPresent(
         VaultRestorePreparationCleanupEntry entry,
         VaultRestoreOperationPaths paths)
@@ -2015,6 +1976,10 @@ public sealed class VaultRestoreProcessIntegrationTests
         return File.Exists(fullPath) || Directory.Exists(fullPath);
     }
 
+    /// <summary>
+    /// Verifies that a cleanup directory is absent or contains no filesystem entries.
+    /// </summary>
+    /// <param name="directoryPath">The cleanup directory to verify.</param>
     private static void AssertDirectoryEmptyOrMissing(
         string directoryPath)
     {
@@ -2028,6 +1993,12 @@ public sealed class VaultRestoreProcessIntegrationTests
             Directory.EnumerateFileSystemEntries(directoryPath));
     }
 
+    /// <summary>
+    /// Resolves the canonical GUID D-format encrypted document artifact path.
+    /// </summary>
+    /// <param name="dataPaths">The canonical paths of the isolated vault.</param>
+    /// <param name="documentId">The document identity.</param>
+    /// <returns>The absolute path to the canonical encrypted document artifact.</returns>
     private static string GetCanonicalDocumentArtifactPath(
         DeskVaultDataPaths dataPaths,
         Guid documentId)
@@ -2040,6 +2011,9 @@ public sealed class VaultRestoreProcessIntegrationTests
     /// <summary>
     /// Resolves the candidate GUID N-format encrypted document artifact path.
     /// </summary>
+    /// <param name="dataPaths">The canonical paths of the isolated vault.</param>
+    /// <param name="documentId">The document identity.</param>
+    /// <returns>The absolute path to the candidate encrypted document artifact.</returns>
     private static string GetCandidateDocumentArtifactPath(
         DeskVaultDataPaths dataPaths,
         Guid documentId)
@@ -2054,19 +2028,37 @@ public sealed class VaultRestoreProcessIntegrationTests
     /// </summary>
     private sealed class RestoreProcessTestFixture : IAsyncDisposable
     {
+        /// <summary>
+        /// Owns the isolated vault, backup, source files and child-process
+        /// cleanup lifecycle for one test.
+        /// </summary>
+        private readonly TemporaryTestWorkspace _workspace;
+        /// <summary>
+        /// Owns the production Application and Infrastructure services for one test.
+        /// </summary>
         private readonly ServiceProvider _serviceProvider;
+        /// <summary>
+        /// Tracks whether the independent test vault has completed production
+        /// database initialization.
+        /// </summary>
         private bool _canonicalVaultInitialized;
 
         /// <summary>
-        /// Initializes the isolated vault and authenticated production services.
+        /// Creates an isolated production vault from the immutable seed or,
+        /// for preparation-only scenarios, creates an independently initialized vault.
         /// </summary>
-        public RestoreProcessTestFixture()
+        /// <param name="seedFixture">
+        /// The immutable production seed. Null selects independent preparation setup.
+        /// </param>
+        public RestoreProcessTestFixture(
+            RestoreProcessSeedFixture? seedFixture = null)
         {
+            _workspace =
+                TemporaryTestWorkspace.Create(
+                    nameof(VaultRestoreProcessIntegrationTests));
+
             TemporaryRoot =
-                Path.Combine(
-                    Path.GetTempPath(),
-                    nameof(VaultRestoreProcessIntegrationTests),
-                    Guid.NewGuid().ToString("N"));
+                _workspace.RootDirectory;
 
             RootDirectory =
                 Path.Combine(
@@ -2083,36 +2075,163 @@ public sealed class VaultRestoreProcessIntegrationTests
                     TemporaryRoot,
                     "Source");
 
-            Directory.CreateDirectory(RootDirectory);
-            Directory.CreateDirectory(BackupDestinationDirectory);
-            Directory.CreateDirectory(SourceDirectory);
+            ServiceProvider? servicesProvider = null!;
+            ServiceProviderDisposalPrerequisite? providerDisposalPrerequisite = null;
+            bool providerDisposalPrerequisiteRegistered = false;
 
-            DataPaths =
-                new DeskVaultDataPaths(
-                    RootDirectory);
+            try
+            {
+                Directory.CreateDirectory(BackupDestinationDirectory);
+                Directory.CreateDirectory(SourceDirectory);
 
-            var services =
-                new ServiceCollection();
+                if (seedFixture is null)
+                {
+                    Directory.CreateDirectory(RootDirectory);
+                }
+                else
+                {
+                    ArgumentException.ThrowIfNullOrWhiteSpace(
+                        seedFixture.SeedVaultDirectory);
 
-            services.AddLogging();
+                    ArgumentException.ThrowIfNullOrWhiteSpace(
+                        seedFixture.SeedBackupDirectory);
 
-            services.AddSingleton(DataPaths);
+                    ArgumentException.ThrowIfNullOrWhiteSpace(
+                        seedFixture.BackupDirectoryName);
 
-            services.AddSingleton(
-                new DocumentProcessingOptions());
+                    if (!string.Equals(
+                            Path.GetFileName(seedFixture.SeedBackupDirectory),
+                            seedFixture.BackupDirectoryName,
+                            StringComparison.Ordinal))
+                    {
+                        throw new InvalidOperationException(
+                            "The immutable seed backup directory name does not match its published path.");
+                    }
 
-            services.AddApplication();
+                    // Each test receives a separate copy of both the encrypted
+                    // canonical vault and its production-created backup.
+                    RestoreProcessSeedDirectoryCopier.CopyDirectory(
+                        seedFixture.SeedVaultDirectory,
+                        RootDirectory,
+                        _workspace);
 
-            services.AddInfrastructure(
-                new ConfigurationBuilder().Build());
+                    string copiedBackupDirectoryPath =
+                        Path.Combine(
+                            BackupDestinationDirectory,
+                            seedFixture.BackupDirectoryName);
 
-            _serviceProvider =
-                services.BuildServiceProvider(
-                    validateScopes: true);
+                    RestoreProcessSeedDirectoryCopier.CopyDirectory(
+                        seedFixture.SeedBackupDirectory,
+                        copiedBackupDirectoryPath,
+                        _workspace);
 
-            AuthenticateSession(
-                _serviceProvider.GetRequiredService<
-                    IApplicationSecuritySession>());
+                    SeededBackup =
+                        new CreatedVaultBackup(
+                            seedFixture.BackupId,
+                            copiedBackupDirectoryPath);
+
+                    OriginalDocumentId =
+                        seedFixture.OriginalDocumentId;
+
+                    LaterDocumentId =
+                        seedFixture.LaterDocumentId;
+
+                    ExpectedPreviousDocumentIds =
+                        [.. seedFixture.ExpectedPreviousDocumentIds];
+
+                    ExpectedPreviousArtifacts =
+                        seedFixture.ExpectedPreviousArtifacts;
+
+                    // The copied database has already been initialized through
+                    // the production service graph by the class-level fixture.
+                    _canonicalVaultInitialized = true;
+                }
+
+                DataPaths =
+                    new DeskVaultDataPaths(
+                        RootDirectory);
+
+                var services =
+                    new ServiceCollection();
+
+                services.AddLogging();
+
+                services.AddSingleton(DataPaths);
+
+                services.AddSingleton(
+                    new DocumentProcessingOptions());
+
+                services.AddApplication();
+
+                services.AddInfrastructure(
+                    new ConfigurationBuilder().Build());
+
+                ServiceProvider createdServicesProvider =
+                    services.BuildServiceProvider(
+                        validateScopes: true);
+
+                servicesProvider = createdServicesProvider;
+                _serviceProvider = createdServicesProvider;
+
+                // Register provider disposal before any child process can be
+                // registered. The guard caches both success and failure so a
+                // second no-op DisposeAsync cannot authorize workspace deletion.
+                providerDisposalPrerequisite =
+                    new ServiceProviderDisposalPrerequisite(
+                        createdServicesProvider.DisposeAsync);
+
+                _workspace.RegisterCleanupPrerequisite(
+                    providerDisposalPrerequisite.DisposeAsync);
+
+                providerDisposalPrerequisiteRegistered = true;
+
+                AuthenticateSession(
+                    createdServicesProvider.GetRequiredService<
+                        IApplicationSecuritySession>());
+            }
+            catch (Exception initializationException)
+            {
+                try
+                {
+                    // If provider cleanup could not be registered, complete its
+                    // single guarded disposal attempt before workspace cleanup.
+                    // When registered, the workspace executes it as its first
+                    // prerequisite before attempting child-process cleanup.
+                    if (servicesProvider is not null &&
+                        !providerDisposalPrerequisiteRegistered)
+                    {
+                        if (providerDisposalPrerequisite is not null)
+                        {
+                            providerDisposalPrerequisite.DisposeAsync()
+                                .GetAwaiter()
+                                .GetResult();
+                        }
+                        else
+                        {
+                            servicesProvider.DisposeAsync()
+                                .AsTask()
+                                .GetAwaiter()
+                                .GetResult();
+                        }
+                    }
+
+                    // The workspace deletes its contents only when every
+                    // registered provider and process prerequisite succeeds.
+                    _workspace.DisposeAsync()
+                        .AsTask()
+                        .GetAwaiter()
+                        .GetResult();
+                }
+                catch (Exception cleanupException)
+                {
+                    throw new AggregateException(
+                        "Restore-process test fixture initialization and cleanup both failed.",
+                        initializationException,
+                        cleanupException);
+                }
+
+                throw;
+            }
         }
 
         /// <summary>
@@ -2147,8 +2266,56 @@ public sealed class VaultRestoreProcessIntegrationTests
             _serviceProvider;
 
         /// <summary>
+        /// Gets the production-created backup copied into this test workspace.
+        /// </summary>
+        public CreatedVaultBackup SeededBackup { get; private set; } = null!;
+
+        /// <summary>
+        /// Gets the original document identity from the immutable seed.
+        /// </summary>
+        public Guid OriginalDocumentId { get; private set; }
+
+        /// <summary>
+        /// Gets the later document identity from the immutable seed.
+        /// </summary>
+        public Guid LaterDocumentId { get; private set; }
+
+        /// <summary>
+        /// Gets the canonical document inventory captured from the immutable seed.
+        /// </summary>
+        public Guid[] ExpectedPreviousDocumentIds { get; private set; } = [];
+
+        /// <summary>
+        /// Gets the database, protected-key and encrypted-document fingerprints
+        /// captured from the immutable seed.
+        /// </summary>
+        public CanonicalVaultFingerprintSnapshot ExpectedPreviousArtifacts { get; private set; } = null!;
+
+        /// <summary>
+        /// Registers a spawned process as a cleanup prerequisite of this workspace.
+        /// The workspace cannot be deleted until the process and its redirected
+        /// output streams have completed shutdown.
+        /// </summary>
+        /// <param name="processHostClient">The child process to register.</param>
+        /// <returns>The same registered process client.</returns>
+        public ProcessHostClient RegisterProcess(
+            ProcessHostClient processHostClient)
+        {
+            ArgumentNullException.ThrowIfNull(processHostClient);
+
+            processHostClient.RegisterWorkspaceCleanupPrerequisite(
+                _workspace);
+
+            return processHostClient;
+        }
+
+        /// <summary>
         /// Imports a document through the production Application handler.
         /// </summary>
+        /// <param name="fileName">The source document filename.</param>
+        /// <param name="content">The document content to import.</param>
+        /// <param name="cancellationToken">The operation cancellation token.</param>
+        /// <returns>The document identity returned by the production handler.</returns>
         public async Task<Guid> ImportDocumentAsync(
             string fileName,
             string content,
@@ -2194,6 +2361,8 @@ public sealed class VaultRestoreProcessIntegrationTests
         /// <summary>
         /// Creates a complete encrypted backup through the production backup service.
         /// </summary>
+        /// <param name="cancellationToken">The operation cancellation token.</param>
+        /// <returns>The identity and published directory of the completed backup.</returns>
         public async Task<CreatedVaultBackup> CreateBackupAsync(
             CancellationToken cancellationToken)
         {
@@ -2233,6 +2402,8 @@ public sealed class VaultRestoreProcessIntegrationTests
         /// Publishes a valid preparation intent and creates its reserved
         /// empty candidate and rollback directories to model interrupted preparation.
         /// </summary>
+        /// <param name="cancellationToken">The operation cancellation token.</param>
+        /// <returns>The published preparation intent and its resolved operation paths.</returns>
         public async Task<(
             VaultRestorePreparationIntent Intent,
             VaultRestoreOperationPaths Paths)> SeedInterruptedPreparationAsync(
@@ -2294,6 +2465,8 @@ public sealed class VaultRestoreProcessIntegrationTests
         /// <summary>
         /// Reads canonical document identities in deterministic order.
         /// </summary>
+        /// <param name="cancellationToken">The operation cancellation token.</param>
+        /// <returns>The canonical document identities in ascending order.</returns>
         public async Task<Guid[]> ReadCanonicalDocumentIdsAsync(
             CancellationToken cancellationToken)
         {
@@ -2316,21 +2489,19 @@ public sealed class VaultRestoreProcessIntegrationTests
         }
 
         /// <inheritdoc />
-        public async ValueTask DisposeAsync()
+        public ValueTask DisposeAsync()
         {
-            await _serviceProvider.DisposeAsync();
-
-            if (Directory.Exists(TemporaryRoot))
-            {
-                Directory.Delete(
-                    TemporaryRoot,
-                    recursive: true);
-            }
+            // The workspace owns the ordered cleanup sequence. Provider
+            // disposal was registered first during construction, followed by
+            // child-process shutdown and output-drain prerequisites.
+            return _workspace.DisposeAsync();
         }
 
         /// <summary>
         /// Initializes the canonical encrypted database exactly once.
         /// </summary>
+        /// <param name="cancellationToken">The operation cancellation token.</param>
+        /// <returns>A task representing completion of canonical database initialization.</returns>
         private async Task EnsureCanonicalVaultInitializedAsync(
             CancellationToken cancellationToken)
         {
@@ -2350,6 +2521,7 @@ public sealed class VaultRestoreProcessIntegrationTests
         /// <summary>
         /// Authenticates the isolated Application security session for production key access.
         /// </summary>
+        /// <param name="securitySession">The isolated Application security session.</param>
         private static void AuthenticateSession(
             IApplicationSecuritySession securitySession)
         {
@@ -2363,18 +2535,13 @@ public sealed class VaultRestoreProcessIntegrationTests
         }
     }
 
-    /// <summary>
-    /// Stores non-sensitive SHA-256 identities for the previous canonical vault.
-    /// </summary>
-    private sealed record CanonicalVaultFingerprintSnapshot(
-        string DatabaseSha256,
-        string DocumentEncryptionKeySha256,
-        string DatabaseEncryptionKeySha256,
-        IReadOnlyDictionary<Guid, string> DocumentArtifactSha256ById);
+
 
     /// <summary>
     /// Represents a successfully published backup and its identity.
     /// </summary>
+    /// <param name="BackupId">The identity assigned to the published backup.</param>
+    /// <param name="BackupDirectoryPath">The absolute path to the published backup directory.</param>
     private sealed record CreatedVaultBackup(
         Guid BackupId,
         string BackupDirectoryPath);
