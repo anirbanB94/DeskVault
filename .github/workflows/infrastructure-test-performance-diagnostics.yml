@@ -1,0 +1,1411 @@
+name: Infrastructure.Tests Performance Diagnostics
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: infrastructure-test-performance-diagnostics-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  infrastructure-tests:
+    name: Infrastructure.Tests Performance Diagnostics
+    runs-on: windows-2025
+    timeout-minutes: 45
+
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+      NUGET_XMLDOC_MODE: skip
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Prepare isolated result directories
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location -LiteralPath $env:GITHUB_WORKSPACE
+
+          $directories = @(
+              'artifacts/no-coverage-results',
+              'artifacts/coverage-results',
+              'diagnostics/Sanitized/no-coverage',
+              'diagnostics/Sanitized/coverage'
+          )
+
+          foreach ($directory in $directories) {
+              $fullPath = Join-Path $env:GITHUB_WORKSPACE $directory
+              New-Item -ItemType Directory -Path $fullPath -Force | Out-Null
+          }
+
+      - name: Restore Infrastructure.Tests
+        id: restore_project
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          Set-Location -LiteralPath $env:GITHUB_WORKSPACE
+
+          $project = 'tests/DeskVault.Infrastructure.Tests/DeskVault.Infrastructure.Tests.csproj'
+
+          if (-not (Test-Path -LiteralPath $project -PathType Leaf)) {
+              throw "Infrastructure.Tests project file was not found."
+          }
+
+          Write-Host 'Restoring DeskVault.Infrastructure.Tests and its project dependencies.'
+
+          $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+
+          & dotnet restore $project --verbosity minimal
+          $exitCode = $LASTEXITCODE
+
+          $stopwatch.Stop()
+          $elapsedSeconds = [Math]::Round($stopwatch.Elapsed.TotalSeconds, 3)
+
+          "elapsed_seconds=$elapsedSeconds" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          "exit_code=$exitCode" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          Write-Host "Restore elapsed seconds: $elapsedSeconds"
+          Write-Host "Restore exit code: $exitCode"
+
+          if ($exitCode -ne 0) {
+              exit $exitCode
+          }
+
+      - name: Build Infrastructure.Tests in Release
+        id: release_build
+        if: success()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          Set-Location -LiteralPath $env:GITHUB_WORKSPACE
+
+          $project = 'tests/DeskVault.Infrastructure.Tests/DeskVault.Infrastructure.Tests.csproj'
+
+          Write-Host 'Building DeskVault.Infrastructure.Tests in Release configuration.'
+
+          $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+
+          & dotnet build $project `
+              --configuration Release `
+              --no-restore `
+              --verbosity minimal
+
+          $exitCode = $LASTEXITCODE
+
+          $stopwatch.Stop()
+          $elapsedSeconds = [Math]::Round($stopwatch.Elapsed.TotalSeconds, 3)
+
+          "elapsed_seconds=$elapsedSeconds" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          "exit_code=$exitCode" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          Write-Host "Release build elapsed seconds: $elapsedSeconds"
+          Write-Host "Release build exit code: $exitCode"
+
+          if ($exitCode -ne 0) {
+              exit $exitCode
+          }
+
+      - name: Run Infrastructure.Tests without coverage
+        id: no_coverage
+        if: success()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          Set-Location -LiteralPath $env:GITHUB_WORKSPACE
+
+          $project = 'tests/DeskVault.Infrastructure.Tests/DeskVault.Infrastructure.Tests.csproj'
+          $resultsDirectory = Join-Path $env:GITHUB_WORKSPACE 'artifacts/no-coverage-results'
+
+          New-Item -ItemType Directory -Path $resultsDirectory -Force | Out-Null
+
+          Write-Host 'Running the complete Infrastructure.Tests project without coverage.'
+
+          $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+
+          & dotnet test $project `
+              --configuration Release `
+              --no-build `
+              --no-restore `
+              --verbosity minimal `
+              --logger 'trx;LogFileName=Infrastructure.Tests.trx' `
+              --results-directory $resultsDirectory *> $null
+
+          $exitCode = $LASTEXITCODE
+
+          $stopwatch.Stop()
+          $elapsedSeconds = [Math]::Round($stopwatch.Elapsed.TotalSeconds, 3)
+
+          "elapsed_seconds=$elapsedSeconds" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          "exit_code=$exitCode" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          Write-Host "No-coverage execution elapsed seconds: $elapsedSeconds"
+          Write-Host "No-coverage execution exit code: $exitCode"
+          if ($exitCode -ne 0) {
+              exit $exitCode
+          }
+
+      - name: Run Infrastructure.Tests with XPlat coverage
+        id: coverage
+        if: success()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          Set-Location -LiteralPath $env:GITHUB_WORKSPACE
+
+          $project = 'tests/DeskVault.Infrastructure.Tests/DeskVault.Infrastructure.Tests.csproj'
+          $resultsDirectory = Join-Path $env:GITHUB_WORKSPACE 'artifacts/coverage-results'
+
+          New-Item -ItemType Directory -Path $resultsDirectory -Force | Out-Null
+
+          Write-Host 'Running the complete Infrastructure.Tests project with XPlat Code Coverage.'
+
+          $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+
+          & dotnet test $project `
+              --configuration Release `
+              --no-build `
+              --no-restore `
+              --verbosity minimal `
+              --logger 'trx;LogFileName=Infrastructure.Tests.trx' `
+              --results-directory $resultsDirectory `
+              --collect 'XPlat Code Coverage' *> $null
+
+          $exitCode = $LASTEXITCODE
+
+          $stopwatch.Stop()
+          $elapsedSeconds = [Math]::Round($stopwatch.Elapsed.TotalSeconds, 3)
+
+          "elapsed_seconds=$elapsedSeconds" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          "exit_code=$exitCode" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          Write-Host "Coverage execution elapsed seconds: $elapsedSeconds"
+          Write-Host "Coverage execution exit code: $exitCode"
+          if ($exitCode -ne 0) {
+              exit $exitCode
+          }
+
+      - name: Sanitize TRX result files
+        id: sanitize_trx
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location -LiteralPath $env:GITHUB_WORKSPACE
+
+          function Set-AllowedAttributes {
+              param(
+                  [Parameter(Mandatory)]
+                  [System.Xml.XmlElement] $Element,
+
+                  [Parameter(Mandatory)]
+                  [AllowEmptyCollection()]
+                  [string[]] $AllowedNames
+              )
+
+              foreach ($attribute in @($Element.Attributes)) {
+                  if ($attribute.NamespaceURI -eq 'http://www.w3.org/2000/xmlns/') {
+                      continue
+                  }
+
+                  if ($attribute.LocalName -notin $AllowedNames) {
+                      [void]$Element.RemoveAttributeNode($attribute)
+                  }
+              }
+          }
+
+          function Remove-UnapprovedChildren {
+              param(
+                  [Parameter(Mandatory)]
+                  [System.Xml.XmlElement] $Parent,
+
+                  [Parameter(Mandatory)]
+                  [AllowEmptyCollection()]
+                  [string[]] $AllowedNames
+              )
+
+              foreach ($child in @($Parent.ChildNodes)) {
+                  if (
+                      $child.NodeType -ne [System.Xml.XmlNodeType]::Element -or
+                      $child.LocalName -notin $AllowedNames
+                  ) {
+                      [void]$Parent.RemoveChild($child)
+                  }
+              }
+          }
+
+          function Get-TestIdentity {
+              param(
+                  [AllowNull()]
+                  [string] $ClassName,
+
+                  [AllowNull()]
+                  [string] $MethodName,
+
+                  [AllowNull()]
+                  [string] $FallbackName
+              )
+
+              if ($null -eq $ClassName) {
+                  $ClassName = ''
+              }
+
+              if ($null -eq $MethodName) {
+                  $MethodName = ''
+              }
+
+              if ($null -eq $FallbackName) {
+                  $FallbackName = ''
+              }
+
+              $ClassName = $ClassName.Trim()
+              $MethodName = ($MethodName -replace '\s*\(.*$', '').Trim()
+
+              if (
+                  [string]::IsNullOrWhiteSpace($ClassName) -or
+                  [string]::IsNullOrWhiteSpace($MethodName)
+              ) {
+                  $fallback = ($FallbackName -replace '\s*\(.*$', '').Trim()
+                  $lastDot = $fallback.LastIndexOf('.')
+
+                  if ($lastDot -gt 0 -and $lastDot -lt ($fallback.Length - 1)) {
+                      if ([string]::IsNullOrWhiteSpace($ClassName)) {
+                          $ClassName = $fallback.Substring(0, $lastDot)
+                      }
+
+                      if ([string]::IsNullOrWhiteSpace($MethodName)) {
+                          $MethodName = $fallback.Substring($lastDot + 1)
+                      }
+                  }
+                  elseif ([string]::IsNullOrWhiteSpace($MethodName)) {
+                      $MethodName = $fallback
+                  }
+              }
+
+              if ([string]::IsNullOrWhiteSpace($ClassName)) {
+                  $ClassName = 'Unknown'
+              }
+
+              if ([string]::IsNullOrWhiteSpace($MethodName)) {
+                  $MethodName = 'Unknown'
+              }
+
+              return [pscustomobject]@{
+                  ClassName  = $ClassName
+                  MethodName = $MethodName
+                  TestName   = "$ClassName.$MethodName"
+              }
+          }
+
+          $sourceExecutions = @(
+              [pscustomobject]@{
+                  Name = 'no-coverage'
+                  Path = Join-Path $env:GITHUB_WORKSPACE 'artifacts/no-coverage-results'
+              },
+              [pscustomobject]@{
+                  Name = 'coverage'
+                  Path = Join-Path $env:GITHUB_WORKSPACE 'artifacts/coverage-results'
+              }
+          )
+
+          $sanitizedRoot = Join-Path $env:GITHUB_WORKSPACE 'diagnostics/Sanitized'
+          New-Item -ItemType Directory -Path $sanitizedRoot -Force | Out-Null
+
+          $sanitizedCount = 0
+          $sanitizationErrors = [System.Collections.Generic.List[string]]::new()
+
+          foreach ($execution in $sourceExecutions) {
+              $destinationDirectory = Join-Path $sanitizedRoot $execution.Name
+              New-Item -ItemType Directory -Path $destinationDirectory -Force | Out-Null
+
+              if (-not (Test-Path -LiteralPath $execution.Path -PathType Container)) {
+                  continue
+              }
+
+              $sourceFiles = @(
+                  Get-ChildItem -LiteralPath $execution.Path -Filter '*.trx' -File -Recurse
+              )
+
+              foreach ($sourceFile in $sourceFiles) {
+                  $destinationPath = Join-Path $destinationDirectory $sourceFile.Name
+                  $temporaryPath = "$destinationPath.tmp"
+
+                  try {
+                      $readerSettings = [System.Xml.XmlReaderSettings]::new()
+                      $readerSettings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+                      $readerSettings.XmlResolver = $null
+
+                      $reader = [System.Xml.XmlReader]::Create(
+                          $sourceFile.FullName,
+                          $readerSettings
+                      )
+
+                      try {
+                          $document = [System.Xml.XmlDocument]::new()
+                          $document.XmlResolver = $null
+                          $document.Load($reader)
+                      }
+                      finally {
+                          $reader.Dispose()
+                      }
+
+                      $root = $document.DocumentElement
+
+                      if ($null -eq $root -or $root.LocalName -ne 'TestRun') {
+                          throw 'Unexpected TRX document structure.'
+                      }
+
+                      $definitionById = @{}
+
+                      $testDefinitions = $root.SelectSingleNode(
+                          './*[local-name()="TestDefinitions"]'
+                      )
+
+                      if ($null -ne $testDefinitions) {
+                          foreach (
+                              $unitTest in @(
+                                  $testDefinitions.SelectNodes(
+                                      './*[local-name()="UnitTest"]'
+                                  )
+                              )
+                          ) {
+                              $unitTestId = $unitTest.GetAttribute('id')
+                              $testMethod = $unitTest.SelectSingleNode(
+                                  './*[local-name()="TestMethod"]'
+                              )
+
+                              $className = ''
+                              $methodName = ''
+
+                              if ($null -ne $testMethod) {
+                                  $className = $testMethod.GetAttribute('className')
+                                  $methodName = $testMethod.GetAttribute('name')
+                              }
+
+                              $identity = Get-TestIdentity `
+                                  -ClassName $className `
+                                  -MethodName $methodName `
+                                  -FallbackName $unitTest.GetAttribute('name')
+
+                              $unitTest.SetAttribute('name', $identity.TestName)
+
+                              if (-not [string]::IsNullOrWhiteSpace($unitTestId)) {
+                                  $definitionById[$unitTestId] = $identity
+                              }
+
+                              Set-AllowedAttributes `
+                                  -Element $unitTest `
+                                  -AllowedNames @('id', 'name')
+
+                              Remove-UnapprovedChildren `
+                                  -Parent $unitTest `
+                                  -AllowedNames @('TestMethod')
+
+                              if ($null -ne $testMethod) {
+                                  Set-AllowedAttributes `
+                                      -Element $testMethod `
+                                      -AllowedNames @('className', 'name')
+                              }
+                          }
+
+                          Remove-UnapprovedChildren `
+                              -Parent $testDefinitions `
+                              -AllowedNames @('UnitTest')
+
+                          Set-AllowedAttributes `
+                              -Element $testDefinitions `
+                              -AllowedNames @()
+                      }
+
+                      $testEntries = $root.SelectSingleNode(
+                          './*[local-name()="TestEntries"]'
+                      )
+
+                      if ($null -ne $testEntries) {
+                          foreach (
+                              $entry in @(
+                                  $testEntries.SelectNodes(
+                                      './*[local-name()="TestEntry"]'
+                                  )
+                              )
+                          ) {
+                              Set-AllowedAttributes `
+                                  -Element $entry `
+                                  -AllowedNames @('testId', 'executionId')
+
+                              Remove-UnapprovedChildren `
+                                  -Parent $entry `
+                                  -AllowedNames @()
+                          }
+
+                          Remove-UnapprovedChildren `
+                              -Parent $testEntries `
+                              -AllowedNames @('TestEntry')
+
+                          Set-AllowedAttributes `
+                              -Element $testEntries `
+                              -AllowedNames @()
+                      }
+
+                      $results = $root.SelectSingleNode(
+                          './*[local-name()="Results"]'
+                      )
+
+                      if ($null -ne $results) {
+                          foreach (
+                              $result in @(
+                                  $results.SelectNodes(
+                                      './*[local-name()="UnitTestResult"]'
+                                  )
+                              )
+                          ) {
+                              $testId = $result.GetAttribute('testId')
+                              $identity = $null
+
+                              if (
+                                  -not [string]::IsNullOrWhiteSpace($testId) -and
+                                  $definitionById.ContainsKey($testId)
+                              ) {
+                                  $identity = $definitionById[$testId]
+                              }
+                              else {
+                                  $identity = Get-TestIdentity `
+                                      -ClassName '' `
+                                      -MethodName '' `
+                                      -FallbackName $result.GetAttribute('testName')
+                              }
+
+                              $result.SetAttribute('testName', $identity.TestName)
+
+                              Set-AllowedAttributes `
+                                  -Element $result `
+                                  -AllowedNames @(
+                                      'testName',
+                                      'duration',
+                                      'outcome',
+                                      'testId',
+                                      'executionId',
+                                      'testType'
+                                  )
+
+                              Remove-UnapprovedChildren `
+                                  -Parent $result `
+                                  -AllowedNames @()
+                          }
+
+                          Remove-UnapprovedChildren `
+                              -Parent $results `
+                              -AllowedNames @('UnitTestResult')
+
+                          Set-AllowedAttributes `
+                              -Element $results `
+                              -AllowedNames @()
+                      }
+
+                      $resultSummary = $root.SelectSingleNode(
+                          './*[local-name()="ResultSummary"]'
+                      )
+
+                      if ($null -ne $resultSummary) {
+                          Remove-UnapprovedChildren `
+                              -Parent $resultSummary `
+                              -AllowedNames @('Counters', 'Outcome')
+
+                          Set-AllowedAttributes `
+                              -Element $resultSummary `
+                              -AllowedNames @()
+
+                          $counters = $resultSummary.SelectSingleNode(
+                              './*[local-name()="Counters"]'
+                          )
+
+                          if ($null -ne $counters) {
+                              foreach ($attribute in @($counters.Attributes)) {
+                                  if (
+                                      $attribute.NamespaceURI -eq
+                                      'http://www.w3.org/2000/xmlns/'
+                                  ) {
+                                      continue
+                                  }
+
+                                  if ($attribute.Value -notmatch '^\d+$') {
+                                      [void]$counters.RemoveAttributeNode($attribute)
+                                  }
+                              }
+                          }
+
+                          $outcomeNode = $resultSummary.SelectSingleNode(
+                              './*[local-name()="Outcome"]'
+                          )
+
+                          if ($null -ne $outcomeNode) {
+                              $safeOutcome = $outcomeNode.InnerText.Trim()
+
+                              if (
+                                  $safeOutcome -notin @(
+                                      'Completed',
+                                      'Failed',
+                                      'Passed',
+                                      'Aborted',
+                                      'InProgress',
+                                      'Unknown'
+                                  )
+                              ) {
+                                  $safeOutcome = 'Unknown'
+                              }
+
+                              $outcomeNode.RemoveAll()
+                              $outcomeNode.InnerText = $safeOutcome
+                          }
+                      }
+
+                      $times = $root.SelectSingleNode(
+                          './*[local-name()="Times"]'
+                      )
+
+                      if ($null -ne $times) {
+                          Set-AllowedAttributes -Element $times -AllowedNames @()
+                          Remove-UnapprovedChildren -Parent $times -AllowedNames @()
+                      }
+
+                      Remove-UnapprovedChildren `
+                          -Parent $root `
+                          -AllowedNames @(
+                              'Times',
+                              'TestDefinitions',
+                              'TestEntries',
+                              'Results',
+                              'ResultSummary'
+                          )
+
+                      Set-AllowedAttributes `
+                          -Element $root `
+                          -AllowedNames @('name')
+
+                      $root.SetAttribute('name', 'DeskVault Infrastructure.Tests')
+
+                      $document.Save($temporaryPath)
+                      Move-Item -LiteralPath $temporaryPath -Destination $destinationPath -Force
+
+                      Remove-Item -LiteralPath $sourceFile.FullName -Force
+
+                      $sanitizedCount++
+                  }
+                  catch {
+                      if (Test-Path -LiteralPath $temporaryPath -PathType Leaf) {
+                          Remove-Item -LiteralPath $temporaryPath -Force
+                      }
+
+                      $sanitizationErrors.Add($sourceFile.Name)
+                      Write-Host 'TRX sanitization failed for one result file. Details suppressed.'
+                  }
+              }
+          }
+
+          "sanitized_count=$sanitizedCount" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          "error_count=$($sanitizationErrors.Count)" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          Write-Host "Sanitized TRX count: $sanitizedCount"
+          Write-Host "TRX sanitization error count: $($sanitizationErrors.Count)"
+
+          if ($sanitizationErrors.Count -gt 0) {
+              exit 1
+          }
+
+      - name: Generate structured performance diagnostics
+        id: diagnostics
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        env:
+          RESTORE_OUTCOME: ${{ steps.restore_project.outcome }}
+          RESTORE_ELAPSED_SECONDS: ${{ steps.restore_project.outputs.elapsed_seconds }}
+          RESTORE_EXIT_CODE: ${{ steps.restore_project.outputs.exit_code }}
+          BUILD_OUTCOME: ${{ steps.release_build.outcome }}
+          BUILD_ELAPSED_SECONDS: ${{ steps.release_build.outputs.elapsed_seconds }}
+          BUILD_EXIT_CODE: ${{ steps.release_build.outputs.exit_code }}
+          NO_COVERAGE_OUTCOME: ${{ steps.no_coverage.outcome }}
+          NO_COVERAGE_ELAPSED_SECONDS: ${{ steps.no_coverage.outputs.elapsed_seconds }}
+          NO_COVERAGE_EXIT_CODE: ${{ steps.no_coverage.outputs.exit_code }}
+          COVERAGE_OUTCOME: ${{ steps.coverage.outcome }}
+          COVERAGE_ELAPSED_SECONDS: ${{ steps.coverage.outputs.elapsed_seconds }}
+          COVERAGE_EXIT_CODE: ${{ steps.coverage.outputs.exit_code }}
+          SANITIZATION_OUTCOME: ${{ steps.sanitize_trx.outcome }}
+          SANITIZED_TRX_COUNT: ${{ steps.sanitize_trx.outputs.sanitized_count }}
+          SANITIZATION_ERROR_COUNT: ${{ steps.sanitize_trx.outputs.error_count }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location -LiteralPath $env:GITHUB_WORKSPACE
+
+          function ConvertTo-NullableDouble {
+              param([AllowNull()][string] $Value)
+
+              if ([string]::IsNullOrWhiteSpace($Value)) {
+                  return $null
+              }
+
+              $parsed = 0.0
+
+              if (
+                  [double]::TryParse(
+                      $Value,
+                      [System.Globalization.NumberStyles]::Float,
+                      [System.Globalization.CultureInfo]::InvariantCulture,
+                      [ref]$parsed
+                  )
+              ) {
+                  return [Math]::Round($parsed, 3)
+              }
+
+              return $null
+          }
+
+          function ConvertTo-NullableInt {
+              param([AllowNull()][string] $Value)
+
+              if ([string]::IsNullOrWhiteSpace($Value)) {
+                  return $null
+              }
+
+              $parsed = 0
+
+              if ([int]::TryParse($Value, [ref]$parsed)) {
+                  return $parsed
+              }
+
+              return $null
+          }
+
+          function Get-ExecutionDiagnostics {
+              param(
+                  [Parameter(Mandatory)]
+                  [string] $Name,
+
+                  [Parameter(Mandatory)]
+                  [string] $Directory,
+
+                  [AllowNull()]
+                  [string] $WallClockSeconds
+              )
+
+              $summary = [pscustomobject][ordered]@{
+                  name                           = $Name
+                  trxCount                       = 0
+                  totalTestCases                 = 0
+                  passed                         = 0
+                  failed                         = 0
+                  skipped                        = 0
+                  other                          = 0
+                  outcomeCountsReconciled        = $false
+                  accumulatedTestDurationSeconds = 0.0
+                  wallClockSeconds               = ConvertTo-NullableDouble $WallClockSeconds
+                  slowestTests                   = @()
+                  slowestClasses                 = @()
+                  parseErrors                    = @()
+              }
+
+              $testMeasurements = [System.Collections.Generic.List[object]]::new()
+              $classTotals = @{}
+              $parseErrors = [System.Collections.Generic.List[string]]::new()
+
+              if (-not (Test-Path -LiteralPath $Directory -PathType Container)) {
+                  return $summary
+              }
+
+              $trxFiles = @(
+                  Get-ChildItem -LiteralPath $Directory -Filter '*.trx' -File -Recurse
+              )
+
+              $summary.trxCount = $trxFiles.Count
+
+              foreach ($trxFile in $trxFiles) {
+                  try {
+                      $readerSettings = [System.Xml.XmlReaderSettings]::new()
+                      $readerSettings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+                      $readerSettings.XmlResolver = $null
+
+                      $reader = [System.Xml.XmlReader]::Create(
+                          $trxFile.FullName,
+                          $readerSettings
+                      )
+
+                      try {
+                          $document = [System.Xml.XmlDocument]::new()
+                          $document.XmlResolver = $null
+                          $document.Load($reader)
+                      }
+                      finally {
+                          $reader.Dispose()
+                      }
+
+                      $resultNodes = $document.SelectNodes(
+                          '//*[local-name()="UnitTestResult"]'
+                      )
+
+                      foreach ($result in $resultNodes) {
+                          $testName = $result.GetAttribute('testName')
+                          $outcome = $result.GetAttribute('outcome').Trim()
+
+                          if ([string]::IsNullOrWhiteSpace($testName)) {
+                              $testName = 'Unknown.Unknown'
+                          }
+
+                          $lastDot = $testName.LastIndexOf('.')
+
+                          if ($lastDot -gt 0 -and $lastDot -lt ($testName.Length - 1)) {
+                              $className = $testName.Substring(0, $lastDot)
+                              $methodName = $testName.Substring($lastDot + 1)
+                          }
+                          else {
+                              $className = 'Unknown'
+                              $methodName = $testName
+                          }
+
+                          $duration = [TimeSpan]::Zero
+                          $durationText = $result.GetAttribute('duration')
+
+                          if (-not [string]::IsNullOrWhiteSpace($durationText)) {
+                              $parsedDuration = [TimeSpan]::Zero
+
+                              if (
+                                  [TimeSpan]::TryParse(
+                                      $durationText,
+                                      [System.Globalization.CultureInfo]::InvariantCulture,
+                                      [ref]$parsedDuration
+                                  )
+                              ) {
+                                  $duration = $parsedDuration
+                              }
+                          }
+
+                          $durationTicks = [long]$duration.Ticks
+                          $summary.totalTestCases++
+
+                          if ($outcome -eq 'Passed') {
+                              $summary.passed++
+                          }
+                          elseif ($outcome -eq 'Failed') {
+                              $summary.failed++
+                          }
+                          elseif (
+                              $outcome -in @(
+                                  'NotExecuted',
+                                  'Inconclusive',
+                                  'Skipped',
+                                  'Ignored'
+                              )
+                          ) {
+                              $summary.skipped++
+                          }
+                          else {
+                              $summary.other++
+                          }
+
+                          $summary.accumulatedTestDurationSeconds +=
+                              $duration.TotalSeconds
+
+                          $testMeasurements.Add(
+                              [pscustomobject]@{
+                                  Name            = $testName
+                                  ClassName       = $className
+                                  MethodName      = $methodName
+                                  DurationTicks   = $durationTicks
+                                  DurationSeconds = $duration.TotalSeconds
+                                  Outcome         = $outcome
+                              }
+                          )
+
+                          if (-not $classTotals.ContainsKey($className)) {
+                              $classTotals[$className] = [pscustomobject]@{
+                                  Name          = $className
+                                  DurationTicks = [long]0
+                                  ResultCount   = 0
+                              }
+                          }
+
+                          $classTotals[$className].DurationTicks += $durationTicks
+                          $classTotals[$className].ResultCount++
+                      }
+                  }
+                  catch {
+                      $parseErrors.Add($trxFile.Name)
+                      Write-Host 'A sanitized TRX file could not be parsed. Details suppressed.'
+                  }
+              }
+
+              $outcomeCountTotal =
+                  [long]$summary.passed +
+                  [long]$summary.failed +
+                  [long]$summary.skipped +
+                  [long]$summary.other
+
+              $summary.outcomeCountsReconciled = (
+                  $outcomeCountTotal -eq [long]$summary.totalTestCases
+              )
+
+              if (-not $summary.outcomeCountsReconciled) {
+                  $parseErrors.Add(
+                      'Outcome counters do not reconcile with the parsed TRX result count.'
+                  )
+              }
+
+              $summary.accumulatedTestDurationSeconds = [Math]::Round(
+                  $summary.accumulatedTestDurationSeconds,
+                  3
+              )
+
+              $summary.slowestTests = @(
+                  $testMeasurements |
+                      Sort-Object `
+                          -Property `
+                              @{ Expression = { $_.DurationTicks }; Descending = $true },
+                              @{ Expression = { $_.Name }; Descending = $false } |
+                      Select-Object -First 10 |
+                      ForEach-Object {
+                          [ordered]@{
+                              name = $_.Name
+                              className = $_.ClassName
+                              methodName = $_.MethodName
+                              durationSeconds = [Math]::Round(
+                                  $_.DurationSeconds,
+                                  3
+                              )
+                              outcome = $_.Outcome
+                          }
+                      }
+              )
+
+              $summary.slowestClasses = @(
+                  $classTotals.Values |
+                      Sort-Object `
+                          -Property `
+                              @{ Expression = { $_.DurationTicks }; Descending = $true },
+                              @{ Expression = { $_.Name }; Descending = $false } |
+                      Select-Object -First 10 |
+                      ForEach-Object {
+                          [ordered]@{
+                              className = $_.Name
+                              accumulatedDurationSeconds = [Math]::Round(
+                                  ($_.DurationTicks / [TimeSpan]::TicksPerSecond),
+                                  3
+                              )
+                              resultCount = $_.ResultCount
+                          }
+                      }
+              )
+
+              $summary.parseErrors = @($parseErrors)
+              return $summary
+          }
+
+          $noCoverageDirectory = Join-Path `
+              $env:GITHUB_WORKSPACE `
+              'diagnostics/Sanitized/no-coverage'
+
+          $coverageDirectory = Join-Path `
+              $env:GITHUB_WORKSPACE `
+              'diagnostics/Sanitized/coverage'
+
+          $noCoverage = Get-ExecutionDiagnostics `
+              -Name 'No coverage' `
+              -Directory $noCoverageDirectory `
+              -WallClockSeconds $env:NO_COVERAGE_ELAPSED_SECONDS
+
+          $coverage = Get-ExecutionDiagnostics `
+              -Name 'Coverage' `
+              -Directory $coverageDirectory `
+              -WallClockSeconds $env:COVERAGE_ELAPSED_SECONDS
+
+          $coverageResultsDirectory = Join-Path `
+              $env:GITHUB_WORKSPACE `
+              'artifacts/coverage-results'
+
+          $coverageReports = @()
+
+          if (Test-Path -LiteralPath $coverageResultsDirectory -PathType Container) {
+              $coverageReports = @(
+                  Get-ChildItem `
+                      -LiteralPath $coverageResultsDirectory `
+                      -Filter 'coverage.cobertura.xml' `
+                      -File `
+                      -Recurse
+              )
+          }
+
+          $sanitizedRoot = Join-Path $env:GITHUB_WORKSPACE 'diagnostics/Sanitized'
+          $sanitizedFiles = @()
+
+          if (Test-Path -LiteralPath $sanitizedRoot -PathType Container) {
+              $sanitizedFiles = @(
+                  Get-ChildItem -LiteralPath $sanitizedRoot -Filter '*.trx' -File -Recurse
+              )
+          }
+
+          $diagnosticErrors = @(
+              @($noCoverage.parseErrors) + @($coverage.parseErrors)
+          )
+
+          $diagnostics = [ordered]@{
+              schemaVersion = 1
+
+              workflow = [ordered]@{
+                  name = 'Infrastructure.Tests Performance Diagnostics'
+                  repository = $env:GITHUB_REPOSITORY
+                  runId = $env:GITHUB_RUN_ID
+                  runAttempt = $env:GITHUB_RUN_ATTEMPT
+                  ref = $env:GITHUB_REF
+                  commitSha = $env:GITHUB_SHA
+                  runnerImage = 'windows-2025'
+              }
+
+              project = [ordered]@{
+                  path = 'tests/DeskVault.Infrastructure.Tests/DeskVault.Infrastructure.Tests.csproj'
+                  configuration = 'Release'
+                  targetFramework = 'net10.0-windows10.0.26100.0'
+              }
+
+              steps = [ordered]@{
+                  restore = [ordered]@{
+                      outcome = $env:RESTORE_OUTCOME
+                      exitCode = ConvertTo-NullableInt $env:RESTORE_EXIT_CODE
+                      elapsedSeconds = ConvertTo-NullableDouble $env:RESTORE_ELAPSED_SECONDS
+                  }
+
+                  releaseBuild = [ordered]@{
+                      outcome = $env:BUILD_OUTCOME
+                      exitCode = ConvertTo-NullableInt $env:BUILD_EXIT_CODE
+                      elapsedSeconds = ConvertTo-NullableDouble $env:BUILD_ELAPSED_SECONDS
+                  }
+
+                  noCoverageTests = [ordered]@{
+                      outcome = $env:NO_COVERAGE_OUTCOME
+                      exitCode = ConvertTo-NullableInt $env:NO_COVERAGE_EXIT_CODE
+                      elapsedSeconds = ConvertTo-NullableDouble $env:NO_COVERAGE_ELAPSED_SECONDS
+                  }
+
+                  coverageTests = [ordered]@{
+                      outcome = $env:COVERAGE_OUTCOME
+                      exitCode = ConvertTo-NullableInt $env:COVERAGE_EXIT_CODE
+                      elapsedSeconds = ConvertTo-NullableDouble $env:COVERAGE_ELAPSED_SECONDS
+                  }
+
+                  trxSanitization = [ordered]@{
+                      outcome = $env:SANITIZATION_OUTCOME
+                      sanitizedTrxCount = ConvertTo-NullableInt $env:SANITIZED_TRX_COUNT
+                      errorCount = ConvertTo-NullableInt $env:SANITIZATION_ERROR_COUNT
+                  }
+              }
+
+              executions = @(
+                  $noCoverage,
+                  $coverage
+              )
+
+              coverage = [ordered]@{
+                  reportCount = $coverageReports.Count
+              }
+
+              sanitization = [ordered]@{
+                  sanitizedTrxCount = $sanitizedFiles.Count
+                  errorCount = ConvertTo-NullableInt $env:SANITIZATION_ERROR_COUNT
+              }
+
+              diagnosticErrors = $diagnosticErrors
+          }
+
+          $diagnosticsDirectory = Join-Path $env:GITHUB_WORKSPACE 'diagnostics'
+          New-Item -ItemType Directory -Path $diagnosticsDirectory -Force | Out-Null
+
+          $jsonPath = Join-Path `
+              $diagnosticsDirectory `
+              'infrastructure-test-performance-summary.json'
+
+          $json = $diagnostics | ConvertTo-Json -Depth 15
+
+          [System.IO.File]::WriteAllText(
+              $jsonPath,
+              $json,
+              [System.Text.UTF8Encoding]::new($false)
+          )
+
+          $summaryLines = [System.Collections.Generic.List[string]]::new()
+
+          $summaryLines.Add('## Infrastructure.Tests performance diagnostics')
+          $summaryLines.Add('')
+          $summaryLines.Add("Run ID: $env:GITHUB_RUN_ID")
+          $summaryLines.Add("Commit: $env:GITHUB_SHA")
+          $summaryLines.Add('')
+          $summaryLines.Add('| Stage | Outcome | Exit code | Wall-clock seconds |')
+          $summaryLines.Add('|---|---:|---:|---:|')
+          $summaryLines.Add(
+              "| Restore | $env:RESTORE_OUTCOME | $env:RESTORE_EXIT_CODE | $env:RESTORE_ELAPSED_SECONDS |"
+          )
+          $summaryLines.Add(
+              "| Release build | $env:BUILD_OUTCOME | $env:BUILD_EXIT_CODE | $env:BUILD_ELAPSED_SECONDS |"
+          )
+          $summaryLines.Add(
+              "| No coverage | $env:NO_COVERAGE_OUTCOME | $env:NO_COVERAGE_EXIT_CODE | $env:NO_COVERAGE_ELAPSED_SECONDS |"
+          )
+          $summaryLines.Add(
+              "| Coverage | $env:COVERAGE_OUTCOME | $env:COVERAGE_EXIT_CODE | $env:COVERAGE_ELAPSED_SECONDS |"
+          )
+          $summaryLines.Add('')
+          $summaryLines.Add("Sanitized TRX files: $($sanitizedFiles.Count)")
+          $summaryLines.Add("Coverage reports generated: $($coverageReports.Count)")
+          $summaryLines.Add('')
+
+          foreach ($execution in @($noCoverage, $coverage)) {
+              $summaryLines.Add("### $($execution.name)")
+              $summaryLines.Add('')
+              $summaryLines.Add('| Measure | Value |')
+              $summaryLines.Add('|---|---:|')
+              $summaryLines.Add("| TRX files | $($execution.trxCount) |")
+              $summaryLines.Add("| Test cases | $($execution.totalTestCases) |")
+              $summaryLines.Add("| Passed | $($execution.passed) |")
+              $summaryLines.Add("| Failed | $($execution.failed) |")
+              $summaryLines.Add("| Skipped | $($execution.skipped) |")
+              $summaryLines.Add("| Other | $($execution.other) |")
+              $summaryLines.Add(
+                  "| Outcome counts reconciled | $($execution.outcomeCountsReconciled) |"
+              )
+              $summaryLines.Add(
+                  "| Accumulated test duration (seconds) | $($execution.accumulatedTestDurationSeconds) |"
+              )
+              $summaryLines.Add(
+                  "| Test execution wall-clock (seconds) | $($execution.wallClockSeconds) |"
+              )
+              $summaryLines.Add('')
+
+              $summaryLines.Add('#### Slowest 10 individual test results by duration')
+              $summaryLines.Add('')
+              $summaryLines.Add('| Test result | Duration seconds | Outcome |')
+              $summaryLines.Add('|---|---:|---|')
+
+              if ($execution.slowestTests.Count -eq 0) {
+                  $summaryLines.Add('| No sanitized test results available | - | - |')
+              }
+              else {
+                  foreach ($test in $execution.slowestTests) {
+                      $summaryLines.Add(
+                          "| ``$($test.name)`` | $($test.durationSeconds) | $($test.outcome) |"
+                      )
+                  }
+              }
+
+              $summaryLines.Add('')
+              $summaryLines.Add('#### Slowest 10 test classes by accumulated duration')
+              $summaryLines.Add('')
+              $summaryLines.Add('| Test class | Accumulated seconds | Result count |')
+              $summaryLines.Add('|---|---:|---:|')
+
+              if ($execution.slowestClasses.Count -eq 0) {
+                  $summaryLines.Add('| No sanitized test results available | - | - |')
+              }
+              else {
+                  foreach ($testClass in $execution.slowestClasses) {
+                      $summaryLines.Add(
+                          "| ``$($testClass.className)`` | $($testClass.accumulatedDurationSeconds) | $($testClass.resultCount) |"
+                      )
+                  }
+              }
+
+              $summaryLines.Add('')
+          }
+
+          $summaryLines |
+              Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+          Write-Host "Structured diagnostics written to diagnostics/infrastructure-test-performance-summary.json."
+          Write-Host "Parsed diagnostic errors: $($diagnosticErrors.Count)"
+
+      - name: Upload sanitized performance diagnostics
+        id: upload_diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: infrastructure-tests-performance-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            diagnostics/infrastructure-test-performance-summary.json
+            diagnostics/Sanitized/**/*.trx
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 6
+          include-hidden-files: false
+
+      - name: Enforce diagnostics and test execution success
+        id: enforce
+        if: always()
+        shell: pwsh
+        env:
+          RESTORE_OUTCOME: ${{ steps.restore_project.outcome }}
+          RESTORE_EXIT_CODE: ${{ steps.restore_project.outputs.exit_code }}
+          BUILD_OUTCOME: ${{ steps.release_build.outcome }}
+          BUILD_EXIT_CODE: ${{ steps.release_build.outputs.exit_code }}
+          NO_COVERAGE_OUTCOME: ${{ steps.no_coverage.outcome }}
+          NO_COVERAGE_EXIT_CODE: ${{ steps.no_coverage.outputs.exit_code }}
+          COVERAGE_OUTCOME: ${{ steps.coverage.outcome }}
+          COVERAGE_EXIT_CODE: ${{ steps.coverage.outputs.exit_code }}
+          SANITIZATION_OUTCOME: ${{ steps.sanitize_trx.outcome }}
+          DIAGNOSTICS_OUTCOME: ${{ steps.diagnostics.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.upload_diagnostics.outcome }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location -LiteralPath $env:GITHUB_WORKSPACE
+
+          $failures = [System.Collections.Generic.List[string]]::new()
+
+          function Test-SuccessfulStep {
+              param(
+                  [Parameter(Mandatory)]
+                  [string] $Name,
+
+                  [AllowNull()]
+                  [string] $Outcome,
+
+                  [AllowNull()]
+                  [string] $ExitCode
+              )
+
+              if ($Outcome -ne 'success') {
+                  $failures.Add("$Name did not complete successfully. Outcome: $Outcome")
+                  return
+              }
+
+              if ([string]::IsNullOrWhiteSpace($ExitCode)) {
+                  $failures.Add("$Name did not publish an exit code.")
+                  return
+              }
+
+              $parsedExitCode = 0
+
+              if (
+                  -not [int]::TryParse($ExitCode, [ref]$parsedExitCode) -or
+                  $parsedExitCode -ne 0
+              ) {
+                  $failures.Add("$Name returned a non-zero or invalid exit code.")
+              }
+          }
+
+          Test-SuccessfulStep `
+              -Name 'Restore' `
+              -Outcome $env:RESTORE_OUTCOME `
+              -ExitCode $env:RESTORE_EXIT_CODE
+
+          Test-SuccessfulStep `
+              -Name 'Release build' `
+              -Outcome $env:BUILD_OUTCOME `
+              -ExitCode $env:BUILD_EXIT_CODE
+
+          Test-SuccessfulStep `
+              -Name 'No-coverage test execution' `
+              -Outcome $env:NO_COVERAGE_OUTCOME `
+              -ExitCode $env:NO_COVERAGE_EXIT_CODE
+
+          Test-SuccessfulStep `
+              -Name 'Coverage test execution' `
+              -Outcome $env:COVERAGE_OUTCOME `
+              -ExitCode $env:COVERAGE_EXIT_CODE
+
+          if ($env:SANITIZATION_OUTCOME -ne 'success') {
+              $failures.Add("TRX sanitization did not complete successfully.")
+          }
+
+          if ($env:DIAGNOSTICS_OUTCOME -ne 'success') {
+              $failures.Add("Structured diagnostics generation did not complete successfully.")
+          }
+
+          if ($env:UPLOAD_OUTCOME -ne 'success') {
+              $failures.Add("Sanitized diagnostic artifact upload did not complete successfully.")
+          }
+
+          $noCoverageSanitizedDirectory = Join-Path `
+              $env:GITHUB_WORKSPACE `
+              'diagnostics/Sanitized/no-coverage'
+
+          $coverageSanitizedDirectory = Join-Path `
+              $env:GITHUB_WORKSPACE `
+              'diagnostics/Sanitized/coverage'
+
+          $noCoverageSanitizedFiles = @()
+          $coverageSanitizedFiles = @()
+
+          if (Test-Path -LiteralPath $noCoverageSanitizedDirectory -PathType Container) {
+              $noCoverageSanitizedFiles = @(
+                  Get-ChildItem `
+                      -LiteralPath $noCoverageSanitizedDirectory `
+                      -Filter '*.trx' `
+                      -File `
+                      -Recurse
+              )
+          }
+
+          if (Test-Path -LiteralPath $coverageSanitizedDirectory -PathType Container) {
+              $coverageSanitizedFiles = @(
+                  Get-ChildItem `
+                      -LiteralPath $coverageSanitizedDirectory `
+                      -Filter '*.trx' `
+                      -File `
+                      -Recurse
+              )
+          }
+
+          if ($noCoverageSanitizedFiles.Count -eq 0) {
+              $failures.Add("No sanitized no-coverage TRX result was produced.")
+          }
+
+          if ($coverageSanitizedFiles.Count -eq 0) {
+              $failures.Add("No sanitized coverage TRX result was produced.")
+          }
+
+          $coverageResultsDirectory = Join-Path `
+              $env:GITHUB_WORKSPACE `
+              'artifacts/coverage-results'
+
+          $coverageReports = @()
+
+          if (Test-Path -LiteralPath $coverageResultsDirectory -PathType Container) {
+              $coverageReports = @(
+                  Get-ChildItem `
+                      -LiteralPath $coverageResultsDirectory `
+                      -Filter 'coverage.cobertura.xml' `
+                      -File `
+                      -Recurse
+              )
+          }
+
+          if ($coverageReports.Count -eq 0) {
+              $failures.Add("No XPlat coverage report was produced.")
+          }
+
+          $diagnosticsPath = Join-Path `
+              $env:GITHUB_WORKSPACE `
+              'diagnostics/infrastructure-test-performance-summary.json'
+
+          if (-not (Test-Path -LiteralPath $diagnosticsPath -PathType Leaf)) {
+              $failures.Add("Structured performance diagnostics JSON was not produced.")
+          }
+          else {
+              try {
+                  $diagnostics = Get-Content -LiteralPath $diagnosticsPath -Raw |
+                      ConvertFrom-Json -Depth 20
+
+                  if (@($diagnostics.executions).Count -ne 2) {
+                      $failures.Add("Diagnostics JSON must contain both test executions.")
+                  }
+
+                  foreach ($expectedName in @('No coverage', 'Coverage')) {
+                      $execution = @(
+                          $diagnostics.executions |
+                              Where-Object { $_.name -eq $expectedName }
+                      ) | Select-Object -First 1
+
+                      if ($null -eq $execution) {
+                          $failures.Add("Diagnostics for '$expectedName' are missing.")
+                          continue
+                      }
+
+                      if ($execution.trxCount -le 0) {
+                          $failures.Add("Diagnostics for '$expectedName' contain no TRX files.")
+                      }
+
+                      if ($execution.totalTestCases -le 0) {
+                          $failures.Add("Diagnostics for '$expectedName' contain no test results.")
+                      }
+
+                      if ($null -eq $execution.other) {
+                          $failures.Add("Diagnostics for '$expectedName' do not report an other-outcome count.")
+                      }
+                      elseif ($execution.other -ne 0) {
+                          $failures.Add(
+                              "Diagnostics for '$expectedName' report $($execution.other) unrecognized test outcomes."
+                          )
+                      }
+
+                      $classifiedOutcomeCount =
+                          [long]$execution.passed +
+                          [long]$execution.failed +
+                          [long]$execution.skipped +
+                          [long]$execution.other
+
+                      if ($classifiedOutcomeCount -ne [long]$execution.totalTestCases) {
+                          $failures.Add(
+                              "Diagnostics for '$expectedName' have outcome counts that do not reconcile with the total test-result count."
+                          )
+                      }
+
+                      if ($execution.outcomeCountsReconciled -ne $true) {
+                          $failures.Add(
+                              "Diagnostics for '$expectedName' do not confirm outcome-count reconciliation."
+                          )
+                      }
+
+                      if ($execution.failed -ne 0) {
+                          $failures.Add(
+                              "Diagnostics for '$expectedName' report $($execution.failed) failed test cases."
+                          )
+                      }
+
+                      if (@($execution.parseErrors).Count -gt 0) {
+                          $failures.Add("Diagnostics for '$expectedName' contain TRX parse errors.")
+                      }
+                  }
+
+                  if (@($diagnostics.diagnosticErrors).Count -gt 0) {
+                      $failures.Add("Structured diagnostics contain TRX parsing errors.")
+                  }
+
+                  if ($diagnostics.coverage.reportCount -le 0) {
+                      $failures.Add("Structured diagnostics report no coverage output.")
+                  }
+
+                  if ($diagnostics.sanitization.errorCount -ne 0) {
+                      $failures.Add("Structured diagnostics report TRX sanitization errors.")
+                  }
+              }
+              catch {
+                  $failures.Add("Structured performance diagnostics JSON could not be validated.")
+              }
+          }
+
+          if ($failures.Count -gt 0) {
+              Write-Host 'Infrastructure.Tests performance diagnostics validation failed.'
+
+              foreach ($failure in $failures) {
+                  Write-Host "::error::$failure"
+              }
+
+              exit 1
+          }
+
+          Write-Host 'Infrastructure.Tests performance diagnostics validation passed.'
