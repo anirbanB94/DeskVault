@@ -1,13 +1,12 @@
 using DeskVault.Application;
 using DeskVault.Application.Configurations;
-using DeskVault.Application.Documents.Commands.ImportDocument;
 using DeskVault.Application.Interfaces;
 using DeskVault.Application.Security.Sessions;
-using DeskVault.Application.Vaults.Commands.CreateVaultBackup;
 using DeskVault.Infrastructure.Backup;
 using DeskVault.Infrastructure.Persistence;
 using DeskVault.Infrastructure.Restore;
 using DeskVault.Infrastructure.Services;
+using DeskVault.Tests.ProcessHosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -21,8 +20,27 @@ namespace DeskVault.Infrastructure.Tests;
 /// Verifies that restore candidate staging validates, copies, initializes
 /// and authenticates a backup without modifying the canonical vault.
 /// </summary>
-public sealed class VaultRestoreCandidateStagerTests
+public sealed class VaultRestoreCandidateStagerTests :
+    IClassFixture<InfrastructureVaultSeedFixture>
 {
+    /// <summary>
+    /// Provides the lazily generated immutable production seed shared by
+    /// the seed-dependent candidate-staging test cases.
+    /// </summary>
+    private readonly InfrastructureVaultSeedFixture _seedFixture;
+
+    /// <summary>
+    /// Initializes the candidate-stager test class with its class-scoped seed.
+    /// The seed itself remains lazy until a seed-dependent test requests it.
+    /// </summary>
+    /// <param name="seedFixture">The class-scoped production seed fixture.</param>
+    public VaultRestoreCandidateStagerTests(
+        InfrastructureVaultSeedFixture seedFixture)
+    {
+        ArgumentNullException.ThrowIfNull(seedFixture);
+        _seedFixture = seedFixture;
+    }
+
     private const string DocumentContent =
         "DeskVault restore candidate staging verification payload. " +
         "This plaintext must remain absent from the staged candidate files.";
@@ -44,11 +62,11 @@ public sealed class VaultRestoreCandidateStagerTests
     {
         // Arrange
         await using var fixture =
-            new RestoreCandidateStagerTestFixture();
-
-        string backupDirectory =
-            await fixture.CreateValidBackupAsync(
+            await RestoreCandidateStagerTestFixture.CreateSeededAsync(
+                _seedFixture,
                 TestContext.Current.CancellationToken);
+
+        string backupDirectory = fixture.SeededBackupDirectory;
 
         byte[] canonicalDatabaseBefore =
             await File.ReadAllBytesAsync(
@@ -255,14 +273,14 @@ public sealed class VaultRestoreCandidateStagerTests
     {
         // Arrange
         await using var fixture =
-            new RestoreCandidateStagerTestFixture();
+            await RestoreCandidateStagerTestFixture.CreateSeededAsync(
+                _seedFixture,
+                TestContext.Current.CancellationToken);
 
         CancellationToken cancellationToken =
             TestContext.Current.CancellationToken;
 
-        string backupDirectory =
-            await fixture.CreateValidBackupAsync(
-                cancellationToken);
+        string backupDirectory = fixture.SeededBackupDirectory;
 
         string manifestPath =
             Path.Combine(
@@ -316,14 +334,14 @@ public sealed class VaultRestoreCandidateStagerTests
     {
         // Arrange
         await using var fixture =
-            new RestoreCandidateStagerTestFixture();
+            await RestoreCandidateStagerTestFixture.CreateSeededAsync(
+                _seedFixture,
+                TestContext.Current.CancellationToken);
 
         CancellationToken cancellationToken =
             TestContext.Current.CancellationToken;
 
-        string backupDirectory =
-            await fixture.CreateValidBackupAsync(
-                cancellationToken);
+        string backupDirectory = fixture.SeededBackupDirectory;
 
         string sourceManifestPath =
             Path.Combine(
@@ -466,14 +484,14 @@ public sealed class VaultRestoreCandidateStagerTests
     {
         // Arrange
         await using var fixture =
-            new RestoreCandidateStagerTestFixture();
+            await RestoreCandidateStagerTestFixture.CreateSeededAsync(
+                _seedFixture,
+                TestContext.Current.CancellationToken);
 
         CancellationToken cancellationToken =
             TestContext.Current.CancellationToken;
 
-        string backupDirectory =
-            await fixture.CreateValidBackupAsync(
-                cancellationToken);
+        string backupDirectory = fixture.SeededBackupDirectory;
 
         string sourceManifestPath =
             Path.Combine(
@@ -574,14 +592,14 @@ public sealed class VaultRestoreCandidateStagerTests
     {
         // Arrange
         await using var fixture =
-            new RestoreCandidateStagerTestFixture();
+            await RestoreCandidateStagerTestFixture.CreateSeededAsync(
+                _seedFixture,
+                TestContext.Current.CancellationToken);
 
         CancellationToken cancellationToken =
             TestContext.Current.CancellationToken;
 
-        string backupDirectory =
-            await fixture.CreateValidBackupAsync(
-                cancellationToken);
+        string backupDirectory = fixture.SeededBackupDirectory;
 
         string sourceManifestPath =
             Path.Combine(
@@ -687,14 +705,14 @@ public sealed class VaultRestoreCandidateStagerTests
     {
         // Arrange
         await using var fixture =
-            new RestoreCandidateStagerTestFixture();
+            await RestoreCandidateStagerTestFixture.CreateSeededAsync(
+                _seedFixture,
+                TestContext.Current.CancellationToken);
 
         CancellationToken cancellationToken =
             TestContext.Current.CancellationToken;
 
-        string backupDirectory =
-            await fixture.CreateValidBackupAsync(
-                cancellationToken);
+        string backupDirectory = fixture.SeededBackupDirectory;
 
         string manifestPath =
             Path.Combine(
@@ -764,11 +782,11 @@ public sealed class VaultRestoreCandidateStagerTests
     {
         // Arrange
         await using var fixture =
-            new RestoreCandidateStagerTestFixture();
-
-        string backupDirectory =
-            await fixture.CreateValidBackupAsync(
+            await RestoreCandidateStagerTestFixture.CreateSeededAsync(
+                _seedFixture,
                 TestContext.Current.CancellationToken);
+
+        string backupDirectory = fixture.SeededBackupDirectory;
 
         string documentArtifactPath =
             Assert.Single(
@@ -816,11 +834,11 @@ public sealed class VaultRestoreCandidateStagerTests
     {
         // Arrange
         await using var fixture =
-            new RestoreCandidateStagerTestFixture();
-
-        string backupDirectory =
-            await fixture.CreateValidBackupAsync(
+            await RestoreCandidateStagerTestFixture.CreateSeededAsync(
+                _seedFixture,
                 TestContext.Current.CancellationToken);
+
+        string backupDirectory = fixture.SeededBackupDirectory;
 
         string unexpectedFilePath =
             Path.Combine(
@@ -858,11 +876,11 @@ public sealed class VaultRestoreCandidateStagerTests
     {
         // Arrange
         await using var fixture =
-            new RestoreCandidateStagerTestFixture();
-
-        string backupDirectory =
-            await fixture.CreateValidBackupAsync(
+            await RestoreCandidateStagerTestFixture.CreateSeededAsync(
+                _seedFixture,
                 TestContext.Current.CancellationToken);
+
+        string backupDirectory = fixture.SeededBackupDirectory;
 
         ReadOnlyMemory<byte> observedDocumentKeyArtifact =
             ReadOnlyMemory<byte>.Empty;
@@ -963,11 +981,11 @@ public sealed class VaultRestoreCandidateStagerTests
     {
         // Arrange
         await using var fixture =
-            new RestoreCandidateStagerTestFixture();
-
-        string backupDirectory =
-            await fixture.CreateValidBackupAsync(
+            await RestoreCandidateStagerTestFixture.CreateSeededAsync(
+                _seedFixture,
                 TestContext.Current.CancellationToken);
+
+        string backupDirectory = fixture.SeededBackupDirectory;
 
         using var cancellationTokenSource =
             new CancellationTokenSource();
@@ -1155,11 +1173,11 @@ public sealed class VaultRestoreCandidateStagerTests
     {
         // Arrange
         await using var fixture =
-            new RestoreCandidateStagerTestFixture();
-
-        string backupDirectory =
-            await fixture.CreateValidBackupAsync(
+            await RestoreCandidateStagerTestFixture.CreateSeededAsync(
+                _seedFixture,
                 TestContext.Current.CancellationToken);
+
+        string backupDirectory = fixture.SeededBackupDirectory;
 
         VaultRestoreCandidateStager stager =
             fixture.Services.GetRequiredService<VaultRestoreCandidateStager>();
@@ -1203,7 +1221,9 @@ public sealed class VaultRestoreCandidateStagerTests
     {
         // Arrange
         await using var fixture =
-            new RestoreCandidateStagerTestFixture();
+            await RestoreCandidateStagerTestFixture.CreateSeededAsync(
+                _seedFixture,
+                TestContext.Current.CancellationToken);
 
         string restoreStagingRoot =
             Path.Combine(
@@ -1212,9 +1232,7 @@ public sealed class VaultRestoreCandidateStagerTests
 
         Directory.CreateDirectory(restoreStagingRoot);
 
-        string backupDirectory =
-            await fixture.CreateValidBackupAsync(
-                TestContext.Current.CancellationToken);
+        string backupDirectory = fixture.SeededBackupDirectory;
 
         VaultRestoreCandidateStager stager =
             fixture.Services.GetRequiredService<VaultRestoreCandidateStager>();
@@ -1244,11 +1262,11 @@ public sealed class VaultRestoreCandidateStagerTests
     {
         // Arrange
         await using var fixture =
-            new RestoreCandidateStagerTestFixture();
-
-        string backupDirectory =
-            await fixture.CreateValidBackupAsync(
+            await RestoreCandidateStagerTestFixture.CreateSeededAsync(
+                _seedFixture,
                 TestContext.Current.CancellationToken);
+
+        string backupDirectory = fixture.SeededBackupDirectory;
 
         VaultRestoreCandidateStager stager =
             fixture.Services.GetRequiredService<VaultRestoreCandidateStager>();
@@ -1373,44 +1391,108 @@ public sealed class VaultRestoreCandidateStagerTests
     }
 
     /// <summary>
-    /// Owns the isolated canonical vault, import source, backup destination
-    /// and production dependency-injection provider used by one test.
+    /// Owns one independently copied canonical vault, backup directory,
+    /// temporary source directory, and authenticated production service provider.
     /// </summary>
     private sealed class RestoreCandidateStagerTestFixture : IAsyncDisposable
     {
-        private readonly string _temporaryRoot;
+        /// <summary>
+        /// Owns this test's complete filesystem lifecycle and cleanup boundary.
+        /// </summary>
+        private readonly TemporaryTestWorkspace _workspace;
+
+        /// <summary>
+        /// Owns the independent Application and Infrastructure services for this test.
+        /// </summary>
         private readonly ServiceProvider _serviceProvider;
 
         /// <summary>
-        /// Initializes an isolated test vault and authenticates its
-        /// application security session for production key recovery.
+        /// References the immutable class seed only for post-test integrity verification.
         /// </summary>
-        public RestoreCandidateStagerTestFixture()
+        private readonly InfrastructureVaultSeedFixture? _seedFixture;
+
+        /// <summary>
+        /// Synchronizes the single service-provider disposal attempt.
+        /// </summary>
+        private readonly Lock _serviceProviderDisposalSync = new();
+
+        /// <summary>
+        /// Retains the original provider-disposal task, including a faulted result.
+        /// </summary>
+        private Task? _serviceProviderDisposalTask;
+
+        /// <summary>
+        /// Initializes an independent per-test filesystem and production provider.
+        /// A null seed creates an empty vault for the two existing non-seed tests.
+        /// A non-null seed is copied into this workspace before provider creation.
+        /// </summary>
+        /// <param name="workspace">The unique workspace owned by this test.</param>
+        /// <param name="seedFixture">The immutable class seed, or null for independent setup.</param>
+        private RestoreCandidateStagerTestFixture(
+            TemporaryTestWorkspace workspace,
+            InfrastructureVaultSeedFixture? seedFixture)
         {
-            _temporaryRoot =
-                Path.Combine(
-                    Path.GetTempPath(),
-                    nameof(VaultRestoreCandidateStagerTests),
-                    Guid.NewGuid().ToString("N"));
+            ArgumentNullException.ThrowIfNull(workspace);
+
+            _workspace = workspace;
+            _seedFixture = seedFixture;
 
             RootDirectory =
                 Path.Combine(
-                    _temporaryRoot,
+                    _workspace.RootDirectory,
                     "Vault");
 
             BackupDestinationDirectory =
                 Path.Combine(
-                    _temporaryRoot,
+                    _workspace.RootDirectory,
                     "Backups");
 
             SourceDirectory =
                 Path.Combine(
-                    _temporaryRoot,
+                    _workspace.RootDirectory,
                     "Source");
 
-            Directory.CreateDirectory(RootDirectory);
             Directory.CreateDirectory(BackupDestinationDirectory);
             Directory.CreateDirectory(SourceDirectory);
+
+            if (seedFixture is null)
+            {
+                // The two non-seed test cases retain their independent,
+                // empty canonical-vault setup and do not initialize the class seed.
+                Directory.CreateDirectory(RootDirectory);
+                SeededBackupDirectory = string.Empty;
+            }
+            else
+            {
+                ArgumentException.ThrowIfNullOrWhiteSpace(
+                    seedFixture.SeedVaultDirectory);
+
+                ArgumentException.ThrowIfNullOrWhiteSpace(
+                    seedFixture.SeedBackupDirectory);
+
+                ArgumentException.ThrowIfNullOrWhiteSpace(
+                    seedFixture.BackupDirectoryName);
+
+                EnsureNoSqliteSidecars(
+                    seedFixture.SeedDatabasePath);
+
+                // Every seed-dependent case receives an independently mutable vault.
+                InfrastructureVaultSeedDirectoryCopier.CopyDirectory(
+                    seedFixture.SeedVaultDirectory,
+                    RootDirectory,
+                    _workspace);
+
+                SeededBackupDirectory =
+                    Path.Combine(
+                        BackupDestinationDirectory,
+                        seedFixture.BackupDirectoryName);
+
+                // The backup is copied independently from the immutable source.
+                InfrastructureVaultSeedDirectoryCopier.CopyDirectory(
+                    seedFixture.SeedBackupDirectory,
+                    SeededBackupDirectory,
+                    _workspace);
+            }
 
             DataPaths =
                 new DeskVaultDataPaths(
@@ -1438,118 +1520,224 @@ public sealed class VaultRestoreCandidateStagerTests
             _serviceProvider =
                 services.BuildServiceProvider();
 
+            // Provider disposal and seed verification must complete before
+            // the owning workspace is allowed to remove its files.
+            _workspace.RegisterCleanupPrerequisite(
+                DisposeServicesAndVerifySeedIntegrityAsync);
+
             AuthenticateSession(
                 _serviceProvider.GetRequiredService<IApplicationSecuritySession>());
         }
 
         /// <summary>
-        /// Gets the isolated canonical vault root directory.
+        /// Creates the existing independent empty-vault fixture used by
+        /// the two non-seed test cases.
+        /// </summary>
+        public RestoreCandidateStagerTestFixture()
+            : this(
+                TemporaryTestWorkspace.Create(
+                    nameof(VaultRestoreCandidateStagerTests)),
+                null)
+        {
+        }
+
+        /// <summary>
+        /// Creates a fresh per-test fixture by copying both immutable seed
+        /// directories into a newly owned workspace.
+        /// </summary>
+        /// <param name="seedFixture">The lazily initialized class-level seed.</param>
+        /// <param name="cancellationToken">The current test cancellation token.</param>
+        /// <returns>A fixture with independent vault, backup, provider, and session state.</returns>
+        public static async Task<RestoreCandidateStagerTestFixture> CreateSeededAsync(
+            InfrastructureVaultSeedFixture seedFixture,
+            CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(seedFixture);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            await seedFixture
+                .EnsureInitializedAsync()
+                .ConfigureAwait(false);
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            TemporaryTestWorkspace workspace =
+                TemporaryTestWorkspace.Create(
+                    nameof(VaultRestoreCandidateStagerTests));
+
+            try
+            {
+                RestoreCandidateStagerTestFixture fixture =
+                    new(
+                        workspace,
+                        seedFixture);
+
+                cancellationToken.ThrowIfCancellationRequested();
+
+                return fixture;
+            }
+            catch
+            {
+                // The workspace owns partially copied content and any
+                // registered provider cleanup prerequisite.
+                await workspace.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// Gets the unique canonical vault root directory for this test.
         /// </summary>
         public string RootDirectory { get; }
 
         /// <summary>
-        /// Gets the directory into which the fixture publishes a completed backup.
+        /// Gets this test's independent backup directory parent.
         /// </summary>
         public string BackupDestinationDirectory { get; }
 
         /// <summary>
-        /// Gets the directory containing the temporary source document.
+        /// Gets this test's independent source directory for package and mutation files.
         /// </summary>
         public string SourceDirectory { get; }
 
         /// <summary>
-        /// Gets the configured canonical vault paths.
+        /// Gets the independent canonical vault paths configured for this provider.
         /// </summary>
         public DeskVaultDataPaths DataPaths { get; }
 
         /// <summary>
-        /// Gets the production service provider used by the test.
+        /// Gets the copied backup directory, or an empty string for a non-seed fixture.
+        /// </summary>
+        public string SeededBackupDirectory { get; }
+
+        /// <summary>
+        /// Gets the test-owned production service provider.
         /// </summary>
         public ServiceProvider Services =>
             _serviceProvider;
 
         /// <summary>
-        /// Initializes the canonical vault, imports one document, and creates
-        /// a complete backup set using the production backup service.
+        /// Disposes the provider once, then verifies that the class-level immutable
+        /// seed retains its complete directory inventory and original file SHA-256
+        /// fingerprints before the test-owned workspace is allowed to be deleted.
         /// </summary>
-        public async Task<string> CreateValidBackupAsync(
-            CancellationToken cancellationToken)
+        private async Task DisposeServicesAndVerifySeedIntegrityAsync()
         {
-            await _serviceProvider
-                .GetRequiredService<DatabaseInitializer>()
-                .InitializeAsync(
-                    cancellationToken);
+            await DisposeServicesAsync().ConfigureAwait(false);
 
-            string sourceFilePath =
-                Path.Combine(
-                    SourceDirectory,
-                    "restore-candidate-stager-test.txt");
+            if (_seedFixture is null)
+            {
+                return;
+            }
 
-            await File.WriteAllTextAsync(
-                sourceFilePath,
-                DocumentContent,
-                cancellationToken);
+            IReadOnlyDictionary<string, string> expectedFingerprints =
+                _seedFixture.ExpectedSeedFileFingerprints;
 
-            ImportDocumentResult importResult =
-                await _serviceProvider
-                    .GetRequiredService<ImportDocumentHandler>()
-                    .HandleAsync(
-                        new ImportDocumentCommand(
-                            sourceFilePath,
-                            "Restore Candidate Stager Test"),
-                        cancellationToken);
+            IReadOnlyDictionary<string, string> observedFingerprints =
+                await _seedFixture
+                    .CaptureSeedFileFingerprintsAsync()
+                    .ConfigureAwait(false);
 
             Assert.Equal(
-                ImportDocumentResultStatus.Success,
-                importResult.Status);
+                expectedFingerprints.Count,
+                observedFingerprints.Count);
 
-            Assert.NotNull(
-                importResult.DocumentId);
+            foreach (KeyValuePair<string, string> expectedFingerprint
+                     in expectedFingerprints)
+            {
+                Assert.True(
+                    observedFingerprints.TryGetValue(
+                        expectedFingerprint.Key,
+                        out string? observedFingerprint),
+                    $"The immutable seed file '{expectedFingerprint.Key}' is missing.");
 
-            CreateVaultBackupResult backupResult =
-                await _serviceProvider
-                    .GetRequiredService<IVaultBackupService>()
-                    .CreateAsync(
-                        BackupDestinationDirectory,
-                        cancellationToken);
+                Assert.Equal(
+                    expectedFingerprint.Value,
+                    observedFingerprint);
+            }
+
+            // File fingerprints cannot detect added or removed empty directories.
+            // Compare the full normalized directory inventory independently.
+            IReadOnlyList<string> expectedDirectoryPaths =
+                _seedFixture.ExpectedSeedDirectoryPaths;
+
+            IReadOnlyList<string> observedDirectoryPaths =
+                await _seedFixture
+                    .CaptureSeedDirectoryInventoryAsync()
+                    .ConfigureAwait(false);
 
             Assert.Equal(
-                CreateVaultBackupResultStatus.Completed,
-                backupResult.Status);
+                expectedDirectoryPaths.Count,
+                observedDirectoryPaths.Count);
 
-            Assert.NotNull(
-                backupResult.BackupId);
+            Assert.Equal(
+                expectedDirectoryPaths.ToArray(),
+                observedDirectoryPaths.ToArray());
+        }
 
-            string backupDirectory =
-                Assert.IsType<string>(
-                    backupResult.BackupDirectoryPath);
+        /// <summary>
+        /// Performs the one provider-disposal attempt and shares its terminal
+        /// outcome with any repeated workspace cleanup invocation.
+        /// </summary>
+        private Task DisposeServicesAsync()
+        {
+            lock (_serviceProviderDisposalSync)
+            {
+                _serviceProviderDisposalTask ??=
+                    _serviceProvider.DisposeAsync().AsTask();
 
-            Assert.True(
-                Directory.Exists(backupDirectory));
-
-            return backupDirectory;
+                return _serviceProviderDisposalTask;
+            }
         }
 
         /// <inheritdoc />
         public async ValueTask DisposeAsync()
         {
-            await _serviceProvider.DisposeAsync();
+            // TemporaryTestWorkspace runs provider disposal and seed-integrity
+            // verification before deleting this test's copied vault and backup.
+            await _workspace.DisposeAsync().ConfigureAwait(false);
+        }
 
-            if (Directory.Exists(_temporaryRoot))
+        /// <summary>
+        /// Verifies that the seed database has no active SQLite sidecars
+        /// before its immutable directory is copied into a test workspace.
+        /// </summary>
+        /// <param name="databasePath">The seed's canonical encrypted database path.</param>
+        private static void EnsureNoSqliteSidecars(
+            string databasePath)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
+
+            string[] sidecarSuffixes =
+            [
+                "-wal",
+                "-shm",
+                "-journal"
+            ];
+
+            foreach (string suffix in sidecarSuffixes)
             {
-                Directory.Delete(
-                    _temporaryRoot,
-                    recursive: true);
+                string sidecarPath =
+                    databasePath + suffix;
+
+                if (File.Exists(sidecarPath))
+                {
+                    throw new IOException(
+                        $"The immutable seed database has an unexpected SQLite sidecar: {Path.GetFileName(sidecarPath)}.");
+                }
             }
         }
 
         /// <summary>
-        /// Completes a successful authentication transition for the isolated
-        /// application security session used by the fixture.
+        /// Completes a successful authentication transition for this test's
+        /// independent Application security session.
         /// </summary>
+        /// <param name="securitySession">The per-test application security session.</param>
         private static void AuthenticateSession(
             IApplicationSecuritySession securitySession)
         {
+            ArgumentNullException.ThrowIfNull(securitySession);
+
             ApplicationSecuritySessionAttempt attempt =
                 securitySession.BeginAuthentication();
 
