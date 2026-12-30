@@ -11,6 +11,7 @@ using DeskVault.Infrastructure.Persistence;
 using DeskVault.Infrastructure.Persistence.Context;
 using DeskVault.Infrastructure.Restore;
 using DeskVault.Infrastructure.Services;
+using DeskVault.Tests.ProcessHosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -43,8 +44,29 @@ namespace DeskVault.Infrastructure.Tests;
 /// These tests verify the published canonical paths and ensure candidate-format
 /// filenames are not left behind in the canonical Documents directory.
 /// </remarks>
-public sealed class VaultRestoreServiceIntegrationTests
+public sealed class VaultRestoreServiceIntegrationTests :
+    IClassFixture<InfrastructureVaultSeedFixture>
 {
+    /// <summary>
+    /// Provides the lazily initialized immutable production seed shared by
+    /// the restore-service integration-test cases that require it.
+    /// </summary>
+    private readonly InfrastructureVaultSeedFixture _seedFixture;
+
+    /// <summary>
+    /// Initializes the restore-service test class with its class-scoped seed.
+    /// Seed creation remains lazy until a seeded fixture is requested.
+    /// </summary>
+    /// <param name="seedFixture">
+    /// The class-scoped immutable production seed fixture.
+    /// </param>
+    public VaultRestoreServiceIntegrationTests(
+        InfrastructureVaultSeedFixture seedFixture)
+    {
+        ArgumentNullException.ThrowIfNull(seedFixture);
+        _seedFixture = seedFixture;
+    }
+
     /// <summary>
     /// Identifies the document present in the authoritative vault before a restore.
     /// </summary>
@@ -68,6 +90,67 @@ public sealed class VaultRestoreServiceIntegrationTests
     /// </summary>
     private const string LaterDocumentContent =
         "A later document that must be removed by a successful restore.";
+
+    /// <summary>
+    /// Verifies that a restore-service fixture can consume the shared
+    /// production-generated seed without repeating production initialization.
+    /// </summary>
+    [Fact]
+    public async Task RestoreServiceTestFixture_WhenCreatedFromSeed_UsesProductionGeneratedState()
+    {
+        // Arrange
+        CancellationToken cancellationToken =
+            TestContext.Current.CancellationToken;
+
+        // Act
+        await using var fixture =
+            await RestoreServiceTestFixture.CreateSeededAsync(
+                _seedFixture,
+                cancellationToken);
+
+        // Assert: seed generation has already disposed its provider.
+        Assert.True(_seedFixture.IsSeedProviderDisposed);
+
+        Assert.True(
+            File.Exists(fixture.DataPaths.DatabasePath));
+
+        Assert.True(
+            Directory.Exists(fixture.SeededBackupDirectoryPath));
+
+        Assert.Equal(
+            _seedFixture.BackupId,
+            fixture.SeededBackupId);
+
+        Assert.Equal(
+            _seedFixture.OriginalDocumentId,
+            fixture.OriginalDocumentId);
+
+        Assert.Equal(
+            _seedFixture.LaterDocumentId,
+            fixture.LaterDocumentId);
+
+        // The test fixture must own copies rather than use the immutable
+        // source directories directly.
+        Assert.NotEqual(
+            Path.GetFullPath(_seedFixture.SeedVaultDirectory),
+            Path.GetFullPath(fixture.RootDirectory));
+
+        Assert.NotEqual(
+            Path.GetFullPath(_seedFixture.SeedBackupDirectory),
+            Path.GetFullPath(fixture.SeededBackupDirectoryPath));
+
+        Guid[] canonicalDocumentIds =
+            await fixture.ReadCanonicalDocumentIdsAsync(
+                cancellationToken);
+
+        Assert.Equal(
+            new[]
+            {
+                _seedFixture.OriginalDocumentId,
+                _seedFixture.LaterDocumentId
+            }.OrderBy(documentId => documentId),
+            canonicalDocumentIds);
+    }
 
     /// <summary>
     /// Asserts that a preparation exception maps to the expected safe restore status without assigning a
@@ -379,27 +462,31 @@ public sealed class VaultRestoreServiceIntegrationTests
     public async Task RestoreAsync_WhenBackupIsValid_RestoresRequestedVaultAndRemovesLaterDocument()
     {
         // Arrange
-        await using var fixture =
-            new RestoreServiceTestFixture();
-
         CancellationToken cancellationToken =
             TestContext.Current.CancellationToken;
 
-        Guid originalDocumentId =
-            await fixture.ImportDocumentAsync(
-                OriginalDocumentFileName,
-                OriginalDocumentContent,
+        await using var fixture =
+            await RestoreServiceTestFixture.CreateSeededAsync(
+                _seedFixture,
                 cancellationToken);
 
-        CreatedVaultBackup requestedBackup =
-            await fixture.CreateBackupAsync(
-                cancellationToken);
+        // The immutable seed preserves the original-before-backup and
+        // later-after-backup relationship generated by production services.
+        Guid originalDocumentId =
+            fixture.OriginalDocumentId;
+
+        Guid requestedBackupId =
+            fixture.SeededBackupId;
+
+        string requestedBackupDirectoryPath =
+            fixture.SeededBackupDirectoryPath;
 
         Guid laterDocumentId =
-            await fixture.ImportDocumentAsync(
-                LaterDocumentFileName,
-                LaterDocumentContent,
-                cancellationToken);
+            fixture.LaterDocumentId;
+
+        Assert.NotEqual(Guid.Empty, requestedBackupId);
+        Assert.False(string.IsNullOrWhiteSpace(requestedBackupDirectoryPath));
+        Assert.NotEqual(originalDocumentId, laterDocumentId);
 
         Guid[] documentIdsBeforeRestore =
             await fixture.ReadCanonicalDocumentIdsAsync(
@@ -418,7 +505,7 @@ public sealed class VaultRestoreServiceIntegrationTests
             await fixture.Services
                 .GetRequiredService<IVaultRestoreService>()
                 .RestoreAsync(
-                    requestedBackup.BackupDirectoryPath,
+                    requestedBackupDirectoryPath,
                     cancellationToken,
                     progress);
 
@@ -429,7 +516,7 @@ public sealed class VaultRestoreServiceIntegrationTests
             restoreResult.Status);
 
         Assert.Equal(
-            requestedBackup.BackupId,
+            requestedBackupId,
             restoreResult.BackupId);
 
                 RestoreVaultProgress[] stageNotifications =
@@ -488,8 +575,12 @@ public sealed class VaultRestoreServiceIntegrationTests
                 await restoredDocumentReader.ReadToEndAsync(cancellationToken);
         }
 
+        const string expectedOriginalDocumentContent =
+            "DeskVault restore candidate staging verification payload. " +
+            "This plaintext must remain absent from the staged candidate files.";
+
         Assert.Equal(
-            OriginalDocumentContent,
+            expectedOriginalDocumentContent,
             restoredDocumentContent);
 
         VaultRestoreJournalStore journalStore =
@@ -504,7 +595,7 @@ public sealed class VaultRestoreServiceIntegrationTests
             await fixture.Services
                 .GetRequiredService<IVaultRestoreService>()
                 .RestoreAsync(
-                    requestedBackup.BackupDirectoryPath,
+                    requestedBackupDirectoryPath,
                     cancellationToken);
 
         Assert.Equal(
@@ -512,7 +603,7 @@ public sealed class VaultRestoreServiceIntegrationTests
             repeatedRestoreResult.Status);
 
         Assert.Equal(
-            requestedBackup.BackupId,
+            requestedBackupId,
             repeatedRestoreResult.BackupId);
 
         Assert.Null(
@@ -571,30 +662,29 @@ public sealed class VaultRestoreServiceIntegrationTests
     public async Task RestoreAsync_WhenTerminalCleanupCannotDeleteRollbackBackupFile_PreservesCommittedPlanAndStartupResumesCleanup()
     {
         // Arrange
-        await using var fixture =
-            new RestoreServiceTestFixture();
-
         CancellationToken cancellationToken =
             TestContext.Current.CancellationToken;
 
+        await using var fixture =
+            await RestoreServiceTestFixture.CreateSeededAsync(
+                _seedFixture,
+                cancellationToken);
+
         Guid originalDocumentId =
-            await fixture.ImportDocumentAsync(
-                OriginalDocumentFileName,
-                OriginalDocumentContent,
-                cancellationToken);
-
-        CreatedVaultBackup requestedBackup =
-            await fixture.CreateBackupAsync(
-                cancellationToken);
-
+            fixture.OriginalDocumentId;
+        Guid requestedBackupId =
+            fixture.SeededBackupId;
+        string requestedBackupDirectoryPath =
+            fixture.SeededBackupDirectoryPath;
         Guid laterDocumentId =
-            await fixture.ImportDocumentAsync(
-                LaterDocumentFileName,
-                LaterDocumentContent,
-                cancellationToken);
+            fixture.LaterDocumentId;
+
+        Assert.NotEqual(Guid.Empty, requestedBackupId);
+        Assert.False(string.IsNullOrWhiteSpace(requestedBackupDirectoryPath));
+        Assert.NotEqual(originalDocumentId, laterDocumentId);
 
         fixture.BlockTerminalCleanupOnRollbackBackupFileAfterPostPromotionVerification(
-            requestedBackup.BackupId);
+            requestedBackupId);
 
         // Act: promotion and verification succeed. Terminal cleanup encounters
         // the read-only rollback-backup file after its cleanup plan is persisted.
@@ -602,7 +692,7 @@ public sealed class VaultRestoreServiceIntegrationTests
             await fixture.Services
                 .GetRequiredService<IVaultRestoreService>()
                 .RestoreAsync(
-                    requestedBackup.BackupDirectoryPath,
+                    requestedBackupDirectoryPath,
                     cancellationToken);
 
         // Assert: a durable commit remains successful even though post-commit
@@ -612,7 +702,7 @@ public sealed class VaultRestoreServiceIntegrationTests
             restoreResult.Status);
 
         Assert.Equal(
-            requestedBackup.BackupId,
+            requestedBackupId,
             restoreResult.BackupId);
 
         string blockerFilePath =
@@ -762,27 +852,28 @@ public sealed class VaultRestoreServiceIntegrationTests
     public async Task RestoreAsync_WhenPostPromotionVerificationFails_RestoresAndVerifiesPreviousVault()
     {
         // Arrange
-        await using var fixture =
-            new RestoreServiceTestFixture();
-
         CancellationToken cancellationToken =
             TestContext.Current.CancellationToken;
 
+        await using var fixture =
+            await RestoreServiceTestFixture.CreateSeededAsync(
+                _seedFixture,
+                cancellationToken);
+
+        // The immutable production seed preserves the original-before-backup
+        // and later-after-backup relationship created by production services.
         Guid originalDocumentId =
-            await fixture.ImportDocumentAsync(
-                OriginalDocumentFileName,
-                OriginalDocumentContent,
-                cancellationToken);
-
-        CreatedVaultBackup requestedBackup =
-            await fixture.CreateBackupAsync(
-                cancellationToken);
-
+            fixture.OriginalDocumentId;
+        Guid requestedBackupId =
+            fixture.SeededBackupId;
+        string requestedBackupDirectoryPath =
+            fixture.SeededBackupDirectoryPath;
         Guid laterDocumentId =
-            await fixture.ImportDocumentAsync(
-                LaterDocumentFileName,
-                LaterDocumentContent,
-                cancellationToken);
+            fixture.LaterDocumentId;
+
+        Assert.NotEqual(Guid.Empty, requestedBackupId);
+        Assert.False(string.IsNullOrWhiteSpace(requestedBackupDirectoryPath));
+        Assert.NotEqual(originalDocumentId, laterDocumentId);
 
         Guid[] documentIdsBeforeRestore =
             await fixture.ReadCanonicalDocumentIdsAsync(
@@ -793,14 +884,14 @@ public sealed class VaultRestoreServiceIntegrationTests
         // The decorator targets only this backup identity, so recovery of the
         // independently captured previous-state backup remains unaffected.
         fixture.FailPostPromotionVerificationFor(
-            requestedBackup.BackupId);
+            requestedBackupId);
 
         // Act
         RestoreVaultResult restoreResult =
             await fixture.Services
                 .GetRequiredService<IVaultRestoreService>()
                 .RestoreAsync(
-                    requestedBackup.BackupDirectoryPath,
+                    requestedBackupDirectoryPath,
                     cancellationToken);
 
         // Assert: the service must not report completion for an unverified
@@ -824,7 +915,7 @@ public sealed class VaultRestoreServiceIntegrationTests
                 StringComparison.Ordinal));
 
         Assert.Equal(
-            requestedBackup.BackupId,
+            requestedBackupId,
             restoreResult.BackupId);
 
         // Verify that the failure was injected at post-promotion recovery,
@@ -907,8 +998,12 @@ public sealed class VaultRestoreServiceIntegrationTests
                 await restoredOriginalDocumentReader.ReadToEndAsync(cancellationToken);
         }
 
+        const string expectedOriginalDocumentContent =
+            "DeskVault restore candidate staging verification payload. " +
+            "This plaintext must remain absent from the staged candidate files.";
+
         Assert.Equal(
-            OriginalDocumentContent,
+            expectedOriginalDocumentContent,
             restoredOriginalDocumentContent);
 
         VaultRestoreJournal? rolledBackJournal =
@@ -931,27 +1026,28 @@ public sealed class VaultRestoreServiceIntegrationTests
     public async Task RestoreAsync_WhenRollbackFails_ReturnsRecoveryRequiredAndBlocksAdmissionUntilRecoverySucceeds()
     {
         // Arrange
-        await using var fixture =
-            new RestoreServiceTestFixture();
-
         CancellationToken cancellationToken =
             TestContext.Current.CancellationToken;
 
+        await using var fixture =
+            await RestoreServiceTestFixture.CreateSeededAsync(
+                _seedFixture,
+                cancellationToken);
+
+        // The immutable production seed supplies the original document,
+        // its production-generated backup, and the later document.
         Guid originalDocumentId =
-            await fixture.ImportDocumentAsync(
-                OriginalDocumentFileName,
-                OriginalDocumentContent,
-                cancellationToken);
-
-        CreatedVaultBackup requestedBackup =
-            await fixture.CreateBackupAsync(
-                cancellationToken);
-
+            fixture.OriginalDocumentId;
+        Guid requestedBackupId =
+            fixture.SeededBackupId;
+        string requestedBackupDirectoryPath =
+            fixture.SeededBackupDirectoryPath;
         Guid laterDocumentId =
-            await fixture.ImportDocumentAsync(
-                LaterDocumentFileName,
-                LaterDocumentContent,
-                cancellationToken);
+            fixture.LaterDocumentId;
+
+        Assert.NotEqual(Guid.Empty, requestedBackupId);
+        Assert.False(string.IsNullOrWhiteSpace(requestedBackupDirectoryPath));
+        Assert.NotEqual(originalDocumentId, laterDocumentId);
 
         Guid[] expectedPreviousDocumentIds =
             [.. new[]
@@ -967,14 +1063,14 @@ public sealed class VaultRestoreServiceIntegrationTests
                 cancellationToken));
 
         fixture.FailPostPromotionVerificationAndBlockPreviousCandidateDatabase(
-            requestedBackup.BackupId);
+            requestedBackupId);
 
         // Act
         RestoreVaultResult restoreResult =
             await fixture.Services
                 .GetRequiredService<IVaultRestoreService>()
                 .RestoreAsync(
-                    requestedBackup.BackupDirectoryPath,
+                    requestedBackupDirectoryPath,
                     cancellationToken);
 
         // Assert
@@ -999,7 +1095,7 @@ public sealed class VaultRestoreServiceIntegrationTests
                     StringComparison.Ordinal));
 
         Assert.Equal(
-            requestedBackup.BackupId,
+            requestedBackupId,
             restoreResult.BackupId);
 
         Assert.Equal(
@@ -1092,27 +1188,27 @@ public sealed class VaultRestoreServiceIntegrationTests
     public async Task AcquireAsync_WhenPreparedRestoreWasInterrupted_RollsBackBeforeReturningSharedAdmission()
     {
         // Arrange
-        await using var fixture =
-            new RestoreServiceTestFixture();
-
         CancellationToken cancellationToken =
             TestContext.Current.CancellationToken;
 
+        await using var fixture =
+            await RestoreServiceTestFixture.CreateSeededAsync(
+                _seedFixture,
+                cancellationToken);
+
+        // Reuse the immutable production-generated original-vault and backup state.
         Guid originalDocumentId =
-            await fixture.ImportDocumentAsync(
-                OriginalDocumentFileName,
-                OriginalDocumentContent,
-                cancellationToken);
-
-        CreatedVaultBackup requestedBackup =
-            await fixture.CreateBackupAsync(
-                cancellationToken);
-
+            fixture.OriginalDocumentId;
+        Guid requestedBackupId =
+            fixture.SeededBackupId;
+        string requestedBackupDirectoryPath =
+            fixture.SeededBackupDirectoryPath;
         Guid laterDocumentId =
-            await fixture.ImportDocumentAsync(
-                LaterDocumentFileName,
-                LaterDocumentContent,
-                cancellationToken);
+            fixture.LaterDocumentId;
+
+        Assert.NotEqual(Guid.Empty, requestedBackupId);
+        Assert.False(string.IsNullOrWhiteSpace(requestedBackupDirectoryPath));
+        Assert.NotEqual(originalDocumentId, laterDocumentId);
 
         Guid[] expectedPreviousDocumentIds =
             [.. new[]
@@ -1133,7 +1229,7 @@ public sealed class VaultRestoreServiceIntegrationTests
 
         await using VaultRestorePreparedOperation preparedOperation =
             (await operationPreparer.PrepareAsync(
-                requestedBackup.BackupDirectoryPath,
+                requestedBackupDirectoryPath,
                 cancellationToken))
             ?? throw new InvalidOperationException(
                 "The restore operation could not acquire exclusive maintenance ownership.");
@@ -1146,7 +1242,7 @@ public sealed class VaultRestoreServiceIntegrationTests
             preparedOperation.Journal.Phase);
 
         Assert.Equal(
-            requestedBackup.BackupId,
+            requestedBackupId,
             preparedOperation.Journal.RequestedBackupId);
 
         // Simulate process termination after preparation but before promotion.
@@ -1203,27 +1299,24 @@ public sealed class VaultRestoreServiceIntegrationTests
     public async Task AcquireAsync_WhenComponentPromotionCompletedButRestoreWasInterrupted_RollsBackBeforeReturningSharedAdmission()
     {
         // Arrange
-        await using var fixture =
-            new RestoreServiceTestFixture();
-
         CancellationToken cancellationToken =
             TestContext.Current.CancellationToken;
 
+        await using var fixture =
+            await RestoreServiceTestFixture.CreateSeededAsync(
+                _seedFixture,
+                cancellationToken);
+
+        // Reuse the immutable production-generated vault and backup state.
         Guid originalDocumentId =
-            await fixture.ImportDocumentAsync(
-                OriginalDocumentFileName,
-                OriginalDocumentContent,
-                cancellationToken);
-
-        CreatedVaultBackup requestedBackup =
-            await fixture.CreateBackupAsync(
-                cancellationToken);
-
+            fixture.OriginalDocumentId;
+        string requestedBackupDirectoryPath =
+            fixture.SeededBackupDirectoryPath;
         Guid laterDocumentId =
-            await fixture.ImportDocumentAsync(
-                LaterDocumentFileName,
-                LaterDocumentContent,
-                cancellationToken);
+            fixture.LaterDocumentId;
+
+        Assert.False(string.IsNullOrWhiteSpace(requestedBackupDirectoryPath));
+        Assert.NotEqual(originalDocumentId, laterDocumentId);
 
         Guid[] expectedPreviousDocumentIds =
             [.. new[]
@@ -1244,7 +1337,7 @@ public sealed class VaultRestoreServiceIntegrationTests
 
         await using VaultRestorePreparedOperation preparedOperation =
             (await operationPreparer.PrepareAsync(
-                requestedBackup.BackupDirectoryPath,
+                requestedBackupDirectoryPath,
                 cancellationToken))
             ?? throw new InvalidOperationException(
                 "The restore operation could not acquire exclusive maintenance ownership.");
@@ -1495,24 +1588,22 @@ public sealed class VaultRestoreServiceIntegrationTests
         bool rollbackBackupIsPublished)
     {
         // Arrange
-        await using var fixture =
-            new RestoreServiceTestFixture();
-
         CancellationToken cancellationToken =
             TestContext.Current.CancellationToken;
 
-        // Create real canonical state and a valid requested backup. The
-        // requested backup is external to this interrupted preparation and
-        // must remain untouched by preparation cleanup.
-        Guid documentId =
-            await fixture.ImportDocumentAsync(
-                "marker-retired-recovery.txt",
-                "Canonical document retained while interrupted preparation is cleaned.",
+        await using var fixture =
+            await RestoreServiceTestFixture.CreateSeededAsync(
+                _seedFixture,
                 cancellationToken);
 
-        CreatedVaultBackup requestedBackup =
-            await fixture.CreateBackupAsync(
-                cancellationToken);
+        // Reuse the immutable production-generated requested backup and original document.
+        Guid documentId =
+            fixture.OriginalDocumentId;
+        string requestedBackupDirectoryPath =
+            fixture.SeededBackupDirectoryPath;
+
+        Assert.NotEqual(Guid.Empty, documentId);
+        Assert.False(string.IsNullOrWhiteSpace(requestedBackupDirectoryPath));
 
         VaultRestoreJournalStore journalStore =
             fixture.Services.GetRequiredService<VaultRestoreJournalStore>();
@@ -1573,7 +1664,7 @@ public sealed class VaultRestoreServiceIntegrationTests
             // successful StageAsync retires its temporary ownership marker.
             VaultRestoreCandidate requestedCandidate =
                 await candidateStager.StageAsync(
-                    requestedBackup.BackupDirectoryPath,
+                    requestedBackupDirectoryPath,
                     preparationIntent.RequestedCandidateDirectoryId,
                     cancellationToken);
 
@@ -1748,7 +1839,7 @@ public sealed class VaultRestoreServiceIntegrationTests
         // Cleanup must not remove the separately published requested backup
         // or change the canonical authoritative vault.
         Assert.True(
-            Directory.Exists(requestedBackup.BackupDirectoryPath));
+            Directory.Exists(requestedBackupDirectoryPath));
 
         Guid[] canonicalDocumentIds =
             await fixture.ReadCanonicalDocumentIdsAsync(
@@ -1913,34 +2004,35 @@ public sealed class VaultRestoreServiceIntegrationTests
         var checkpoint =
             new FailAfterCommittedJournalPublicationCheckpoint();
 
-        await using var fixture =
-            new RestoreServiceTestFixture(checkpoint);
-
         CancellationToken cancellationToken =
             TestContext.Current.CancellationToken;
 
+        await using var fixture =
+            await RestoreServiceTestFixture.CreateSeededAsync(
+                _seedFixture,
+                cancellationToken,
+                checkpoint);
+
+        // Reuse the immutable production-generated vault and backup state.
         Guid originalDocumentId =
-            await fixture.ImportDocumentAsync(
-                OriginalDocumentFileName,
-                OriginalDocumentContent,
-                cancellationToken);
-
-        CreatedVaultBackup requestedBackup =
-            await fixture.CreateBackupAsync(
-                cancellationToken);
-
+            fixture.OriginalDocumentId;
+        Guid requestedBackupId =
+            fixture.SeededBackupId;
+        string requestedBackupDirectoryPath =
+            fixture.SeededBackupDirectoryPath;
         Guid laterDocumentId =
-            await fixture.ImportDocumentAsync(
-                LaterDocumentFileName,
-                LaterDocumentContent,
-                cancellationToken);
+            fixture.LaterDocumentId;
+
+        Assert.NotEqual(Guid.Empty, requestedBackupId);
+        Assert.False(string.IsNullOrWhiteSpace(requestedBackupDirectoryPath));
+        Assert.NotEqual(originalDocumentId, laterDocumentId);
 
         // Act
         RestoreVaultResult restoreResult =
             await fixture.Services
                 .GetRequiredService<IVaultRestoreService>()
                 .RestoreAsync(
-                    requestedBackup.BackupDirectoryPath,
+                    requestedBackupDirectoryPath,
                     cancellationToken);
 
         // Assert: the checkpoint must have failed after the Committed
@@ -1952,7 +2044,7 @@ public sealed class VaultRestoreServiceIntegrationTests
             restoreResult.Status);
 
         Assert.Equal(
-            requestedBackup.BackupId,
+            requestedBackupId,
             restoreResult.BackupId);
 
         RestoreTestLogEntry committedWarning =
@@ -2003,7 +2095,7 @@ public sealed class VaultRestoreServiceIntegrationTests
     /// durably published by the restore journal store.
     /// </summary>
     private sealed class FailAfterCommittedJournalPublicationCheckpoint
-        : DeskVault.Infrastructure.Restore.IVaultRestoreCheckpoint
+        : IVaultRestoreCheckpoint
     {
         /// <summary>
         /// Test-only exception detail that must never be included in diagnostics.
@@ -2021,11 +2113,11 @@ public sealed class VaultRestoreServiceIntegrationTests
 
         /// <inheritdoc />
         public ValueTask ReachAsync(
-            DeskVault.Infrastructure.Restore.VaultRestoreCheckpoint checkpoint,
+            VaultRestoreCheckpoint checkpoint,
             CancellationToken cancellationToken = default)
         {
             if (checkpoint.Kind ==
-                    DeskVault.Infrastructure.Restore.VaultRestoreCheckpointKind.JournalPhasePublished &&
+                    VaultRestoreCheckpointKind.JournalPhasePublished &&
                 checkpoint.JournalPhase ==
                     VaultRestoreJournalPhase.Committed &&
                 Interlocked.CompareExchange(
@@ -2047,6 +2139,16 @@ public sealed class VaultRestoreServiceIntegrationTests
     /// </summary>
     private sealed class RestoreServiceTestFixture : IAsyncDisposable
     {
+        /// <summary>
+        /// Owns the complete per-test filesystem lifecycle and cleanup boundary.
+        /// </summary>
+        private readonly TemporaryTestWorkspace _workspace;
+
+        /// <summary>
+        /// References the immutable class-level seed for copy and integrity verification.
+        /// </summary>
+        private readonly InfrastructureVaultSeedFixture? _seedFixture;
+
         /// <summary>
         /// Owns the temporary parent directory containing this fixture's vault,
         /// backup destination and source-document directory.
@@ -2091,17 +2193,45 @@ public sealed class VaultRestoreServiceIntegrationTests
             _restoreLogger.Entries;
 
         /// <summary>
-        /// Initializes the isolated test filesystem and production services,
-        /// including the session-authorized key-recovery capability.
+        /// Creates the existing independent empty-vault fixture and initializes
+        /// its production services, including session-authorized key recovery.
         /// </summary>
+        /// <param name="restoreCheckpoint">
+        /// An optional restore checkpoint supplied by a targeted test.
+        /// </param>
         public RestoreServiceTestFixture(
-            DeskVault.Infrastructure.Restore.IVaultRestoreCheckpoint? restoreCheckpoint = null)
+            IVaultRestoreCheckpoint? restoreCheckpoint = null)
+            : this(
+                TemporaryTestWorkspace.Create(
+                    nameof(VaultRestoreServiceIntegrationTests)),
+                null,
+                restoreCheckpoint)
         {
-            _temporaryRoot =
-                Path.Combine(
-                    Path.GetTempPath(),
-                    nameof(VaultRestoreServiceIntegrationTests),
-                    Guid.NewGuid().ToString("N"));
+        }
+
+        /// <summary>
+        /// Creates an isolated restore-service fixture, optionally initialized
+        /// from independently copied immutable production seed directories.
+        /// </summary>
+        /// <param name="workspace">
+        /// The temporary workspace that owns this fixture's filesystem.
+        /// </param>
+        /// <param name="seedFixture">
+        /// The immutable production seed, or null for the existing empty-vault path.
+        /// </param>
+        /// <param name="restoreCheckpoint">
+        /// An optional restore checkpoint supplied by a targeted test.
+        /// </param>
+        private RestoreServiceTestFixture(
+            TemporaryTestWorkspace workspace,
+            InfrastructureVaultSeedFixture? seedFixture,
+            IVaultRestoreCheckpoint? restoreCheckpoint)
+        {
+            ArgumentNullException.ThrowIfNull(workspace);
+
+            _workspace = workspace;
+            _seedFixture = seedFixture;
+            _temporaryRoot = _workspace.RootDirectory;
 
             RootDirectory =
                 Path.Combine(
@@ -2118,13 +2248,87 @@ public sealed class VaultRestoreServiceIntegrationTests
                     _temporaryRoot,
                     "Source");
 
-            Directory.CreateDirectory(RootDirectory);
             Directory.CreateDirectory(BackupDestinationDirectory);
             Directory.CreateDirectory(SourceDirectory);
+
+            SeededBackupDirectoryPath = string.Empty;
+            SeededBackupId = Guid.Empty;
+            OriginalDocumentId = Guid.Empty;
+            LaterDocumentId = Guid.Empty;
+
+            if (seedFixture is null)
+            {
+                // Preserve the existing empty canonical-vault setup for
+                // tests that do not require a production-generated backup.
+                Directory.CreateDirectory(RootDirectory);
+            }
+            else
+            {
+                ArgumentException.ThrowIfNullOrWhiteSpace(
+                    seedFixture.SeedVaultDirectory);
+
+                ArgumentException.ThrowIfNullOrWhiteSpace(
+                    seedFixture.SeedBackupDirectory);
+
+                ArgumentException.ThrowIfNullOrWhiteSpace(
+                    seedFixture.SeedDatabasePath);
+
+                ArgumentException.ThrowIfNullOrWhiteSpace(
+                    seedFixture.BackupDirectoryName);
+
+                if (!seedFixture.IsSeedProviderDisposed)
+                {
+                    throw new InvalidOperationException(
+                        "The production seed provider must be disposed before restore-test seed reuse.");
+                }
+
+                // Reject SQLite auxiliary state before copying the immutable database.
+                EnsureNoSqliteSidecars(
+                    seedFixture.SeedDatabasePath);
+
+                // Every restore-service test receives an independently owned
+                // canonical vault copy beneath this test's workspace.
+                InfrastructureVaultSeedDirectoryCopier.CopyDirectory(
+                    seedFixture.SeedVaultDirectory,
+                    RootDirectory,
+                    _workspace);
+
+                SeededBackupDirectoryPath =
+                    Path.Combine(
+                        BackupDestinationDirectory,
+                        seedFixture.BackupDirectoryName);
+
+                // The backup is copied independently from the immutable source.
+                InfrastructureVaultSeedDirectoryCopier.CopyDirectory(
+                    seedFixture.SeedBackupDirectory,
+                    SeededBackupDirectoryPath,
+                    _workspace);
+
+                SeededBackupId =
+                    seedFixture.BackupId;
+
+                OriginalDocumentId =
+                    seedFixture.OriginalDocumentId;
+
+                LaterDocumentId =
+                    seedFixture.LaterDocumentId;
+
+                // This copy is already initialized by the real production
+                // DatabaseInitializer used during immutable seed generation.
+                _canonicalVaultInitialized = true;
+            }
 
             DataPaths =
                 new DeskVaultDataPaths(
                     RootDirectory);
+
+            if (seedFixture is not null)
+            {
+                // Verify the copied database did not acquire SQLite sidecars
+                // between source validation and test-provider construction.
+                EnsureNoSqliteSidecars(
+                    DataPaths.DatabasePath);
+            }
 
             var services =
                 new ServiceCollection();
@@ -2147,8 +2351,7 @@ public sealed class VaultRestoreServiceIntegrationTests
 
             if (restoreCheckpoint is not null)
             {
-                services.AddSingleton<
-                    DeskVault.Infrastructure.Restore.IVaultRestoreCheckpoint>(
+                services.AddSingleton(
                         restoreCheckpoint);
             }
 
@@ -2158,11 +2361,9 @@ public sealed class VaultRestoreServiceIntegrationTests
             services.AddSingleton<ILogger<VaultRestoreService>>(
                 _restoreLogger);
 
-            // Replace the production key-recovery registration with a
-            // test decorator that continues to use the real Windows DPAPI
-            // recovery implementation and the real session authorization
-            // boundary. Failure remains disarmed unless a test explicitly
-            // targets one backup identity.
+            // Keep the real Windows DPAPI recovery implementation and
+            // session-authorized boundary. The test decorator injects only
+            // the explicitly targeted recovery failures.
             services.AddSingleton<FailingVaultKeyRecoveryService>(
                 serviceProvider =>
                 {
@@ -2189,9 +2390,70 @@ public sealed class VaultRestoreServiceIntegrationTests
             _serviceProvider =
                 services.BuildServiceProvider();
 
+            // Dispose the provider and verify the immutable source before
+            // TemporaryTestWorkspace removes this test's mutable copies.
+            _workspace.RegisterCleanupPrerequisite(
+                DisposeServicesAndVerifySeedIntegrityAsync);
+
             AuthenticateSession(
                 _serviceProvider.GetRequiredService<
                     IApplicationSecuritySession>());
+        }
+
+        /// <summary>
+        /// Creates a new restore-service fixture using independently copied
+        /// encrypted vault and backup directories from the shared class seed.
+        /// </summary>
+        /// <param name="seedFixture">
+        /// The immutable class-scoped production seed.
+        /// </param>
+        /// <param name="cancellationToken">
+        /// The token used to cancel fixture creation before provider construction.
+        /// </param>
+        /// <param name="restoreCheckpoint">
+        /// An optional checkpoint used by restore-specific failure tests.
+        /// </param>
+        /// <returns>
+        /// A restore-service fixture with independent filesystem, provider,
+        /// authenticated session, and recovery-decorator state.
+        /// </returns>
+        public static async Task<RestoreServiceTestFixture> CreateSeededAsync(
+            InfrastructureVaultSeedFixture seedFixture,
+            CancellationToken cancellationToken,
+            IVaultRestoreCheckpoint? restoreCheckpoint = null)
+        {
+            ArgumentNullException.ThrowIfNull(seedFixture);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            await seedFixture
+                .EnsureInitializedAsync()
+                .ConfigureAwait(false);
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            TemporaryTestWorkspace workspace =
+                TemporaryTestWorkspace.Create(
+                    nameof(VaultRestoreServiceIntegrationTests));
+
+            try
+            {
+                RestoreServiceTestFixture fixture =
+                    new(
+                        workspace,
+                        seedFixture,
+                        restoreCheckpoint);
+
+                cancellationToken.ThrowIfCancellationRequested();
+
+                return fixture;
+            }
+            catch
+            {
+                // The workspace owns partial copies and any registered
+                // provider-cleanup prerequisite from failed construction.
+                await workspace.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
         }
 
         /// <summary>
@@ -2213,6 +2475,27 @@ public sealed class VaultRestoreServiceIntegrationTests
         /// Gets the configured paths for the isolated canonical vault.
         /// </summary>
         public DeskVaultDataPaths DataPaths { get; }
+
+        /// <summary>
+        /// Gets the independently copied production backup directory.
+        /// The value is empty for the non-seeded fixture.
+        /// </summary>
+        public string SeededBackupDirectoryPath { get; }
+
+        /// <summary>
+        /// Gets the identity of the production-generated backup copied for this test.
+        /// </summary>
+        public Guid SeededBackupId { get; }
+
+        /// <summary>
+        /// Gets the identity of the document included in the copied production backup.
+        /// </summary>
+        public Guid OriginalDocumentId { get; }
+
+        /// <summary>
+        /// Gets the identity of the document imported after the copied production backup.
+        /// </summary>
+        public Guid LaterDocumentId { get; }
 
         /// <summary>
         /// Gets the production service provider used by the integration test.
@@ -2541,17 +2824,106 @@ public sealed class VaultRestoreServiceIntegrationTests
         /// <inheritdoc />
         public async ValueTask DisposeAsync()
         {
-            // Remove the injected filesystem condition before deleting the fixture root.
+            // The workspace runs registered provider disposal and immutable
+            // seed verification prerequisites before deleting test-owned files.
+            await _workspace.DisposeAsync().ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Releases injected filesystem blockers, disposes the per-test
+        /// production provider, and verifies that the immutable class seed
+        /// retains its original files and complete directory inventory.
+        /// </summary>
+        private async Task DisposeServicesAndVerifySeedIntegrityAsync()
+        {
+            // Restore injected filesystem attributes and release open handles
+            // before provider disposal and workspace cleanup.
             ReleasePreviousCandidateDatabaseBlocker();
             ReleaseTerminalCleanupBlocker();
 
-            await _serviceProvider.DisposeAsync();
+            await _serviceProvider
+                .DisposeAsync()
+                .ConfigureAwait(false);
 
-            if (Directory.Exists(_temporaryRoot))
+            if (_seedFixture is null)
             {
-                Directory.Delete(
-                    _temporaryRoot,
-                    recursive: true);
+                return;
+            }
+
+            IReadOnlyDictionary<string, string> expectedFingerprints =
+                _seedFixture.ExpectedSeedFileFingerprints;
+
+            IReadOnlyDictionary<string, string> observedFingerprints =
+                await _seedFixture
+                    .CaptureSeedFileFingerprintsAsync()
+                    .ConfigureAwait(false);
+
+            Assert.Equal(
+                expectedFingerprints.Count,
+                observedFingerprints.Count);
+
+            foreach (KeyValuePair<string, string> expectedFingerprint
+                     in expectedFingerprints)
+            {
+                Assert.True(
+                    observedFingerprints.TryGetValue(
+                        expectedFingerprint.Key,
+                        out string? observedFingerprint),
+                    $"The immutable restore seed file '{expectedFingerprint.Key}' is missing.");
+
+                Assert.Equal(
+                    expectedFingerprint.Value,
+                    observedFingerprint);
+            }
+
+            // File fingerprints do not detect added or removed empty directories.
+            // Compare the complete normalized directory inventory separately.
+            IReadOnlyList<string> expectedDirectoryPaths =
+                _seedFixture.ExpectedSeedDirectoryPaths;
+
+            IReadOnlyList<string> observedDirectoryPaths =
+                await _seedFixture
+                    .CaptureSeedDirectoryInventoryAsync()
+                    .ConfigureAwait(false);
+
+            Assert.Equal(
+                expectedDirectoryPaths.Count,
+                observedDirectoryPaths.Count);
+
+            Assert.Equal(
+                expectedDirectoryPaths.ToArray(),
+                observedDirectoryPaths.ToArray());
+        }
+
+        /// <summary>
+        /// Rejects SQLite WAL, SHM, and rollback-journal sidecars before a
+        /// canonical encrypted database directory is used as an immutable copy source.
+        /// </summary>
+        /// <param name="databasePath">
+        /// The canonical encrypted database file path.
+        /// </param>
+        private static void EnsureNoSqliteSidecars(
+            string databasePath)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
+
+            string[] sidecarSuffixes =
+            [
+                "-wal",
+                "-shm",
+                "-journal"
+            ];
+
+            foreach (string suffix in sidecarSuffixes)
+            {
+                string sidecarPath =
+                    databasePath + suffix;
+
+                if (File.Exists(sidecarPath))
+                {
+                    throw new IOException(
+                        $"The restore-test seed database has an unexpected SQLite sidecar: {Path.GetFileName(sidecarPath)}.");
+                }
             }
         }
 
