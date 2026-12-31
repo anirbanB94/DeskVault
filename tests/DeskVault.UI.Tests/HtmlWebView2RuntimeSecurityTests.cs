@@ -1,8 +1,10 @@
 using DeskVault.UI.Rendering.HtmlDocumentRendering;
+using DeskVault.UI.Tests.Diagnostics;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 using System.Buffers.Binary;
 using System.IO.Compression;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Text;
 using WindowsForms = System.Windows.Forms;
@@ -26,11 +28,11 @@ public sealed class HtmlWebView2RuntimeSecurityTests
     public Task Configure_RestrictsBrowserCapabilitiesAndExternalNavigation()
     {
         return RunOnStaThreadAsync(
-            async form =>
+            async (form, measuredFactory, diagnostics) =>
             {
                 // Arrange
                 await using HtmlDocumentWebView2ProfileSession profileSession =
-                    await CreateInitializedWebViewAsync(form);
+                    await CreateInitializedWebViewAsync(form, measuredFactory);
 
                 WebView2 webView =
                     profileSession.WebView;
@@ -136,8 +138,7 @@ public sealed class HtmlWebView2RuntimeSecurityTests
                 Assert.False(
                     initialNavigationObservation.CancelledByPolicy);
 
-                await WaitForDocumentReadyAsync(
-                    coreWebView2);
+                await WaitForDocumentReadyAsync(coreWebView2, diagnostics);
 
                 // Assert: browser capabilities are restricted.
                 CoreWebView2Settings settings =
@@ -200,7 +201,7 @@ public sealed class HtmlWebView2RuntimeSecurityTests
     public Task LocalFileNavigation_IsCancelledBeforeFileAccess()
     {
         return RunOnStaThreadAsync(
-            async form =>
+            async (form, measuredFactory, diagnostics) =>
             {
                 // Arrange
                 string localResourceRoot =
@@ -240,7 +241,7 @@ public sealed class HtmlWebView2RuntimeSecurityTests
                 try
                 {
                     await using HtmlDocumentWebView2ProfileSession profileSession =
-                        await CreateInitializedWebViewAsync(form);
+                        await CreateInitializedWebViewAsync(form, measuredFactory);
 
                     CoreWebView2 coreWebView2 =
                         profileSession.WebView.CoreWebView2;
@@ -297,8 +298,7 @@ public sealed class HtmlWebView2RuntimeSecurityTests
 
                     profileSession.WebView.NavigateToString(initialHtml);
 
-                    await WaitForDocumentReadyAsync(
-                        coreWebView2);
+                    await WaitForDocumentReadyAsync(coreWebView2, diagnostics);
 
                     // Attempt to navigate to the actual local fixture.
                     coreWebView2.Navigate(localFileUri);
@@ -355,11 +355,11 @@ public sealed class HtmlWebView2RuntimeSecurityTests
     public Task WebResourceRequested_BlocksExternalImageRequests()
     {
         return RunOnStaThreadAsync(
-            async form =>
+            async (form, measuredFactory, diagnostics) =>
             {
                 // Arrange
                 await using HtmlDocumentWebView2ProfileSession profileSession =
-                    await CreateInitializedWebViewAsync(form);
+                    await CreateInitializedWebViewAsync(form, measuredFactory);
 
                 WebView2 webView =
                     profileSession.WebView;
@@ -465,11 +465,11 @@ public sealed class HtmlWebView2RuntimeSecurityTests
     public Task FrameNavigationStarting_BlocksExternalFrameNavigation()
     {
         return RunOnStaThreadAsync(
-            async form =>
+            async (form, measuredFactory, diagnostics) =>
             {
                 // Arrange
                 await using HtmlDocumentWebView2ProfileSession profileSession =
-                    await CreateInitializedWebViewAsync(form);
+                    await CreateInitializedWebViewAsync(form, measuredFactory);
 
                 WebView2 webView =
                     profileSession.WebView;
@@ -570,11 +570,11 @@ public sealed class HtmlWebView2RuntimeSecurityTests
     public Task NewWindowRequested_BlocksExternalPopup()
     {
         return RunOnStaThreadAsync(
-            async form =>
+            async (form, measuredFactory, diagnostics) =>
             {
                 // Arrange
                 await using HtmlDocumentWebView2ProfileSession profileSession =
-                    await CreateInitializedWebViewAsync(form);
+                    await CreateInitializedWebViewAsync(form, measuredFactory);
 
                 WebView2 webView =
                     profileSession.WebView;
@@ -645,8 +645,7 @@ public sealed class HtmlWebView2RuntimeSecurityTests
 
                 webView.NavigateToString(html);
 
-                await WaitForDocumentReadyAsync(
-                    coreWebView2);
+                await WaitForDocumentReadyAsync(coreWebView2, diagnostics);
 
                 // ExecuteScriptAsync is used by the host test to activate the
                 // anchor. JavaScript remains disabled for document content.
@@ -681,11 +680,11 @@ public sealed class HtmlWebView2RuntimeSecurityTests
     public Task DownloadStarting_CancelsUntrustedDownloads()
     {
         return RunOnStaThreadAsync(
-            async form =>
+            async (form, measuredFactory, diagnostics) =>
             {
                 // Arrange
                 await using HtmlDocumentWebView2ProfileSession profileSession =
-                    await CreateInitializedWebViewAsync(form);
+                    await CreateInitializedWebViewAsync(form, measuredFactory);
 
                 WebView2 webView =
                     profileSession.WebView;
@@ -748,8 +747,7 @@ public sealed class HtmlWebView2RuntimeSecurityTests
 
                 webView.NavigateToString(html);
 
-                await WaitForDocumentReadyAsync(
-                    coreWebView2);
+                await WaitForDocumentReadyAsync(coreWebView2, diagnostics);
 
                 await coreWebView2.ExecuteScriptAsync(
                     "document.getElementById('untrusted-download').click()");
@@ -780,7 +778,7 @@ public sealed class HtmlWebView2RuntimeSecurityTests
     public Task ProfileSession_UsesUniqueInPrivateUserDataFoldersAndDeletesThem()
     {
         return RunOnStaThreadAsync(
-            async form =>
+            async (form, measuredFactory, diagnostics) =>
             {
                 // Arrange
                 string userDataRoot =
@@ -808,14 +806,10 @@ public sealed class HtmlWebView2RuntimeSecurityTests
                 try
                 {
                     firstSession =
-                        await CreateInitializedWebViewAsync(
-                            form,
-                            userDataRoot);
+                        await CreateInitializedWebViewAsync(form, measuredFactory, userDataRoot);
 
                     secondSession =
-                        await CreateInitializedWebViewAsync(
-                            form,
-                            userDataRoot);
+                        await CreateInitializedWebViewAsync(form, measuredFactory, userDataRoot);
 
                     firstUserDataFolder =
                         firstSession.UserDataFolderPath;
@@ -947,7 +941,7 @@ public sealed class HtmlWebView2RuntimeSecurityTests
     public Task ProfileSession_DoesNotRetainDocumentOrEmbeddedImageMarkers()
     {
         return RunOnStaThreadAsync(
-            async form =>
+            async (form, measuredFactory, diagnostics) =>
             {
                 // Arrange
                 string testIdentifier =
@@ -982,9 +976,7 @@ public sealed class HtmlWebView2RuntimeSecurityTests
                 // Act
                 {
                     await using HtmlDocumentWebView2ProfileSession profileSession =
-                        await CreateInitializedWebViewAsync(
-                            form,
-                            userDataRoot);
+                        await CreateInitializedWebViewAsync(form, measuredFactory, userDataRoot);
 
                     profileFolderPath =
                         profileSession.UserDataFolderPath;
@@ -1020,8 +1012,7 @@ public sealed class HtmlWebView2RuntimeSecurityTests
                     CoreWebView2 coreWebView2 =
                         profileSession.WebView.CoreWebView2;
 
-                    await WaitForDocumentReadyAsync(
-                        coreWebView2);
+                    await WaitForDocumentReadyAsync(coreWebView2, diagnostics);
 
                     await WaitForImageReadyAsync(
                         coreWebView2);
@@ -1094,7 +1085,7 @@ public sealed class HtmlWebView2RuntimeSecurityTests
     public Task ProfileSession_ReportsCleanupFailureAndSupportsRetry()
     {
         return RunOnStaThreadAsync(
-            async form =>
+            async (form, measuredFactory, diagnostics) =>
             {
                 // Arrange
                 string userDataRoot =
@@ -1105,9 +1096,7 @@ public sealed class HtmlWebView2RuntimeSecurityTests
                         Guid.NewGuid().ToString("N"));
 
                 await using HtmlDocumentWebView2ProfileSession profileSession =
-                    await CreateInitializedWebViewAsync(
-                        form,
-                        userDataRoot);
+                    await CreateInitializedWebViewAsync(form, measuredFactory, userDataRoot);
 
                 string profileFolderPath =
                     profileSession.UserDataFolderPath;
@@ -1173,11 +1162,11 @@ public sealed class HtmlWebView2RuntimeSecurityTests
     public Task ExternalUriSchemeNavigation_IsCancelledBeforeOperatingSystemLaunch()
     {
         return RunOnStaThreadAsync(
-            async form =>
+            async (form, measuredFactory, diagnostics) =>
             {
                 // Arrange
                 await using HtmlDocumentWebView2ProfileSession profileSession =
-                    await CreateInitializedWebViewAsync(form);
+                    await CreateInitializedWebViewAsync(form, measuredFactory);
 
                 CoreWebView2 coreWebView2 =
                     profileSession.WebView.CoreWebView2;
@@ -1234,8 +1223,7 @@ public sealed class HtmlWebView2RuntimeSecurityTests
 
                 profileSession.WebView.NavigateToString(html);
 
-                await WaitForDocumentReadyAsync(
-                    coreWebView2);
+                await WaitForDocumentReadyAsync(coreWebView2, diagnostics);
 
                 // Request an external protocol navigation directly through
                 // WebView2. The production NavigationStarting handler must
@@ -1271,11 +1259,11 @@ public sealed class HtmlWebView2RuntimeSecurityTests
     public Task FormSubmission_IsCancelledBeforeExternalNavigation()
     {
         return RunOnStaThreadAsync(
-            async form =>
+            async (form, measuredFactory, diagnostics) =>
             {
                 // Arrange
                 await using HtmlDocumentWebView2ProfileSession profileSession =
-                    await CreateInitializedWebViewAsync(form);
+                    await CreateInitializedWebViewAsync(form, measuredFactory);
 
                 CoreWebView2 coreWebView2 =
                     profileSession.WebView.CoreWebView2;
@@ -1346,8 +1334,7 @@ public sealed class HtmlWebView2RuntimeSecurityTests
 
                 profileSession.WebView.NavigateToString(html);
 
-                await WaitForDocumentReadyAsync(
-                    coreWebView2);
+                await WaitForDocumentReadyAsync(coreWebView2, diagnostics);
 
                 // Trigger a normal form submission through the host-side
                 // WebView2 script API. This does not enable document scripts.
@@ -1375,21 +1362,26 @@ public sealed class HtmlWebView2RuntimeSecurityTests
     }
 
     /// <summary>
-    /// Creates a WebView2 control initialized through the dedicated HTML-preview
-    /// profile session on the test form's UI thread.
+    /// Creates a WebView2 control initialized through the measured decorator
+    /// while preserving the production profile-session ownership contract.
     /// </summary>
     /// <param name="form">The WinForms test host.</param>
+    /// <param name="measuredFactory">The test-owned measured profile factory.</param>
     /// <param name="userDataRoot">
-    /// Optional isolated parent folder used by the profile-session test.
+    /// Optional isolated parent folder used by profile-session security tests.
     /// </param>
     /// <returns>
-    /// An initialized profile session that owns the WebView2 control.
+    /// An initialized production profile session that owns the WebView2 control.
     /// </returns>
     private static async Task<HtmlDocumentWebView2ProfileSession>
     CreateInitializedWebViewAsync(
         Form form,
+        MeasuredHtmlDocumentWebView2ProfileSessionFactory measuredFactory,
         string? userDataRoot = null)
     {
+        ArgumentNullException.ThrowIfNull(form);
+        ArgumentNullException.ThrowIfNull(measuredFactory);
+
         var webView = new WebView2
         {
             Dock = DockStyle.Fill
@@ -1397,15 +1389,40 @@ public sealed class HtmlWebView2RuntimeSecurityTests
 
         form.Controls.Add(webView);
 
-        return await HtmlDocumentWebView2ProfileSession.CreateAsync(
+        return await measuredFactory.CreateAsync(
             webView,
-            userDataRoot);
+            userDataRoot,
+            CancellationToken.None);
     }
 
     /// <summary>
-    /// Waits until the WebView2 document has completed rendering non-empty content.
+    /// Measures the time required for the WebView2 document to reach its
+    /// expected rendered state.
     /// </summary>
-    private static async Task WaitForDocumentReadyAsync(
+    /// <param name="coreWebView2">The initialized WebView2 runtime.</param>
+    /// <param name="diagnostics">The current test's phase recorder.</param>
+    /// <returns>A task representing the measured readiness operation.</returns>
+    private static Task WaitForDocumentReadyAsync(
+        CoreWebView2 coreWebView2,
+        UiPerformancePhaseDiagnostics diagnostics)
+    {
+        ArgumentNullException.ThrowIfNull(coreWebView2);
+        ArgumentNullException.ThrowIfNull(diagnostics);
+
+        return diagnostics.MeasureAsync(
+            "webview2.document.ready",
+            () => WaitForDocumentReadyCoreAsync(coreWebView2));
+    }
+
+    /// <summary>
+    /// Polls the WebView2 document until it has completed rendering non-empty content.
+    /// </summary>
+    /// <param name="coreWebView2">The initialized WebView2 runtime.</param>
+    /// <returns>A task representing the readiness wait.</returns>
+    /// <exception cref="TimeoutException">
+    /// Thrown when the document does not reach its expected rendered state.
+    /// </exception>
+    private static async Task WaitForDocumentReadyCoreAsync(
         CoreWebView2 coreWebView2)
     {
         DateTime timeoutAt =
@@ -1448,15 +1465,48 @@ public sealed class HtmlWebView2RuntimeSecurityTests
     }
 
     /// <summary>
-    /// Executes the supplied WebView2 test body on a dedicated STA thread
-    /// with a WinForms message loop.
+    /// Executes one runtime security test on a dedicated STA thread,
+    /// records its WebView2 lifecycle phases, and writes structured output
+    /// to the owning xUnit test after the message loop has completed.
     /// </summary>
-    private static Task<bool> RunOnStaThreadAsync(
-        Func<Form, Task> testBody)
+    /// <param name="testBody">
+    /// The test body receiving its form, measured profile factory, and recorder.
+    /// </param>
+    /// <param name="testName">
+    /// The calling test method name supplied by the compiler.
+    /// </param>
+    /// <returns>A task representing the complete STA test execution.</returns>
+    private static async Task RunOnStaThreadAsync(
+        Func<
+            Form,
+            MeasuredHtmlDocumentWebView2ProfileSessionFactory,
+            UiPerformancePhaseDiagnostics,
+            Task> testBody,
+        [CallerMemberName] string testName = "")
     {
+        ArgumentNullException.ThrowIfNull(testBody);
+        ArgumentException.ThrowIfNullOrWhiteSpace(testName);
+
+        var outputLines = new List<string>();
+
+        var diagnostics =
+            new UiPerformancePhaseDiagnostics(
+                typeof(HtmlWebView2RuntimeSecurityTests).FullName!,
+                testName,
+                outputLines.Add);
+
+        var measuredFactory =
+            new MeasuredHtmlDocumentWebView2ProfileSessionFactory(
+                diagnostics);
+
         var completion =
             new TaskCompletionSource<bool>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Capture the xUnit output helper on the test execution context.
+        // The STA thread buffers output; actual writes happen after it exits.
+        var outputHelper =
+            TestContext.Current.TestOutputHelper;
 
         var thread = new Thread(
             () =>
@@ -1475,20 +1525,64 @@ public sealed class HtmlWebView2RuntimeSecurityTests
                     form.Shown +=
                         async (_, _) =>
                         {
+                            Exception? executionFailure = null;
+
                             try
                             {
-                                await testBody(form);
-
-                                completion.TrySetResult(true);
+                                await diagnostics.MeasureAsync(
+                                    "ui.sta.test-body",
+                                    () => testBody(
+                                        form,
+                                        measuredFactory,
+                                        diagnostics));
                             }
                             catch (Exception exception)
                             {
-                                completion.TrySetException(exception);
+                                executionFailure = exception;
                             }
-                            finally
+
+                            try
                             {
-                                form.Close();
+                                // Test bodies dispose their sessions first.
+                                // The decorator then awaits outstanding observers.
+                                await measuredFactory.DisposeAsync();
                             }
+                            catch (Exception exception)
+                            {
+                                executionFailure =
+                                    executionFailure is null
+                                        ? exception
+                                        : new AggregateException(
+                                            "The runtime test and measured observer teardown both failed.",
+                                            executionFailure,
+                                            exception);
+                            }
+
+                            try
+                            {
+                                diagnostics.Flush();
+                            }
+                            catch (Exception exception)
+                            {
+                                executionFailure =
+                                    executionFailure is null
+                                        ? exception
+                                        : new AggregateException(
+                                            "The runtime test and diagnostic flush both failed.",
+                                            executionFailure,
+                                            exception);
+                            }
+
+                            if (executionFailure is null)
+                            {
+                                completion.TrySetResult(true);
+                            }
+                            else
+                            {
+                                completion.TrySetException(executionFailure);
+                            }
+
+                            form.Close();
                         };
 
                     WindowsForms.Application.Run(form);
@@ -1505,8 +1599,41 @@ public sealed class HtmlWebView2RuntimeSecurityTests
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
 
-        return completion.Task.WaitAsync(
-            TimeSpan.FromSeconds(60));
+        Exception? staFailure = null;
+
+        try
+        {
+            await completion.Task.WaitAsync(
+                TimeSpan.FromSeconds(60));
+        }
+        catch (Exception exception)
+        {
+            staFailure = exception;
+        }
+
+        // Do not read buffered output while a timed-out STA thread may
+        // still be adding measurement lines.
+        if (completion.Task.IsCompleted)
+        {
+            foreach (string outputLine in outputLines)
+            {
+                if (outputHelper is not null)
+                {
+                    outputHelper.WriteLine(outputLine);
+                }
+                else
+                {
+                    Console.Error.WriteLine(outputLine);
+                }
+            }
+        }
+
+        if (staFailure is not null)
+        {
+            ExceptionDispatchInfo
+                .Capture(staFailure)
+                .Throw();
+        }
     }
 
     /// <summary>
